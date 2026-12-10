@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 concurrency:
@@ -75,7 +74,7 @@ jobs:
 
     env:
       SQL_HOST: 127.0.0.1
-      SQL_PORT: 5432
+      SQL_PORT: '5432'
       SQL_DB_NAME: storyframe_test
       SQL_ADMIN_USER: postgres
       SQL_ADMIN_PASSWORD: postgres
