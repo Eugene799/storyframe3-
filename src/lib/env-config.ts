@@ -26,7 +26,6 @@ function isRealSecret(val: string | undefined): boolean {
 
 export function getServerEnvConfig() {
   return {
-    geminiApiKey: process.env.GEMINI_API_KEY,
     appUrl: process.env.APP_URL || 'http://localhost:3000',
     sql: {
       host: process.env.SQL_HOST,
@@ -46,6 +45,10 @@ export function getServerEnvConfig() {
         isRealSecret(process.env.CLOUDFLARE_R2_ACCESS_KEY_ID) &&
         isRealSecret(process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY) &&
         isRealSecret(process.env.CLOUDFLARE_R2_ENDPOINT),
+      workersAiConfigured:
+        isRealSecret(process.env.CLOUDFLARE_API_TOKEN) &&
+        isRealSecret(process.env.CLOUDFLARE_ACCOUNT_ID),
+      imageModel: process.env.CLOUDFLARE_AI_IMAGE_MODEL || '@cf/black-forest-labs/flux-1-schnell',
     },
     supabase: {
       url: process.env.SUPABASE_URL,
@@ -78,7 +81,13 @@ export function getServerEnvConfig() {
     },
     everypixel: {
       apiKey: process.env.EVERYPIXEL_API_KEY,
-      configured: isRealSecret(process.env.EVERYPIXEL_API_KEY),
+      clientId: process.env.EVERYPIXEL_CLIENT_ID,
+      clientSecret: process.env.EVERYPIXEL_CLIENT_SECRET,
+      videoModel: process.env.EVERYPIXEL_VIDEO_MODEL || 'kling-3',
+      configured:
+        isRealSecret(process.env.EVERYPIXEL_API_KEY) ||
+        (isRealSecret(process.env.EVERYPIXEL_CLIENT_ID) &&
+          isRealSecret(process.env.EVERYPIXEL_CLIENT_SECRET)),
     },
     pexels: {
       apiKey: process.env.PEXELS_API_KEY,
@@ -126,26 +135,8 @@ export function getServerEnvConfig() {
 
 export function getProviderAuditReport(): ProviderStatus[] {
   const cfg = getServerEnvConfig();
-  const geminiReady = isRealSecret(cfg.geminiApiKey);
 
   return [
-    {
-      id: 'gemini_core',
-      name: 'Google Gemini Studio Engine',
-      category: 'orchestration',
-      configured: geminiReady,
-      status: geminiReady ? 'ACTIVE' : 'BLOCKED',
-      envKeys: ['GEMINI_API_KEY'],
-      capabilities: [
-        'Script & Storyboard Reasoning (gemini-4-hydrogen / gemini-4-neon)',
-        'Scene Image Synthesis (gemini-3.1-flash-lite-image)',
-        'Omni Video Clip Generation (gemini-omni-1.2-flash)',
-        'Neural Narration TTS (gemini-3.8-flash-lite-tts)',
-        'Audio Transcription (gemini-3.5-transcribe)',
-      ],
-      activeModelOrEndpoint: 'gemini-4-hydrogen / gemini-3.1-flash-lite-image / gemini-omni-1.2-flash',
-      blockerReason: geminiReady ? undefined : 'GEMINI_API_KEY is missing in environment secrets.',
-    },
     {
       id: 'cloudsql_postgres',
       name: 'Cloud SQL PostgreSQL + Firebase Auth',
@@ -164,8 +155,8 @@ export function getProviderAuditReport(): ProviderStatus[] {
       status: cfg.ollama.configured ? 'ACTIVE' : 'FALLBACK_READY',
       envKeys: ['OLLAMA_API_KEY', 'OLLAMA_BASE_URL'],
       capabilities: ['Script Generation', 'Storyboard Planning', 'Visual Prompt Engineering', 'Quality Evaluation'],
-      activeModelOrEndpoint: cfg.ollama.configured ? cfg.ollama.baseUrl : 'Fallback -> Gemini 4 Hydrogen',
-      blockerReason: cfg.ollama.configured ? undefined : 'OLLAMA_API_KEY not configured; automatically routed to Gemini 4 Hydrogen.',
+      activeModelOrEndpoint: cfg.ollama.configured ? cfg.ollama.baseUrl : 'StoryFrame Deterministic Orchestrator',
+      blockerReason: cfg.ollama.configured ? undefined : 'OLLAMA_API_KEY not configured; using StoryFrame deterministic script & beat-map engine.',
     },
     {
       id: 'cloudflare_r2',
@@ -190,6 +181,44 @@ export function getProviderAuditReport(): ProviderStatus[] {
         : 'R2 credentials not set; using HMAC-signed local object vault with identical S3 key semantics.',
     },
     {
+      id: 'cloudflare_workers_ai',
+      name: 'Cloudflare Workers AI (Free Image Gen)',
+      category: 'image',
+      configured: cfg.cloudflare.workersAiConfigured,
+      status: cfg.cloudflare.workersAiConfigured ? 'ACTIVE' : 'FALLBACK_READY',
+      envKeys: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
+      capabilities: [
+        'Free Tier AI Image Generation (10k Neurons/day)',
+        'FLUX.1-schnell Fast Keyframes',
+        'SDXL Base 1.0 Fallback Synthesis',
+      ],
+      activeModelOrEndpoint: cfg.cloudflare.workersAiConfigured
+        ? cfg.cloudflare.imageModel
+        : 'Fallback -> Leonardo AI / Pexels Photos',
+      blockerReason: cfg.cloudflare.workersAiConfigured
+        ? undefined
+        : 'CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID not set; falling back to Leonardo AI / Pexels.',
+    },
+    {
+      id: 'everypixel_video',
+      name: 'Everypixel Labs AI Video Generator',
+      category: 'video',
+      configured: cfg.everypixel.configured,
+      status: cfg.everypixel.configured ? 'ACTIVE' : 'FALLBACK_READY',
+      envKeys: ['EVERYPIXEL_API_KEY'],
+      capabilities: [
+        'AI Text-to-Video & Image-to-Video (/v1/video_generate)',
+        'Async Job Polling (/v1/status)',
+        '720p/1080p MP4 Scene Clips',
+      ],
+      activeModelOrEndpoint: cfg.everypixel.configured
+        ? `api.everypixel.com/v1/video_generate (${cfg.everypixel.videoModel})`
+        : 'Fallback -> Pexels / Pixabay HD Video + FFmpeg Motion',
+      blockerReason: cfg.everypixel.configured
+        ? undefined
+        : 'EVERYPIXEL_API_KEY not set; falling back to Pexels / Pixabay HD MP4 + FFmpeg motion.',
+    },
+    {
       id: 'leonardo_ai',
       name: 'Leonardo AI Visual Engine',
       category: 'image',
@@ -197,8 +226,8 @@ export function getProviderAuditReport(): ProviderStatus[] {
       status: cfg.leonardo.configured ? 'ACTIVE' : 'FALLBACK_READY',
       envKeys: ['LEONARDO_API_KEY'],
       capabilities: ['Character Reference Sheets', 'Concept Art', 'Scene Storyboard Frames'],
-      activeModelOrEndpoint: cfg.leonardo.configured ? 'Leonardo Phoenix 1.0' : 'Fallback -> gemini-3.1-flash-lite-image',
-      blockerReason: cfg.leonardo.configured ? undefined : 'LEONARDO_API_KEY not set; routed to gemini-3.1-flash-lite-image.',
+      activeModelOrEndpoint: cfg.leonardo.configured ? 'Leonardo Phoenix 1.0' : 'Fallback -> Cloudflare Workers AI / Pexels',
+      blockerReason: cfg.leonardo.configured ? undefined : 'LEONARDO_API_KEY not set; routed to Cloudflare Workers AI / Pexels.',
     },
     {
       id: 'elevenlabs',
@@ -208,8 +237,8 @@ export function getProviderAuditReport(): ProviderStatus[] {
       status: cfg.elevenlabs.configured ? 'ACTIVE' : 'FALLBACK_READY',
       envKeys: ['ELEVENLABS_API_KEY'],
       capabilities: ['Multilingual Narration', 'Character Voices', 'Per-Scene Timing Alignment'],
-      activeModelOrEndpoint: cfg.elevenlabs.configured ? 'eleven_multilingual_v2' : 'Fallback -> gemini-3.8-flash-lite-tts',
-      blockerReason: cfg.elevenlabs.configured ? undefined : 'ELEVENLABS_API_KEY not set; routed to gemini-3.8-flash-lite-tts.',
+      activeModelOrEndpoint: cfg.elevenlabs.configured ? 'eleven_multilingual_v2' : 'StoryFrame 24kHz DSP Fallback',
+      blockerReason: cfg.elevenlabs.configured ? undefined : 'ELEVENLABS_API_KEY not set; using StoryFrame 24kHz harmonic WAV fallback.',
     },
     {
       id: 'deepgram',
@@ -219,8 +248,8 @@ export function getProviderAuditReport(): ProviderStatus[] {
       status: cfg.deepgram.configured ? 'ACTIVE' : 'FALLBACK_READY',
       envKeys: ['DEEPGRAM_API_KEY'],
       capabilities: ['Word-Level Timestamps', 'SRT/VTT Subtitle Generation', 'Caption Synchronization'],
-      activeModelOrEndpoint: cfg.deepgram.configured ? 'nova-2-general' : 'Fallback -> gemini-3.5-transcribe',
-      blockerReason: cfg.deepgram.configured ? undefined : 'DEEPGRAM_API_KEY not set; routed to gemini-3.5-transcribe & deterministic word-timing aligner.',
+      activeModelOrEndpoint: cfg.deepgram.configured ? 'nova-2-general' : 'StoryFrame Deterministic SRT Aligner',
+      blockerReason: cfg.deepgram.configured ? undefined : 'DEEPGRAM_API_KEY not set; using deterministic word-timing SRT aligner.',
     },
     {
       id: 'json2video',
@@ -230,8 +259,8 @@ export function getProviderAuditReport(): ProviderStatus[] {
       status: cfg.json2video.configured ? 'ACTIVE' : 'FALLBACK_READY',
       envKeys: ['JSON2VIDEO_API_KEY'],
       capabilities: ['Multi-Track Timeline Assembly', 'Subtitles Burn-In', 'Cloud MP4 Export'],
-      activeModelOrEndpoint: cfg.json2video.configured ? 'api.json2video.com/v2/movies' : 'StoryFrame WebM/MP4 Canvas & MediaRecorder Compositor',
-      blockerReason: cfg.json2video.configured ? undefined : 'JSON2VIDEO_API_KEY not set; using StoryFrame HTML5 Canvas + WebAudio Master Compositor.',
+      activeModelOrEndpoint: cfg.json2video.configured ? 'api.json2video.com/v2/movies' : 'Server-Side FFmpeg H.264/AAC Master Compiler',
+      blockerReason: cfg.json2video.configured ? undefined : 'JSON2VIDEO_API_KEY not set; using server-side FFmpeg H.264/AAC MP4 master compiler.',
     },
     {
       id: 'stock_media_providers',

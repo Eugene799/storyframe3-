@@ -6,7 +6,6 @@ import {
   ForbiddenError,
 } from '@/src/lib/firebase-admin.ts';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
-import { geminiAi } from '@/src/lib/provider-registry.ts';
 import { db } from '@/src/db/index.ts';
 import { sql } from 'drizzle-orm';
 import { S3Client, HeadBucketCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
@@ -61,53 +60,7 @@ export async function POST(req: NextRequest) {
   const cfg = getServerEnvConfig();
 
   const tests = await Promise.all([
-    // 1. Gemini Core (with automatic model fallback if primary experiences transient 503 spike)
-    withTiming(
-      {
-        id: 'gemini_core',
-        name: 'Google Gemini Studio Engine',
-        envKeys: ['GEMINI_API_KEY'],
-      },
-      async () => {
-        if (!cfg.geminiApiKey) {
-          return {
-            configured: false,
-            connected: false,
-            details: 'GEMINI_API_KEY not set',
-          };
-        }
-        const candidateModels = ['gemini-3.5-flash', 'gemini-4-hydrogen', 'gemini-4-neon'];
-        let lastErr = '';
-        for (const modelName of candidateModels) {
-          try {
-            const res = await geminiAi.models.generateContent({
-              model: modelName,
-              contents: 'Reply with exact word: READY',
-            });
-            const text = (res.text || '').trim();
-            if (text) {
-              return {
-                configured: true,
-                connected: true,
-                httpStatus: 200,
-                details: `${modelName} responded: "${text.slice(0, 40)}"`,
-              };
-            }
-          } catch (e: unknown) {
-            lastErr = e instanceof Error ? e.message : String(e);
-          }
-        }
-        return {
-          configured: true,
-          connected: false,
-          httpStatus: 503,
-          details: 'All Gemini model candidates returned error',
-          error: lastErr,
-        };
-      }
-    ),
-
-    // 2. Cloud SQL PostgreSQL
+    // 1. Cloud SQL PostgreSQL
     withTiming(
       {
         id: 'cloudsql_postgres',
@@ -175,6 +128,41 @@ export async function POST(req: NextRequest) {
           connected: Boolean(data.success),
           httpStatus: res.status,
           details: `Account token verified: ${data.result?.status || 'active'}`,
+        };
+      }
+    ),
+
+    // 3b. Cloudflare Workers AI (Free Image Gen: FLUX.1-schnell)
+    withTiming(
+      {
+        id: 'cloudflare_workers_ai',
+        name: 'Cloudflare Workers AI (Free Image Gen)',
+        envKeys: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
+      },
+      async () => {
+        if (!cfg.cloudflare.workersAiConfigured || !cfg.cloudflare.apiToken || !cfg.cloudflare.accountId) {
+          return {
+            configured: false,
+            connected: false,
+            details: 'CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID not set',
+          };
+        }
+        const res = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.cloudflare.accountId.trim())}/ai/models/search?search=flux&per_page=1`,
+          {
+            headers: { Authorization: `Bearer ${cfg.cloudflare.apiToken.trim()}` },
+            signal: AbortSignal.timeout(6000),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        return {
+          configured: true,
+          connected: res.ok && Boolean(data.success),
+          httpStatus: res.status,
+          details: res.ok
+            ? `Workers AI active · Model: ${cfg.cloudflare.imageModel} (10k free Neurons/day)`
+            : `Workers AI check returned HTTP ${res.status}`,
+          error: res.ok ? undefined : JSON.stringify(data.errors || res.statusText),
         };
       }
     ),

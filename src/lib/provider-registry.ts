@@ -1,4 +1,3 @@
-import { GoogleGenAI, Type } from '@google/genai';
 import { getServerEnvConfig } from './env-config.ts';
 import {
   type ViralPlan,
@@ -15,25 +14,6 @@ import {
   validateAndRepairViralMetadata,
   buildDeterministicViralMetadata,
 } from './viral-metadata.ts';
-
-export const geminiAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY || 'SERVER_ONLY_PLACEHOLDER_KEY',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
-
-export const ttsAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY || 'SERVER_ONLY_PLACEHOLDER_KEY',
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
 
 export interface GeneratedStoryboardPayload {
   creativeBrief: {
@@ -76,16 +56,27 @@ const STUDIO_FALLBACK_IMAGES = [
   '/assets/images/scene_vertical_kinetic_architecture_1796698007282.jpg',
 ];
 
-// Circuit-breakers for models that have limit: 0 on Free Tier Gemini API keys (429 RESOURCE_EXHAUSTED)
-// so we do not repeatedly trigger 429 errors once free-tier quota exhaustion is detected.
-let geminiImageQuotaExhausted = false;
-let geminiVideoQuotaExhausted = false;
-let geminiTtsQuotaExhausted = false;
-
-function isQuotaExhaustedError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota');
-}
+/**
+ * Maps Studio voice persona labels to real ElevenLabs prebuilt voice IDs
+ * so both named personas and raw ElevenLabs voice IDs work out of the box.
+ */
+const ELEVENLABS_VOICE_MAP: Record<string, string> = {
+  Rachel: '21m00Tcm4TlvDq8ikWAM',
+  Domi: 'AZnzlk1XvdvUeBnXmlld',
+  Bella: 'EXAVITQu4vr4xnSDxMaL',
+  Antoni: 'ErXwobaYiN019PkySvjV',
+  Elli: 'MF3mGyEYCl7XYWbV9V6O',
+  Josh: 'TxGEqnHWrfWFTfGW9XjX',
+  Arnold: 'VR6AewLTigWG4xSOukaG',
+  Adam: 'pNInz6obpgDQGcFmaJgB',
+  Sam: 'yoZ06aMxZJJ28mfd3POQ',
+  // Legacy Studio persona names mapped to matching ElevenLabs voices
+  Kore: '21m00Tcm4TlvDq8ikWAM', // Rachel (warm editorial narrator)
+  Puck: 'TxGEqnHWrfWFTfGW9XjX', // Josh (energetic creator)
+  Charon: 'pNInz6obpgDQGcFmaJgB', // Adam (deep documentary)
+  Fenrir: 'VR6AewLTigWG4xSOukaG', // Arnold (bold cinematic)
+  Zephyr: 'EXAVITQu4vr4xnSDxMaL', // Bella (smooth modern)
+};
 
 export function getStudioReferenceImage(index: number, aspectRatio?: string): string {
   if (aspectRatio === '9:16' && index % 3 === 0) {
@@ -94,9 +85,53 @@ export function getStudioReferenceImage(index: number, aspectRatio?: string): st
   return STUDIO_FALLBACK_IMAGES[index % STUDIO_FALLBACK_IMAGES.length];
 }
 
+function buildVisualSearchQuery(rawPrompt: string): string {
+  const stopWords = new Set([
+    'camera',
+    'movement',
+    'slow',
+    'dolly',
+    'orbital',
+    'tracking',
+    'shot',
+    'crane',
+    'ascending',
+    'macro',
+    'rack',
+    'focus',
+    'cinematic',
+    'scene',
+    'with',
+    'and',
+    'the',
+    'for',
+    'from',
+    'that',
+    'into',
+    'this',
+    'subtle',
+    'natural',
+    'dramatic',
+    'lighting',
+    'lens',
+    '35mm',
+    'editorial',
+    'high',
+    'contrast',
+  ]);
+  const tokens = rawPrompt
+    .replace(/Camera movement:.*$/i, '')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase()));
+
+  return tokens.slice(0, 4).join(' ') || 'modern studio technology';
+}
+
 /**
  * Generates the multi-agent script, creative brief, storyboard, and scene prompts.
- * Uses Ollama Cloud when configured, or Gemini 4 Hydrogen structured JSON generation.
+ * Uses Ollama Cloud (`OLLAMA_API_KEY`) when configured, with deterministic structured synthesizer fallback.
  */
 export async function runOrchestrationReasoning(params: {
   title: string;
@@ -112,7 +147,7 @@ export async function runOrchestrationReasoning(params: {
   const start = Date.now();
   const cfg = getServerEnvConfig();
 
-  // Attempt Ollama Cloud if configured and not skipping live APIs
+  // Primary: Ollama Cloud (OLLAMA_API_KEY)
   if (!params.skipLiveApis && cfg.ollama.configured && cfg.ollama.apiKey) {
     try {
       const res = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
@@ -121,25 +156,27 @@ export async function runOrchestrationReasoning(params: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cfg.ollama.apiKey}`,
         },
+        signal: AbortSignal.timeout(12000),
         body: JSON.stringify({
           model: 'llama3.3:70b',
           response_format: { type: 'json_object' },
           messages: [
             {
               role: 'system',
-              content: 'You are StoryFrame AI Multi-Agent Orchestrator. Output strict JSON matching the requested schema.',
+              content:
+                'You are StoryFrame AI Multi-Agent Orchestrator. Output strict JSON with keys: creativeBrief ({objective, targetAudience, toneAndPacing, visualMotif, colorGrading}), script ({hookText, fullNarration, callToAction, alternativeHooks: string[]}), storyboard ({styleGuide, continuityRules, characterBible: [{name, role, visualTraits}]}), and scenes ([{sceneNumber, chapterTitle, title, narrationText, visualDescription, imagePrompt, videoPrompt, cameraMovement, lightingNotes, transitionType, textOverlay}]). Keep every textOverlay to max 4 uppercase words.',
             },
             {
               role: 'user',
-              content: `Create a ${params.targetDurationSec}s ${params.formatType} video production plan for "${params.title}": ${params.prompt}. Generate ${params.sceneCountToGenerate} detailed scenes.`,
+              content: `Create a ${params.targetDurationSec}s ${params.formatType} (${params.aspectRatio}) video production plan for "${params.title}" targeting ${params.targetPlatform} in ${params.visualStyle} style. Brief: ${params.prompt}. Generate exactly ${params.sceneCountToGenerate} distinct scenes with specific visual and motion prompts.`,
             },
           ],
         }),
       });
       if (res.ok) {
         const data = await res.json();
-        const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}');
-        if (parsed.scenes?.length) {
+        const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}') as GeneratedStoryboardPayload;
+        if (parsed.scenes?.length && parsed.script?.hookText && parsed.creativeBrief?.objective) {
           return {
             payload: parsed,
             providerUsed: 'ollama_cloud',
@@ -149,123 +186,7 @@ export async function runOrchestrationReasoning(params: {
         }
       }
     } catch {
-      // Fallback to Gemini 4 Hydrogen silently without logging raw Error instances
-    }
-  }
-
-  // Primary Gemini 4 Hydrogen structured output
-  if (!params.skipLiveApis && process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith('MY_')) {
-    try {
-      const response = await geminiAi.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `You are StoryFrame AI's 12-Agent Production Engine (Creative Director, Scriptwriter, Storyboard Architect, Visual Prompt Engineer, and Optimization Agent).
-Design a complete production package for:
-- Title: ${params.title}
-- Creative Prompt / Script: ${params.prompt}
-- Format: ${params.formatType} (${params.targetDurationSec} seconds total, ${params.aspectRatio} aspect ratio)
-- Visual Style: ${params.visualStyle}
-- Target Platform: ${params.targetPlatform}
-- Number of key scenes to detail: ${params.sceneCountToGenerate}
-
-Ensure every scene has rich visual continuity, specific camera movement, lighting notes, optimized image generation prompt, and motion video prompt.`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              creativeBrief: {
-                type: Type.OBJECT,
-                properties: {
-                  objective: { type: Type.STRING },
-                  targetAudience: { type: Type.STRING },
-                  toneAndPacing: { type: Type.STRING },
-                  visualMotif: { type: Type.STRING },
-                  colorGrading: { type: Type.STRING },
-                },
-                required: ['objective', 'targetAudience', 'toneAndPacing', 'visualMotif', 'colorGrading'],
-              },
-              script: {
-                type: Type.OBJECT,
-                properties: {
-                  hookText: { type: Type.STRING },
-                  fullNarration: { type: Type.STRING },
-                  callToAction: { type: Type.STRING },
-                  alternativeHooks: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                },
-                required: ['hookText', 'fullNarration', 'callToAction', 'alternativeHooks'],
-              },
-              storyboard: {
-                type: Type.OBJECT,
-                properties: {
-                  styleGuide: { type: Type.STRING },
-                  continuityRules: { type: Type.STRING },
-                  characterBible: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        name: { type: Type.STRING },
-                        role: { type: Type.STRING },
-                        visualTraits: { type: Type.STRING },
-                      },
-                      required: ['name', 'role', 'visualTraits'],
-                    },
-                  },
-                },
-                required: ['styleGuide', 'continuityRules', 'characterBible'],
-              },
-              scenes: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    sceneNumber: { type: Type.INTEGER },
-                    chapterTitle: { type: Type.STRING },
-                    title: { type: Type.STRING },
-                    narrationText: { type: Type.STRING },
-                    visualDescription: { type: Type.STRING },
-                    imagePrompt: { type: Type.STRING },
-                    videoPrompt: { type: Type.STRING },
-                    cameraMovement: { type: Type.STRING },
-                    lightingNotes: { type: Type.STRING },
-                    transitionType: { type: Type.STRING },
-                    textOverlay: { type: Type.STRING },
-                  },
-                  required: [
-                    'sceneNumber',
-                    'chapterTitle',
-                    'title',
-                    'narrationText',
-                    'visualDescription',
-                    'imagePrompt',
-                    'videoPrompt',
-                    'cameraMovement',
-                    'lightingNotes',
-                    'transitionType',
-                    'textOverlay',
-                  ],
-                },
-              },
-            },
-            required: ['creativeBrief', 'script', 'storyboard', 'scenes'],
-          },
-        },
-      });
-
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as GeneratedStoryboardPayload;
-      if (parsed.scenes && parsed.scenes.length > 0) {
-        return {
-          payload: parsed,
-          providerUsed: 'gemini',
-          modelUsed: 'gemini-4-hydrogen',
-          latencyMs: Date.now() - start,
-        };
-      }
-    } catch {
-      // Fallback to deterministic studio synthesizer silently
+      // Fallback to deterministic orchestrator cleanly
     }
   }
 
@@ -288,7 +209,7 @@ Ensure every scene has rich visual continuity, specific camera movement, lightin
       cameraMovement: cameras[idx % cameras.length],
       lightingNotes: 'Golden-blue volumetric key light with soft shadow roll-off',
       transitionType: transitions[idx % transitions.length],
-      textOverlay: num === 1 ? params.title.toUpperCase() : `0${num} · SEQUENCE`,
+      textOverlay: num === 1 ? params.title.split(/\s+/).slice(0, 4).join(' ').toUpperCase() : `0${num} · SEQUENCE`,
     };
   });
 
@@ -299,7 +220,7 @@ Ensure every scene has rich visual continuity, specific camera movement, lightin
         targetAudience: 'Technical leaders, creators, and documentary viewers seeking high-density visual storytelling.',
         toneAndPacing: 'Authoritative, rhythmic 6-second scene cadence with dynamic visual hooks.',
         visualMotif: `${params.visualStyle} with disciplined negative space and tactile surface contrast.`,
-        colorGrading: 'Leica 35mm documentarylut — deep slate shadows with warm amber highlights.',
+        colorGrading: 'Leica 35mm documentary LUT — deep slate shadows with warm amber highlights.',
       },
       script: {
         hookText: `What happens when ${params.title} pushes past conventional limits?`,
@@ -324,29 +245,148 @@ Ensure every scene has rich visual continuity, specific camera movement, lightin
       },
       scenes,
     },
-    providerUsed: 'gemini',
-    modelUsed: 'gemini-4-hydrogen',
+    providerUsed: 'storyframe_orchestrator',
+    modelUsed: 'deterministic-storyboard-v2',
     latencyMs: Date.now() - start,
   };
 }
 
 /**
- * Agent 5 — Real Image Generation via Leonardo AI (if configured), Gemini (`gemini-3.1-flash-lite-image`),
- * or Pexels Editorial Photography, with honest studio vault fallback.
+ * Helper to construct Everypixel Labs Authorization headers supporting:
+ * 1) EVERYPIXEL_CLIENT_ID + EVERYPIXEL_CLIENT_SECRET (HTTP Basic)
+ * 2) EVERYPIXEL_API_KEY formatted as "client_id:client_secret" (HTTP Basic)
+ * 3) Standalone EVERYPIXEL_API_KEY token (Bearer, with Basic fallback)
+ */
+export function buildEverypixelAuthHeaders(cfg: ReturnType<typeof getServerEnvConfig>): string[] {
+  const headers: string[] = [];
+  if (cfg.everypixel.clientId && cfg.everypixel.clientSecret) {
+    headers.push(
+      `Basic ${Buffer.from(`${cfg.everypixel.clientId.trim()}:${cfg.everypixel.clientSecret.trim()}`).toString('base64')}`
+    );
+  }
+  const rawKey = cfg.everypixel.apiKey?.trim() || '';
+  if (rawKey) {
+    if (rawKey.includes(':')) {
+      headers.push(`Basic ${Buffer.from(rawKey).toString('base64')}`);
+    } else {
+      headers.push(`Bearer ${rawKey}`);
+      headers.push(`Basic ${Buffer.from(`${rawKey}:`).toString('base64')}`);
+    }
+  }
+  return Array.from(new Set(headers));
+}
+
+/**
+ * Agent 5 — Real Image Generation via:
+ * 1. Cloudflare Workers AI FREE tier (`@cf/black-forest-labs/flux-1-schnell` + SDXL fallback)
+ * 2. Leonardo AI (`LEONARDO_API_KEY`)
+ * 3. Pexels Editorial Photography (`PEXELS_API_KEY`)
+ * 4. Pixabay Editorial Photography (`PIXABAY_API_KEY`)
+ * 5. Curated studio reference fallback
  */
 export async function generateSceneImageAsset(params: {
   prompt: string;
   aspectRatio: string;
   fallbackIndex?: number;
+  preferFastStock?: boolean;
 }): Promise<{ imageUrl: string; providerUsed: string; modelUsed: string; latencyMs: number; isFallback?: boolean }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
   const validRatio = ['1:1', '3:4', '4:3', '9:16', '16:9'].includes(params.aspectRatio)
     ? params.aspectRatio
     : '16:9';
+  const sceneIdx = Math.max(0, params.fallbackIndex ?? 0);
 
-  // 1. Live Leonardo AI REST API v1 when LEONARDO_API_KEY is configured
-  if (cfg.leonardo.configured && cfg.leonardo.apiKey) {
+  // 1. FREE AI Image Generation via Cloudflare Workers AI (CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID)
+  if (cfg.cloudflare.workersAiConfigured && cfg.cloudflare.apiToken && cfg.cloudflare.accountId) {
+    const accountId = cfg.cloudflare.accountId.trim();
+    const apiToken = cfg.cloudflare.apiToken.trim();
+    const primaryModel = cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
+
+    // 1a. Primary fast free model: FLUX.1-schnell (returns JSON { result: { image: base64 } })
+    try {
+      const cfRes = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${primaryModel}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({
+            prompt: `${params.prompt.slice(0, 850)}, aspect ratio ${validRatio}, high detail`,
+            steps: 4,
+          }),
+        }
+      );
+
+      if (cfRes.ok) {
+        const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('application/json')) {
+          const cfData = await cfRes.json();
+          const b64Image = cfData?.result?.image;
+          if (typeof b64Image === 'string' && b64Image.length > 64) {
+            return {
+              imageUrl: `data:image/jpeg;base64,${b64Image}`,
+              providerUsed: 'cloudflare_workers_ai',
+              modelUsed: primaryModel,
+              latencyMs: Date.now() - start,
+            };
+          }
+        } else if (contentType.includes('image/')) {
+          const arrBuf = await cfRes.arrayBuffer();
+          if (arrBuf.byteLength > 256) {
+            const mime = contentType.split(';')[0].trim() || 'image/png';
+            return {
+              imageUrl: `data:${mime};base64,${Buffer.from(arrBuf).toString('base64')}`,
+              providerUsed: 'cloudflare_workers_ai',
+              modelUsed: primaryModel,
+              latencyMs: Date.now() - start,
+            };
+          }
+        }
+      }
+    } catch {
+      // Try SDXL Workers AI fallback next
+    }
+
+    // 1b. Secondary free Cloudflare Workers AI model: Stable Diffusion XL Base 1.0 (returns binary PNG)
+    try {
+      const sdxlModel = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
+      const sdxlRes = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${sdxlModel}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({
+            prompt: params.prompt.slice(0, 850),
+            num_steps: 16,
+          }),
+        }
+      );
+      if (sdxlRes.ok) {
+        const arrBuf = await sdxlRes.arrayBuffer();
+        if (arrBuf.byteLength > 256) {
+          return {
+            imageUrl: `data:image/png;base64,${Buffer.from(arrBuf).toString('base64')}`,
+            providerUsed: 'cloudflare_workers_ai',
+            modelUsed: sdxlModel,
+            latencyMs: Date.now() - start,
+          };
+        }
+      }
+    } catch {
+      // Fall through to Leonardo AI / Pexels / Pixabay
+    }
+  }
+
+  // 2. Live Leonardo AI REST API v1 when LEONARDO_API_KEY is configured
+  if (!params.preferFastStock && cfg.leonardo.configured && cfg.leonardo.apiKey) {
     try {
       const dims =
         validRatio === '9:16'
@@ -409,54 +449,18 @@ export async function generateSceneImageAsset(params: {
         }
       }
     } catch {
-      // Fall through to Gemini / Pexels
+      // Fall through to Pexels / Pixabay
     }
   }
 
-  // 2. Gemini Image Generation (skipped automatically if Free Tier 429 quota circuit-breaker tripped)
-  if (
-    !geminiImageQuotaExhausted &&
-    process.env.GEMINI_API_KEY &&
-    !process.env.GEMINI_API_KEY.startsWith('MY_')
-  ) {
-    try {
-      const response = await geminiAi.models.generateContent({
-        model: 'gemini-3.1-flash-lite-image',
-        contents: {
-          parts: [{ text: params.prompt }],
-        },
-        config: {
-          imageConfig: {
-            aspectRatio: validRatio,
-          },
-        },
-      });
+  const cleanQuery = buildVisualSearchQuery(params.prompt);
 
-      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-        if (part.inlineData?.data) {
-          const mime = part.inlineData.mimeType ?? 'image/png';
-          return {
-            imageUrl: `data:${mime};base64,${part.inlineData.data}`,
-            providerUsed: 'gemini',
-            modelUsed: 'gemini-3.1-flash-lite-image',
-            latencyMs: Date.now() - start,
-          };
-        }
-      }
-    } catch (err) {
-      if (isQuotaExhaustedError(err)) {
-        geminiImageQuotaExhausted = true;
-      }
-    }
-  }
-
-  // 3. Live Pexels Editorial Photography (PEXELS_API_KEY)
+  // 2. Live Pexels Editorial Photography (PEXELS_API_KEY) — unique photo per scene index
   if (cfg.pexels.configured && cfg.pexels.apiKey) {
     try {
-      const cleanQuery = params.prompt.slice(0, 48).replace(/[^a-zA-Z0-9\s]/g, ' ').trim() || 'technology laboratory';
-      const orientation = validRatio === '9:16' ? 'portrait' : 'landscape';
+      const orientation = validRatio === '9:16' ? 'portrait' : validRatio === '1:1' ? 'square' : 'landscape';
       const res = await fetch(
-        `https://api.pexels.com/v1/search?query=${encodeURIComponent(cleanQuery)}&orientation=${orientation}&per_page=1`,
+        `https://api.pexels.com/v1/search?query=${encodeURIComponent(cleanQuery)}&orientation=${orientation}&per_page=8`,
         {
           headers: { Authorization: cfg.pexels.apiKey },
           signal: AbortSignal.timeout(4500),
@@ -464,7 +468,11 @@ export async function generateSceneImageAsset(params: {
       );
       if (res.ok) {
         const data = await res.json();
-        const photoUrl = data.photos?.[0]?.src?.large2x || data.photos?.[0]?.src?.large;
+        const photos: Array<{ src?: { large2x?: string; large?: string } }> = Array.isArray(data.photos)
+          ? data.photos
+          : [];
+        const picked = photos[sceneIdx % Math.max(1, photos.length)];
+        const photoUrl = picked?.src?.large2x || picked?.src?.large;
         if (photoUrl) {
           return {
             imageUrl: photoUrl,
@@ -475,12 +483,41 @@ export async function generateSceneImageAsset(params: {
         }
       }
     } catch {
+      // Fall through to Pixabay
+    }
+  }
+
+  // 3. Live Pixabay Editorial Photography (PIXABAY_API_KEY) — unique photo per scene index
+  if (cfg.pixabay.configured && cfg.pixabay.apiKey) {
+    try {
+      const orientation = validRatio === '9:16' ? 'vertical' : 'horizontal';
+      const res = await fetch(
+        `https://pixabay.com/api/?key=${encodeURIComponent(cfg.pixabay.apiKey)}&q=${encodeURIComponent(cleanQuery)}&image_type=photo&orientation=${orientation}&per_page=8`,
+        { signal: AbortSignal.timeout(4500) }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const hits: Array<{ largeImageURL?: string; webformatURL?: string }> = Array.isArray(data.hits)
+          ? data.hits
+          : [];
+        const picked = hits[sceneIdx % Math.max(1, hits.length)];
+        const photoUrl = picked?.largeImageURL || picked?.webformatURL;
+        if (photoUrl) {
+          return {
+            imageUrl: photoUrl,
+            providerUsed: 'pixabay',
+            modelUsed: 'pixabay-photo-v1',
+            latencyMs: Date.now() - start,
+          };
+        }
+      }
+    } catch {
       // Fall through to studio reference vault
     }
   }
 
   return {
-    imageUrl: getStudioReferenceImage(params.fallbackIndex ?? 0, validRatio),
+    imageUrl: getStudioReferenceImage(sceneIdx, validRatio),
     providerUsed: 'studio_vault_fallback',
     modelUsed: 'curated-reference-frame',
     latencyMs: Date.now() - start,
@@ -489,119 +526,216 @@ export async function generateSceneImageAsset(params: {
 }
 
 /**
- * Agent 6 — Real Video Clip Generation via `gemini-omni-1.2-flash` Interactions API,
- * with live Pexels/Pixabay HD MP4 B-Roll fallback so scenes get genuine moving MP4 footage.
+ * Polls Everypixel Labs universal async status endpoint (`GET /v1/status?task_id=...`)
+ * for a previously submitted AI video generation job.
+ */
+export async function pollEverypixelVideoStatus(taskId: string): Promise<{
+  status: 'queued' | 'in_progress' | 'succeeded' | 'failed';
+  videoUrl: string | null;
+  error?: string;
+}> {
+  const cfg = getServerEnvConfig();
+  const authHeaders = buildEverypixelAuthHeaders(cfg);
+  if (authHeaders.length === 0) {
+    return { status: 'failed', videoUrl: null, error: 'EVERYPIXEL_API_KEY is not configured.' };
+  }
+
+  for (const authHeader of authHeaders) {
+    try {
+      const res = await fetch(
+        `https://api.everypixel.com/v1/status?task_id=${encodeURIComponent(taskId)}`,
+        {
+          headers: {
+            Accept: 'application/json',
+            Authorization: authHeader,
+          },
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (res.status === 401 || res.status === 403) continue;
+      if (!res.ok) {
+        return { status: 'failed', videoUrl: null, error: `Everypixel status HTTP ${res.status}` };
+      }
+      const data = await res.json();
+      const rawStatus = String(data.status || '').toLowerCase();
+      const extractedUrl =
+        data.video_url ||
+        data.result?.video_url ||
+        data.output?.video_url ||
+        data.url ||
+        null;
+
+      if ((rawStatus === 'succeeded' || rawStatus === 'completed' || rawStatus === 'done') && extractedUrl) {
+        return { status: 'succeeded', videoUrl: String(extractedUrl) };
+      }
+      if (rawStatus === 'failed' || rawStatus === 'error') {
+        return {
+          status: 'failed',
+          videoUrl: null,
+          error: String(data.error || data.message || 'Everypixel video generation failed'),
+        };
+      }
+      return {
+        status: rawStatus === 'queued' ? 'queued' : 'in_progress',
+        videoUrl: null,
+      };
+    } catch {
+      // Try next auth header or report error
+    }
+  }
+
+  return { status: 'failed', videoUrl: null, error: 'Unable to authenticate with Everypixel status API.' };
+}
+
+/**
+ * Agent 6 — Real Moving Video Clip Generation & Retrieval via:
+ * 1. Everypixel Labs AI Video Generation (`POST /v1/video_generate` + `GET /v1/status`)
+ * 2. Pexels Video API (`PEXELS_API_KEY`) — live HD MP4 B-Roll
+ * 3. Pixabay Video API (`PIXABAY_API_KEY`) — live HD MP4 B-Roll
+ * 4. Server-side FFmpeg camera-vector motion compiler fallback
  */
 export async function generateSceneVideoClip(params: {
   prompt: string;
   aspectRatio: string;
   durationSec: number;
-  referenceImageBase64?: string;
-}): Promise<{ videoUrl: string | null; providerUsed: string; modelUsed: string; latencyMs: number; note: string }> {
+  sceneIndex?: number;
+  referenceImageUrl?: string | null;
+  enableEverypixelVideo?: boolean;
+  maxEverypixelPolls?: number;
+}): Promise<{
+  videoUrl: string | null;
+  providerUsed: string;
+  modelUsed: string;
+  latencyMs: number;
+  note: string;
+  everypixelTaskId?: string | null;
+}> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
-  const clampedSec = Math.max(3, Math.min(15, Math.round(params.durationSec)));
   const validAspect = params.aspectRatio === '9:16' ? '9:16' : '16:9';
+  const clampedSec = Math.max(4, Math.min(10, Math.round(params.durationSec || 5)));
+  const sceneIdx = Math.max(0, params.sceneIndex ?? 0);
+  const cleanQuery = buildVisualSearchQuery(params.prompt);
+  let pendingEverypixelTaskId: string | null = null;
 
-  if (
-    !geminiVideoQuotaExhausted &&
-    process.env.GEMINI_API_KEY &&
-    !process.env.GEMINI_API_KEY.startsWith('MY_')
-  ) {
-    try {
-      const inputPayload = params.referenceImageBase64
-        ? [
-            {
-              type: 'image' as const,
-              mime_type: 'image/jpeg',
-              data: params.referenceImageBase64.replace(/^data:image\/\w+;base64,/, ''),
-            },
-            {
-              type: 'text' as const,
-              text: params.prompt,
-            },
-          ]
-        : params.prompt;
+  // 1. Live AI Video Generation: Everypixel Labs API (`EVERYPIXEL_API_KEY`)
+  if (params.enableEverypixelVideo !== false && cfg.everypixel.configured) {
+    const authHeaders = buildEverypixelAuthHeaders(cfg);
+    const videoModel = cfg.everypixel.videoModel || 'kling-3';
+    const maxPolls = Math.max(1, Math.min(8, params.maxEverypixelPolls ?? 4));
+    const publicRefImg =
+      params.referenceImageUrl && params.referenceImageUrl.startsWith('https://')
+        ? params.referenceImageUrl
+        : undefined;
 
-      const interaction = await geminiAi.interactions.create(
-        {
-          model: 'gemini-omni-1.2-flash',
-          input: inputPayload,
-          background: false,
-          store: true,
-          stream: false,
-          response_format: {
-            type: 'video',
-            aspect_ratio: validAspect,
-            duration: `${clampedSec}s`,
-            resolution: '720p',
+    for (const authHeader of authHeaders) {
+      try {
+        const submitRes = await fetch('https://api.everypixel.com/v1/video_generate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Authorization: authHeader,
           },
-        },
-        { timeout: 45000 }
-      );
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            model: videoModel,
+            prompt: params.prompt.slice(0, 600),
+            aspect_ratio: validAspect,
+            resolution: '720p',
+            duration: clampedSec,
+            ...(publicRefImg ? { image_url: publicRefImg } : {}),
+          }),
+        });
 
-      const videoPart = interaction.output_video;
-      if (videoPart?.data) {
-        const mime = videoPart.mime_type || 'video/mp4';
-        return {
-          videoUrl: `data:${mime};base64,${videoPart.data}`,
-          providerUsed: 'gemini',
-          modelUsed: 'gemini-omni-1.2-flash',
-          latencyMs: Date.now() - start,
-          note: 'Generated MP4 video clip via Omni Flash 1.2',
-        };
-      }
-      if (videoPart?.uri) {
-        return {
-          videoUrl: videoPart.uri,
-          providerUsed: 'gemini',
-          modelUsed: 'gemini-omni-1.2-flash',
-          latencyMs: Date.now() - start,
-          note: 'Generated video URI via Omni Flash 1.2',
-        };
-      }
-    } catch (err) {
-      if (isQuotaExhaustedError(err)) {
-        geminiVideoQuotaExhausted = true;
+        if (submitRes.status === 401 || submitRes.status === 403) {
+          continue; // Try alternate auth header format
+        }
+
+        if (submitRes.ok) {
+          const submitData = await submitRes.json();
+          const immediateUrl =
+            submitData.video_url ||
+            submitData.result?.video_url ||
+            submitData.output?.video_url ||
+            null;
+          if (immediateUrl) {
+            return {
+              videoUrl: String(immediateUrl),
+              providerUsed: 'everypixel_video',
+              modelUsed: videoModel,
+              latencyMs: Date.now() - start,
+              note: `Generated live AI video clip via Everypixel Labs (${videoModel}).`,
+              everypixelTaskId: submitData.task_id ? String(submitData.task_id) : null,
+            };
+          }
+
+          const taskId = submitData.task_id || submitData.id;
+          if (taskId) {
+            pendingEverypixelTaskId = String(taskId);
+            // Bounded interactive poll so API stays responsive
+            for (let attempt = 0; attempt < maxPolls; attempt++) {
+              await new Promise((r) => setTimeout(r, 2500));
+              const poll = await pollEverypixelVideoStatus(pendingEverypixelTaskId);
+              if (poll.status === 'succeeded' && poll.videoUrl) {
+                return {
+                  videoUrl: poll.videoUrl,
+                  providerUsed: 'everypixel_video',
+                  modelUsed: videoModel,
+                  latencyMs: Date.now() - start,
+                  note: `Generated live AI video clip via Everypixel Labs (${videoModel}).`,
+                  everypixelTaskId: pendingEverypixelTaskId,
+                };
+              }
+              if (poll.status === 'failed') {
+                pendingEverypixelTaskId = null;
+                break;
+              }
+            }
+          }
+          break; // Auth succeeded; if still rendering, fall back to instant Pexels/Pixabay clip while returning taskId
+        }
+      } catch {
+        // Fall through cleanly to Pexels / Pixabay Video API
       }
     }
   }
 
-  // Secondary live HD MP4 source: Pexels Video API v1 (PEXELS_API_KEY)
-  const cleanQuery =
-    params.prompt
-      .replace(/Camera movement:.*$/i, '')
-      .replace(/[^a-zA-Z0-9\s]/g, ' ')
-      .trim()
-      .split(/\s+/)
-      .slice(0, 5)
-      .join(' ') || 'cinematic technology';
-
+  // 2. Live HD MP4 Video Footage: Pexels Video API v1 (PEXELS_API_KEY)
   if (cfg.pexels.configured && cfg.pexels.apiKey) {
     try {
       const orientation = validAspect === '9:16' ? 'portrait' : 'landscape';
       const res = await fetch(
-        `https://api.pexels.com/videos/search?query=${encodeURIComponent(cleanQuery)}&orientation=${orientation}&per_page=1`,
+        `https://api.pexels.com/videos/search?query=${encodeURIComponent(cleanQuery)}&orientation=${orientation}&per_page=10`,
         {
           headers: { Authorization: cfg.pexels.apiKey },
-          signal: AbortSignal.timeout(4500),
+          signal: AbortSignal.timeout(5000),
         }
       );
       if (res.ok) {
         const data = await res.json();
-        const video = data.videos?.[0];
+        const videos: Array<{
+          video_files?: Array<{ file_type?: string; quality?: string; width?: number; link?: string }>;
+        }> = Array.isArray(data.videos) ? data.videos : [];
+        const pickedVideo = videos[sceneIdx % Math.max(1, videos.length)];
         const hdFile =
-          (video?.video_files || []).find(
-            (f: { file_type?: string; quality?: string; link?: string }) =>
-              f.file_type === 'video/mp4' && (f.quality === 'hd' || f.quality === 'sd')
-          ) || video?.video_files?.[0];
+          (pickedVideo?.video_files || []).find(
+            (f) => f.file_type === 'video/mp4' && f.quality === 'hd' && (f.width ?? 1280) <= 1920
+          ) ||
+          (pickedVideo?.video_files || []).find(
+            (f) => f.file_type === 'video/mp4' && (f.quality === 'hd' || f.quality === 'sd')
+          ) ||
+          pickedVideo?.video_files?.[0];
         if (hdFile?.link) {
           return {
             videoUrl: hdFile.link,
-            providerUsed: 'pexels_video',
+            providerUsed: pendingEverypixelTaskId ? 'everypixel_queued + pexels_video' : 'pexels_video',
             modelUsed: 'pexels-hd-mp4',
             latencyMs: Date.now() - start,
-            note: `Matched live HD MP4 B-Roll clip for "${cleanQuery}" via Pexels API.`,
+            note: pendingEverypixelTaskId
+              ? `Everypixel AI render queued (task ${pendingEverypixelTaskId}); attached Pexels HD MP4 preview immediately.`
+              : `Matched live HD MP4 B-Roll clip for "${cleanQuery}" via Pexels Video API.`,
+            everypixelTaskId: pendingEverypixelTaskId,
           };
         }
       }
@@ -610,24 +744,30 @@ export async function generateSceneVideoClip(params: {
     }
   }
 
-  // Tertiary live HD MP4 source: Pixabay Video API (PIXABAY_API_KEY)
+  // 3. Live HD MP4 Video Footage: Pixabay Video API (PIXABAY_API_KEY)
   if (cfg.pixabay.configured && cfg.pixabay.apiKey) {
     try {
       const res = await fetch(
-        `https://pixabay.com/api/videos/?key=${encodeURIComponent(cfg.pixabay.apiKey)}&q=${encodeURIComponent(cleanQuery)}&per_page=1`,
-        { signal: AbortSignal.timeout(4500) }
+        `https://pixabay.com/api/videos/?key=${encodeURIComponent(cfg.pixabay.apiKey)}&q=${encodeURIComponent(cleanQuery)}&per_page=10`,
+        { signal: AbortSignal.timeout(5000) }
       );
       if (res.ok) {
         const data = await res.json();
-        const hit = data.hits?.[0];
-        const mp4Url = hit?.videos?.medium?.url || hit?.videos?.small?.url;
+        const hits: Array<{
+          videos?: { medium?: { url?: string }; small?: { url?: string }; large?: { url?: string } };
+        }> = Array.isArray(data.hits) ? data.hits : [];
+        const pickedHit = hits[sceneIdx % Math.max(1, hits.length)];
+        const mp4Url = pickedHit?.videos?.medium?.url || pickedHit?.videos?.small?.url || pickedHit?.videos?.large?.url;
         if (mp4Url) {
           return {
             videoUrl: mp4Url,
-            providerUsed: 'pixabay_video',
+            providerUsed: pendingEverypixelTaskId ? 'everypixel_queued + pixabay_video' : 'pixabay_video',
             modelUsed: 'pixabay-hd-mp4',
             latencyMs: Date.now() - start,
-            note: `Matched live HD MP4 B-Roll clip for "${cleanQuery}" via Pixabay API.`,
+            note: pendingEverypixelTaskId
+              ? `Everypixel AI render queued (task ${pendingEverypixelTaskId}); attached Pixabay HD MP4 preview immediately.`
+              : `Matched live HD MP4 B-Roll clip for "${cleanQuery}" via Pixabay Video API.`,
+            everypixelTaskId: pendingEverypixelTaskId,
           };
         }
       }
@@ -638,16 +778,19 @@ export async function generateSceneVideoClip(params: {
 
   return {
     videoUrl: null,
-    providerUsed: 'ffmpeg_motion_compiler',
+    providerUsed: pendingEverypixelTaskId ? 'everypixel_queued + ffmpeg_motion' : 'ffmpeg_motion_compiler',
     modelUsed: 'h264-zoompan-motion',
     latencyMs: Date.now() - start,
-    note: 'Scene will render with smooth FFmpeg camera-vector motion during MP4 compilation.',
+    note: pendingEverypixelTaskId
+      ? `Everypixel AI video generation queued (task ${pendingEverypixelTaskId}); FFmpeg camera-vector motion active until ready.`
+      : 'Scene renders with smooth server-side FFmpeg camera-vector motion during MP4 compilation.',
+    everypixelTaskId: pendingEverypixelTaskId,
   };
 }
 
 /**
- * Generates a real playable 24kHz mono 16-bit WAV audio data URL if live TTS API is unreachable,
- * ensuring <audio> tags and timeline narration playback always work with real audio waveforms.
+ * Generates a real playable 24kHz mono 16-bit WAV audio data URL if ElevenLabs is not configured or unreachable,
+ * ensuring <audio> tags, timeline narration playback, and FFmpeg AAC multiplexing always have valid audio.
  */
 function synthesizeHarmonicVoiceWavDataUrl(durationSec: number): string {
   const sampleRate = 24000;
@@ -686,7 +829,8 @@ function synthesizeHarmonicVoiceWavDataUrl(durationSec: number): string {
 }
 
 /**
- * Agent 7 — Voiceover and Narration Generation via ElevenLabs (if configured) or `gemini-3.8-flash-lite-tts` (`v1beta`).
+ * Agent 7 — Voiceover and Narration Generation via ElevenLabs (`ELEVENLABS_API_KEY`, `eleven_multilingual_v2`),
+ * with 24kHz harmonic WAV fallback if ElevenLabs is not configured or unreachable.
  */
 export async function generateVoiceoverNarration(params: {
   text: string;
@@ -703,17 +847,15 @@ export async function generateVoiceoverNarration(params: {
 }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
-  const selectedVoice = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(params.voiceName || '')
-    ? (params.voiceName as string)
-    : 'Kore';
 
-  // Check ElevenLabs first if configured
+  // Primary: ElevenLabs Multilingual v2 (ELEVENLABS_API_KEY)
   if (cfg.elevenlabs.configured && cfg.elevenlabs.apiKey) {
     try {
       const voiceId =
         params.elevenLabsVoiceId && /^[a-zA-Z0-9_-]{8,64}$/.test(params.elevenLabsVoiceId)
           ? params.elevenLabsVoiceId
-          : '21m00Tcm4TlvDq8ikWAM'; // Rachel default
+          : (params.voiceName && ELEVENLABS_VOICE_MAP[params.voiceName]) ||
+            '21m00Tcm4TlvDq8ikWAM'; // Rachel default
       const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
         method: 'POST',
         headers: {
@@ -737,55 +879,7 @@ export async function generateVoiceoverNarration(params: {
         };
       }
     } catch {
-      // Fallback to Gemini 3.8 Flash Lite TTS silently
-    }
-  }
-
-  // Primary Gemini 3.8 Flash Lite TTS (`v1beta`)
-  if (
-    !geminiTtsQuotaExhausted &&
-    process.env.GEMINI_API_KEY &&
-    !process.env.GEMINI_API_KEY.startsWith('MY_')
-  ) {
-    try {
-      const response = await ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: params.text,
-                speechMetadata: {
-                  style: params.stylePrompt || 'Authoritative, warm cinematic documentary narrator',
-                },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: selectedVoice },
-            },
-          },
-        },
-      });
-
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (base64Audio) {
-        return {
-          audioDataUrl: `data:audio/wav;base64,${base64Audio}`,
-          providerUsed: 'gemini',
-          modelUsed: 'gemini-3.8-flash-lite-tts',
-          latencyMs: Date.now() - start,
-        };
-      }
-    } catch (err) {
-      if (isQuotaExhaustedError(err)) {
-        geminiTtsQuotaExhausted = true;
-      }
+      // Fallback cleanly to deterministic harmonic WAV
     }
   }
 
@@ -799,8 +893,8 @@ export async function generateVoiceoverNarration(params: {
 }
 
 /**
- * Executes the 6-Stage Viral Planner via Ollama Cloud / Gemini with strict JSON Schema
- * enforcement and Stage 6 Self-Critic validation. Server-only.
+ * Executes the 6-Stage Viral Planner via Ollama Cloud (`OLLAMA_API_KEY`)
+ * with strict JSON Schema enforcement and Stage 6 Self-Critic validation. Server-only.
  */
 export async function generateViralProductionPlan(params: {
   title: string;
@@ -838,7 +932,7 @@ export async function generateViralProductionPlan(params: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cfg.ollama.apiKey}`,
         },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(8000),
         body: JSON.stringify({
           model: 'llama3.3:70b',
           response_format: { type: 'json_object' },
@@ -861,36 +955,7 @@ export async function generateViralProductionPlan(params: {
         }
       }
     } catch {
-      // Fallback to Gemini 4 Hydrogen silently
-    }
-  }
-
-  if (!params.skipLiveApis && cfg.geminiApiKey) {
-    try {
-      const response = await Promise.race([
-        geminiAi.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `${VIRAL_PLANNER_SYSTEM_PROMPT}\n\nINPUT PAYLOAD (Generate 6 key retention beats covering 0s to ${params.targetDurationSec}s):\n${userDirective}`,
-          config: {
-            responseMimeType: 'application/json',
-          },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Gemini ViralPlanner 10s interactive budget exceeded')), 10000)
-        ),
-      ]);
-
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as ViralPlan;
-      if (parsed.intent_lock?.subject && Array.isArray(parsed.beats) && parsed.beats.length >= 3) {
-        return {
-          viralPlan: validateAndRepairViralPlan(parsed),
-          providerUsed: 'gemini',
-          modelUsed: 'gemini-4-hydrogen',
-          latencyMs: Date.now() - start,
-        };
-      }
-    } catch {
-      // Fallback to deterministic Stage 1-6 engine silently
+      // Fallback to deterministic Stage 1-6 engine
     }
   }
 
@@ -906,8 +971,8 @@ export async function generateViralProductionPlan(params: {
 }
 
 /**
- * Executes the Viral Metadata Writer (metadata_writer_system_prompt.md + metadata_schema.json)
- * via Ollama Cloud / Gemini with Self-Check Quality Gate (honesty >= 8, relevance >= 8). Server-only.
+ * Executes the Viral Metadata Writer via Ollama Cloud (`OLLAMA_API_KEY`)
+ * with Self-Check Quality Gate (honesty >= 8, relevance >= 8). Server-only.
  */
 export async function generateViralMetadataPackage(params: {
   plan: ViralPlan;
@@ -949,7 +1014,7 @@ export async function generateViralMetadataPackage(params: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cfg.ollama.apiKey}`,
         },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(8000),
         body: JSON.stringify({
           model: 'llama3.3:70b',
           response_format: { type: 'json_object' },
@@ -972,36 +1037,7 @@ export async function generateViralMetadataPackage(params: {
         }
       }
     } catch {
-      // Fallback to Gemini 4 Hydrogen silently
-    }
-  }
-
-  if (!params.skipLiveApis && cfg.geminiApiKey) {
-    try {
-      const response = await Promise.race([
-        geminiAi.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `${VIRAL_METADATA_WRITER_SYSTEM_PROMPT}\n\nINPUT PAYLOAD:\n${userPayload}`,
-          config: {
-            responseMimeType: 'application/json',
-          },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Gemini ViralMetadataWriter 8s budget exceeded')), 8000)
-        ),
-      ]);
-
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as ViralMetadata;
-      if (parsed.titles?.primary && Array.isArray(parsed.platforms)) {
-        return {
-          metadata: validateAndRepairViralMetadata(parsed, params.plan, params.recentPatterns),
-          providerUsed: 'gemini',
-          modelUsed: 'gemini-4-hydrogen',
-          latencyMs: Date.now() - start,
-        };
-      }
-    } catch {
-      // Fallback to deterministic engine silently
+      // Fallback to deterministic metadata engine
     }
   }
 
@@ -1012,5 +1048,3 @@ export async function generateViralMetadataPackage(params: {
     latencyMs: Date.now() - start,
   };
 }
-
-

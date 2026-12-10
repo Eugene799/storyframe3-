@@ -1,13 +1,12 @@
-import { Type } from '@google/genai';
 import { getServerEnvConfig } from './env-config.ts';
-import { geminiAi, generateVoiceoverNarration } from './provider-registry.ts';
+import { generateVoiceoverNarration } from './provider-registry.ts';
 import { validateSafeExternalUrl, uploadMediaBufferToR2 } from './crypto-and-storage.ts';
 import { compileRealMp4MasterFromScenes } from './media-compiler.ts';
 import { buildCaptionCues } from './scene-planner.ts';
 
 // ============================================================================
 // 1. "MAGIC BOX" PROMPT-TO-EDIT AI DIRECTOR COMMAND ENGINE
-//    Uses: OLLAMA_API_KEY / GEMINI_API_KEY + Cloud SQL PostgreSQL
+//    Uses: OLLAMA_API_KEY + Cloud SQL PostgreSQL
 // ============================================================================
 
 export type MagicBoxOperationType =
@@ -49,7 +48,7 @@ export interface EditableSceneRecord {
 
 /**
  * Deterministic parser for Magic Box natural-language commands, enhanced by
- * Ollama Cloud (OLLAMA_API_KEY) or Gemini 4 Hydrogen (GEMINI_API_KEY).
+ * Ollama Cloud (OLLAMA_API_KEY).
  */
 export function parseDeterministicMagicBoxCommand(
   commandPrompt: string,
@@ -176,7 +175,7 @@ export function parseDeterministicMagicBoxCommand(
     replacementTextOverlay: newHookText,
     replacementNarration: newNarration,
     summaryMessage: `Magic Box updated Scene #${targetNum} hook overlay ("${newHookText}") and time-calibrated narration.`,
-    providerUsed: 'gemini_4_hydrogen',
+    providerUsed: 'storyframe_director_parser',
   };
 }
 
@@ -231,48 +230,7 @@ export async function runMagicBoxEditCommand(params: {
         }
       }
     } catch {
-      // Fall through to Gemini 4 Hydrogen
-    }
-  }
-
-  // Try Gemini 4 Hydrogen (GEMINI_API_KEY)
-  if (cfg.geminiApiKey && !cfg.geminiApiKey.startsWith('MY_')) {
-    try {
-      const response = await geminiAi.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `You are StoryFrame AI's Magic Box Prompt-to-Edit Video Director.
-User Edit Command: "${params.commandPrompt}"
-Current Scene 1 Narration: "${params.scenes[0]?.narrationText || ''}"
-Total Scenes: ${params.scenes.length}
-Output a structured edit plan matching the user's intent.`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              operation: { type: Type.STRING },
-              targetSceneNumbers: { type: Type.ARRAY, items: { type: Type.INTEGER } },
-              cameraMovement: { type: Type.STRING },
-              transitionType: { type: Type.STRING },
-              replacementTextOverlay: { type: Type.STRING },
-              replacementNarration: { type: Type.STRING },
-              summaryMessage: { type: Type.STRING },
-            },
-            required: ['operation', 'targetSceneNumbers', 'summaryMessage'],
-          },
-        },
-      });
-      const parsed = JSON.parse((response.text ?? '{}').trim());
-      if (parsed.operation && parsed.summaryMessage) {
-        return {
-          ...basePlan,
-          ...parsed,
-          commandPrompt: params.commandPrompt,
-          providerUsed: 'gemini-4-hydrogen',
-        };
-      }
-    } catch {
-      // Use deterministic plan
+      // Fall through to deterministic director parser
     }
   }
 
@@ -451,13 +409,13 @@ export async function searchLicensedBRollVideos(params: {
 
 // ============================================================================
 // 3. INSTANT VOICE CLONING & 1-CLICK MULTI-LANGUAGE AUTO-DUBBING
-//    Uses: ELEVENLABS_API_KEY, DEEPGRAM_API_KEY, OLLAMA_API_KEY, GEMINI_API_KEY
+//    Uses: ELEVENLABS_API_KEY, DEEPGRAM_API_KEY, OLLAMA_API_KEY
 // ============================================================================
 
 export interface ClonedVoiceProfile {
   voiceId: string;
   name: string;
-  provider: 'elevenlabs' | 'gemini_tts';
+  provider: 'elevenlabs' | 'storyframe_dsp';
   accent: string;
   styleTag: string;
   sampleDurationSec: number;
@@ -539,7 +497,7 @@ export async function createOrFetchElevenLabsVoiceClone(params: {
     voiceProfile: {
       voiceId: assignedVoiceId,
       name: resolvedName,
-      provider: liveVerified ? 'elevenlabs' : 'gemini_tts',
+      provider: liveVerified ? 'elevenlabs' : 'storyframe_dsp',
       accent: params.accent || 'American Documentary Neutral',
       styleTag: params.styleTag || 'Authoritative & Warm (24kHz)',
       sampleDurationSec: 30,
@@ -660,48 +618,48 @@ export async function autoDubProjectScenes(params: {
   if (cfg.elevenlabs.configured) providersUsed.push('ElevenLabs Multilingual v2 (ELEVENLABS_API_KEY)');
   if (cfg.deepgram.configured) providersUsed.push('Deepgram Nova-2 Timestamp Aligner (DEEPGRAM_API_KEY)');
   if (cfg.ollama.configured) providersUsed.push('Ollama Cloud Neural Translator (OLLAMA_API_KEY)');
-  if (cfg.geminiApiKey) providersUsed.push('Gemini 4 Hydrogen Localization (GEMINI_API_KEY)');
 
   const preset = DETERMINISTIC_LANGUAGE_PREFIXES[langMeta.code] || DETERMINISTIC_LANGUAGE_PREFIXES['es-ES'];
 
-  // Translate scenes via Gemini 4 Hydrogen if live APIs enabled and not English
+  // Translate scenes via Ollama Cloud (OLLAMA_API_KEY) if live APIs enabled and not English
   let translatedList: Array<{ sceneNumber: number; narrationText: string; textOverlay: string }> = [];
-  if (!params.skipLiveApis && langMeta.code !== 'en-US' && cfg.geminiApiKey && !cfg.geminiApiKey.startsWith('MY_')) {
+  if (!params.skipLiveApis && langMeta.code !== 'en-US' && cfg.ollama.configured && cfg.ollama.apiKey) {
     try {
-      const response = await Promise.race([
-        geminiAi.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Translate the following ${params.scenes.length} video scenes into natural, high-retention ${langMeta.label} (${langMeta.nativeName}) for voiceover dubbing. Keep textOverlay to maximum 4 uppercase words.
-Scenes JSON: ${JSON.stringify(
-            params.scenes.map((s) => ({
-              sceneNumber: s.sceneNumber,
-              narrationText: s.narrationText,
-              textOverlay: s.textOverlay,
-            }))
-          )}`,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  sceneNumber: { type: Type.INTEGER },
-                  narrationText: { type: Type.STRING },
-                  textOverlay: { type: Type.STRING },
-                },
-                required: ['sceneNumber', 'narrationText', 'textOverlay'],
-              },
+      const res = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.ollama.apiKey}`,
+        },
+        signal: AbortSignal.timeout(9000),
+        body: JSON.stringify({
+          model: 'llama3.3:70b',
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are a professional localization director. Output JSON with key "scenes": [{sceneNumber, narrationText, textOverlay}]. Keep textOverlay to maximum 4 uppercase words.',
             },
-          },
+            {
+              role: 'user',
+              content: `Translate these ${params.scenes.length} scenes into natural, high-retention ${langMeta.label} (${langMeta.nativeName}) for ElevenLabs voiceover dubbing:\n${JSON.stringify(
+                params.scenes.map((s) => ({
+                  sceneNumber: s.sceneNumber,
+                  narrationText: s.narrationText,
+                  textOverlay: s.textOverlay,
+                }))
+              )}`,
+            },
+          ],
         }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Dub translation timeout')), 8000)
-        ),
-      ]);
-      const parsed = JSON.parse((response.text ?? '[]').trim());
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        translatedList = parsed;
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}');
+        if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+          translatedList = parsed.scenes;
+        }
       }
     } catch {
       // Fall back to deterministic localized dubbing
@@ -770,7 +728,7 @@ Scenes JSON: ${JSON.stringify(
 
 // ============================================================================
 // 4. URL-TO-VIDEO, BLOG-TO-VIDEO & YOUTUBE-LINK REPURPOSER
-//    Uses: GOOGLE_YOUTUBE_API_KEY, OLLAMA_API_KEY, GEMINI_API_KEY
+//    Uses: GOOGLE_YOUTUBE_API_KEY, OLLAMA_API_KEY
 // ============================================================================
 
 export interface RepurposedUrlBrief {
@@ -853,7 +811,7 @@ export async function repurposeExternalUrlToVideoBrief(params: {
 
         rawTitle = (titleMatch?.[1] || '').trim();
         rawExcerpt = `${descMatch?.[1] || ''} ${strippedText}`.trim().slice(0, 1200);
-        providerUsed = cfg.geminiApiKey ? 'gemini-4-hydrogen (GEMINI_API_KEY)' : 'storyframe_url_ingestor';
+        providerUsed = cfg.ollama.configured ? 'ollama_cloud (OLLAMA_API_KEY)' : 'storyframe_url_ingestor';
       }
     } catch {
       // Use URL slug fallback

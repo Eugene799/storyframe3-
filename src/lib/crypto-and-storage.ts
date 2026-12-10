@@ -16,7 +16,7 @@ function getDerivedEncryptionKey(): Buffer {
   }
   const secretSeed =
     process.env.SQL_PASSWORD ||
-    process.env.GEMINI_API_KEY ||
+    process.env.OLLAMA_API_KEY ||
     'storyframe-default-server-vault-seed';
   return crypto.createHash('sha256').update(secretSeed).digest();
 }

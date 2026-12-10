@@ -118,7 +118,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
           aspectRatio: '16:9',
           sizeBytes: 412000,
           promptUsed: 'High-contrast documentary editorial photo of an expedition researcher on an alpine ridge at sunrise',
-          providerName: 'gemini-3.1-flash-lite-image',
+          providerName: 'leonardo_ai',
         },
         {
           userUid: uid,
@@ -131,7 +131,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
           aspectRatio: '16:9',
           sizeBytes: 398000,
           promptUsed: 'Clean architectural interior of a deep-sea glass observatory looking into bioluminescent water',
-          providerName: 'gemini-3.1-flash-lite-image',
+          providerName: 'leonardo_ai',
         },
         {
           userUid: uid,
@@ -144,7 +144,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
           aspectRatio: '9:16',
           sizeBytes: 356000,
           promptUsed: 'Vertical 9:16 editorial photograph of modern kinetic brutalist architecture in Tokyo',
-          providerName: 'gemini-3.1-flash-lite-image',
+          providerName: 'leonardo_ai',
         },
       ]);
     }

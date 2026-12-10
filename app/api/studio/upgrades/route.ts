@@ -139,7 +139,7 @@ export async function POST(req: NextRequest) {
           userUid: decoded.uid,
           providerName: editPlan.providerUsed,
           taskType: 'magic_box_edit',
-          modelName: 'gemini-4-hydrogen / llama3.3:70b',
+          modelName: 'llama3.3:70b (Ollama Cloud)',
           unitsConsumed: 1,
           costUsd: 0.01,
           latencyMs: 320,

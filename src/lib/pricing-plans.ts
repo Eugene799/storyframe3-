@@ -281,7 +281,7 @@ export const QUALITY_TRACK_CATALOG: Record<QualityTrackId, QualityTrackSpec> = {
           '16 × 60s 1080p HD Shorts ($0.70 cost each)',
           'Or 5 × 3m HD Videos ($2.10/ea) or 3 × 5m HD Docs ($3.50/ea)',
           'Or 1 × 15-minute 1080p HD Documentary ($10.50 cost)',
-          'ElevenLabs & Gemini 3.8 Neural Voiceovers + SRT Subtitles',
+          'ElevenLabs Multilingual v2 Neural Voiceovers + SRT Subtitles',
         ],
         highlighted: false,
       },

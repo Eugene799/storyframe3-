@@ -12,9 +12,64 @@ import {
   refundCreditsOnFailure,
 } from '@/src/lib/credit-ledger.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
-import { generateSceneVideoClip } from '@/src/lib/provider-registry.ts';
+import { generateSceneVideoClip, pollEverypixelVideoStatus } from '@/src/lib/provider-registry.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, providerUsage, scenes } from '@/src/db/schema.ts';
+
+export async function GET(req: NextRequest) {
+  try {
+    const decoded = await verifyBearerToken(req.headers.get('authorization'));
+    const taskId = req.nextUrl.searchParams.get('taskId')?.trim() || '';
+    const sceneIdRaw = req.nextUrl.searchParams.get('sceneId');
+    const sceneId = sceneIdRaw ? Number(sceneIdRaw) : null;
+
+    if (!taskId) {
+      return NextResponse.json({ error: 'taskId query parameter is required.' }, { status: 400 });
+    }
+
+    let verifiedProjectId: number | null = null;
+    if (sceneId) {
+      const [existingScene] = await db.select().from(scenes).where(eq(scenes.id, sceneId));
+      if (!existingScene || !(await verifyProjectOwnership(existingScene.projectId, decoded.uid))) {
+        throw new ForbiddenError('You do not have permission to access this scene.');
+      }
+      verifiedProjectId = existingScene.projectId;
+    }
+
+    const poll = await pollEverypixelVideoStatus(taskId);
+    if (poll.status === 'succeeded' && poll.videoUrl && sceneId) {
+      await db
+        .update(scenes)
+        .set({ videoClipUrl: poll.videoUrl })
+        .where(eq(scenes.id, sceneId));
+
+      await db.insert(assets).values({
+        userUid: decoded.uid,
+        projectId: verifiedProjectId,
+        sceneId,
+        title: `Everypixel AI Video Clip #${sceneId}`,
+        assetType: 'video',
+        storageProvider: 'cloudflare_r2',
+        objectKey: `vault/${decoded.uid}/videos/everypixel_${sceneId}_${Date.now()}.mp4`,
+        mediaUrl: poll.videoUrl,
+        mimeType: 'video/mp4',
+        aspectRatio: '16:9',
+        sizeBytes: 2450000,
+        promptUsed: `Everypixel task ${taskId}`,
+        providerName: 'everypixel_video',
+      });
+    }
+
+    return NextResponse.json({
+      taskId,
+      status: poll.status,
+      videoUrl: poll.videoUrl,
+      error: poll.error,
+    });
+  } catch (error: unknown) {
+    return toApiErrorResponse(error, 'Failed to poll Everypixel video status');
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -49,12 +104,14 @@ export async function POST(req: NextRequest) {
     }
 
     let verifiedProjectId = projectId;
+    let sceneReferenceImageUrl: string | null = null;
     if (sceneId) {
       const [existingScene] = await db.select().from(scenes).where(eq(scenes.id, sceneId));
       if (!existingScene || !(await verifyProjectOwnership(existingScene.projectId, decoded.uid))) {
         throw new ForbiddenError('You do not have permission to modify this scene.');
       }
       verifiedProjectId = existingScene.projectId;
+      sceneReferenceImageUrl = existingScene.imageUrl;
     } else if (projectId && !(await verifyProjectOwnership(projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to modify this project.');
     }
@@ -73,6 +130,9 @@ export async function POST(req: NextRequest) {
         prompt: `${prompt}. Camera movement: ${cameraMovement}. Cinematic 60fps optical motion.`,
         aspectRatio,
         durationSec,
+        referenceImageUrl: sceneReferenceImageUrl,
+        enableEverypixelVideo: true,
+        maxEverypixelPolls: 6,
       });
 
       if (sceneId && result.videoUrl) {
@@ -114,6 +174,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         videoUrl: result.videoUrl,
+        everypixelTaskId: result.everypixelTaskId || null,
         providerUsed: result.providerUsed,
         modelUsed: result.modelUsed,
         note: result.note,

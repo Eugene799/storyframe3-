@@ -459,7 +459,7 @@ export default function InVideoProSuitePanel({
     {
       id: 'magic_box',
       label: '1. Magic Box Prompt-to-Edit',
-      credentialBadge: 'OLLAMA_API_KEY · GEMINI_API_KEY',
+      credentialBadge: 'OLLAMA_API_KEY',
       icon: Sparkles,
     },
     {
@@ -510,7 +510,7 @@ export default function InVideoProSuitePanel({
             InVideo-Grade AI Command Center (Magic Box, 4K B-Roll, Voice Cloning, Auto-Dubbing, URL Ingestor, Brand Kits &amp; Cloud MP4)
           </h2>
           <p className="text-xs text-slate-300 mt-0.5">
-            Every capability below routes exclusively through your configured external secrets (`OLLAMA_API_KEY`, `GEMINI_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `LEONARDO_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPGRAM_API_KEY`, `GOOGLE_YOUTUBE_API_KEY`, `JSON2VIDEO_API_KEY`, `CLOUDFLARE_R2_*`, `RESEND_API_KEY`).
+            Every capability below routes exclusively through your configured external secrets (`OLLAMA_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `LEONARDO_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPGRAM_API_KEY`, `GOOGLE_YOUTUBE_API_KEY`, `JSON2VIDEO_API_KEY`, `CLOUDFLARE_R2_*`, `RESEND_API_KEY`).
           </p>
         </div>
       </div>
@@ -553,7 +553,7 @@ export default function InVideoProSuitePanel({
                 Magic Box Natural-Language Video Editor (Prompt-to-Edit Director)
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Type any edit instruction in plain English—Ollama Cloud (`OLLAMA_API_KEY`) &amp; Gemini 4 Hydrogen (`GEMINI_API_KEY`) will modify your scenes in Cloud SQL immediately.
+                Type any edit instruction in plain English—Ollama Cloud (`OLLAMA_API_KEY`) will modify your scenes in Cloud SQL immediately.
               </p>
             </div>
             <span className="text-[11px] font-mono text-amber-300">
@@ -803,7 +803,7 @@ export default function InVideoProSuitePanel({
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Translates all {scenes.length} scene narrations and 4-word retention hooks, synthesizes localized 24kHz voiceover via ElevenLabs/Gemini TTS, and realigns word-level `.srt` timestamps.
+                Translates all {scenes.length} scene narrations and 4-word retention hooks via Ollama Cloud, synthesizes localized voiceover via ElevenLabs Multilingual v2, and realigns word-level `.srt` timestamps.
               </p>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">

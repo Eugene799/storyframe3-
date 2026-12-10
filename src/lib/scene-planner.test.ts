@@ -120,9 +120,14 @@ test('generateSignedMediaUrl and verifyLocalSignedUrl validate HMAC signatures',
 
 test('getProviderAuditReport returns complete provider registry without exposing secret values', () => {
   const report = getProviderAuditReport();
-  assert.ok(report.length >= 10);
+  assert.ok(report.length >= 12);
   const ids = report.map((r) => r.id);
-  assert.ok(ids.includes('gemini_core'));
+  assert.ok(!ids.includes('gemini_core'));
+  assert.ok(ids.includes('cloudflare_workers_ai'));
+  assert.ok(ids.includes('everypixel_video'));
+  assert.ok(ids.includes('ollama_cloud'));
+  assert.ok(ids.includes('leonardo_ai'));
+  assert.ok(ids.includes('elevenlabs'));
   assert.ok(ids.includes('cloudsql_postgres'));
   assert.ok(ids.includes('cloudflare_r2'));
   assert.ok(ids.includes('youtube_publishing'));

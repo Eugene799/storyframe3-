@@ -523,9 +523,9 @@ export default function StoryFrameStudio() {
     },
     {
       id: 'neural_voice',
-      stage: '2. 24kHz Gemini TTS Neural Voiceover & Word-Level SRT Cues',
+      stage: '2. ElevenLabs Multilingual v2 Voiceover & Word-Level SRT Cues',
       status: 'verified',
-      detail: 'Kore 24kHz WAV narration synchronized across all 10 beats (00s–60s)',
+      detail: 'ElevenLabs neural narration synchronized across all 10 beats (00s–60s)',
     },
     {
       id: 'r2_master_render',
@@ -2174,7 +2174,7 @@ export default function StoryFrameStudio() {
                     {advancedSceneControl && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3 p-3.5 rounded bg-slate-950 border border-slate-800">
                         <label className="block text-xs text-slate-300">
-                          Narrator Voice Persona (Gemini 3.8 TTS / ElevenLabs)
+                          Narrator Voice Persona (ElevenLabs Multilingual v2)
                           <select
                             value={createVoice}
                             onChange={(e) => setCreateVoice(e.target.value)}
@@ -2410,9 +2410,9 @@ export default function StoryFrameStudio() {
                   Studio Keyframe & Reference Image Generator
                 </h1>
                 <p className="text-xs text-slate-400 mt-1">
-                  Synthesize character concepts, storyboard frames, and thumbnails via Gemini Flash
-                  Image (`gemini-3.1-flash-lite-image`) or Leonardo AI and store directly in the R2
-                  Asset Library.
+                  Synthesize character concepts, storyboard frames, and thumbnails for free via
+                  Cloudflare Workers AI (FLUX.1-schnell), with Leonardo AI &amp; Pexels/Pixabay
+                  fallback, stored directly in the R2 Asset Library.
                 </p>
               </div>
 
@@ -3092,8 +3092,8 @@ export default function StoryFrameStudio() {
                   AI Voiceover & Narration Studio
                 </h1>
                 <p className="text-xs text-slate-400 mt-1">
-                  Synthesize 24kHz mono 16-bit WAV narration via Gemini 3.8 Flash Lite TTS
-                  (`gemini-3.8-flash-lite-tts` on `v1beta`) or ElevenLabs Multilingual v2.
+                  Synthesize studio-grade neural narration via ElevenLabs Multilingual v2
+                  (`eleven_multilingual_v2`) with word-level Deepgram caption timing.
                 </p>
               </div>
 
@@ -5414,7 +5414,7 @@ export default function StoryFrameStudio() {
                             resolution: '3840 × 2160 (4K UHD) · 60fps Motion Compositor',
                             opticalFilter: 'contrast-110 saturate-110 brightness-105',
                             models:
-                              'Gemini 4 Hydrogen + Leonardo Phoenix 1.0 + Omni Flash 1.2 + ElevenLabs Multilingual v2',
+                              'Ollama Cloud (Llama 3.3 70B) + Cloudflare Workers AI (FLUX.1) / Leonardo + Everypixel AI Video + ElevenLabs',
                             videoCosts:
                               '$1.40 / 60s short (10 scenes) · $4.20 / 3m video (30 scenes) · $7.00–$21.00 / 5m–15m doc',
                             defaultUpgradePlanId: 'cinema_starter',
@@ -5426,7 +5426,7 @@ export default function StoryFrameStudio() {
                             resolution: '1920 × 1080 (Full HD) · 30fps Motion Compositor',
                             opticalFilter: 'contrast-100 saturate-100',
                             models:
-                              'Gemini 4 Hydrogen + Gemini 3.1 Flash Lite Image + Gemini 3.8 Flash Lite TTS',
+                              'Ollama Cloud + Cloudflare Workers AI (Free FLUX.1) + Everypixel Video / Pexels HD + ElevenLabs + FFmpeg',
                             videoCosts:
                               '$0.70 / 60s short (10 scenes) · $2.10 / 3m video (30 scenes) · $3.50–$10.50 / 5m–15m doc',
                             defaultUpgradePlanId: 'hd_starter',
@@ -5436,7 +5436,8 @@ export default function StoryFrameStudio() {
                             badge: '720p Fast Preview Bootstrap Track · Active Default ($9 / $19 / $49 / $99)',
                             resolution: '1280 × 720 (HD Draft) · 24fps Storyboard Preview',
                             opticalFilter: 'contrast-90 saturate-75 blur-[0.4px]',
-                            models: 'Gemini 3.5 Flash Rapid Storyboarder + Standard Keyframe Draft',
+                            models:
+                              'Ollama Cloud + Cloudflare Workers AI (Free FLUX.1) + Everypixel / Pexels HD Motion + FFmpeg H.264',
                             videoCosts:
                               '$0.30 / 60s short (10 scenes) · $0.90 / 3m video (30 scenes) · $1.50–$4.50 / 5m–15m doc',
                             defaultUpgradePlanId: 'draft_pro',
