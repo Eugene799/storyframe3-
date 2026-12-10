@@ -125,7 +125,7 @@ function createSceneCache(projectId: number): CompilerSceneCache {
   };
 }
 
-async function claimNextRenderJob(): Promise<typeof renderJobs.$inferSelect | null> {
+export async function claimNextRenderJob(): Promise<typeof renderJobs.$inferSelect | null> {
   return db.transaction(async (tx) => {
     const candidates = await tx
       .select({ id: renderJobs.id })

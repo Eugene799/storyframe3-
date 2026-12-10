@@ -791,7 +791,7 @@ export async function executeAutoPublishPipeline(params: {
  * never dispatch the same scheduled post twice. Stale `uploading` rows are
  * reclaimed after 30 minutes, which covers a process crash during an upload.
  */
-async function claimDuePublishingJobs(options: {
+export async function claimDuePublishingJobs(options: {
   userUid?: string;
   maxJobs?: number;
 }): Promise<Array<typeof publishingJobs.$inferSelect>> {
