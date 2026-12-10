@@ -1,10 +1,11 @@
-import { and, eq, inArray, lte } from 'drizzle-orm';
+import { and, asc, eq, inArray, lte, lt, or, sql, desc } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { publishingJobs, userSettings, renderJobs } from '../db/schema.ts';
+import { publishingJobs, userSettings, renderJobs, scenes } from '../db/schema.ts';
 import { getServerEnvConfig } from './env-config.ts';
 import {
   decryptOAuthToken,
   readObjectFromR2OrLocalVault,
+  resolvePublicMediaUrl,
   validateSafeExternalUrl,
 } from './crypto-and-storage.ts';
 import { type ViralPlan } from './viral-planner.ts';
@@ -19,6 +20,7 @@ import {
 } from './viral-metadata.ts';
 import { generateViralMetadataPackage } from './provider-registry.ts';
 import { executeComposioCreatorAction } from './composio-studio.ts';
+import { resolveScheduledJobSubtitles } from './publishing-subtitles.ts';
 
 export interface PlatformAdapterPublishInput {
   user_uid: string;
@@ -52,6 +54,35 @@ export interface PlatformAdapter {
 
 // Exponential backoff schedule: 1m, 5m, 20m
 export const RETRY_BACKOFF_MINUTES = [1, 5, 20] as const;
+
+async function resolveProjectCoverImageUrl(projectId: number): Promise<string | null> {
+  const [leadScene] = await db
+    .select({ imageUrl: scenes.imageUrl, imageObjectKey: scenes.imageObjectKey })
+    .from(scenes)
+    .where(eq(scenes.projectId, projectId))
+    .orderBy(scenes.sceneNumber)
+    .limit(1);
+
+  if (!leadScene) return null;
+  return resolvePublicMediaUrl({
+    objectKey: leadScene.imageObjectKey,
+    fallbackUrl: leadScene.imageUrl,
+    contentType: 'image/png',
+  });
+}
+
+async function resolveRenderVideoUrl(
+  render: { r2ObjectKey: string | null; outputUrl: string | null } | null
+): Promise<string> {
+  if (!render) return '';
+  return (
+    (await resolvePublicMediaUrl({
+      objectKey: render.r2ObjectKey,
+      fallbackUrl: render.outputUrl,
+      contentType: 'video/mp4',
+    })) || ''
+  );
+}
 
 /**
  * Generates staggered post delays (5 to 45 minutes between each platform).
@@ -491,13 +522,17 @@ export async function executeAutoPublishPipeline(params: {
   const manualReviewMode = Boolean(params.manualReviewMode);
   const aiDisclosureEnabled = params.aiDisclosureEnabled !== false;
 
-  // Resolve latest compiled MP4 object key for this project (if rendered)
-  const latestRenders = await db
+  // Resolve the newest completed MP4 render for this project.
+  const [latestRender] = await db
     .select()
     .from(renderJobs)
-    .where(and(eq(renderJobs.projectId, params.projectId), eq(renderJobs.status, 'completed')));
-  const latestRender = latestRenders[latestRenders.length - 1] || null;
-  const resolvedVideoUrl = params.videoUrl || latestRender?.outputUrl || '';
+    .where(and(eq(renderJobs.projectId, params.projectId), eq(renderJobs.status, 'completed')))
+    .orderBy(desc(renderJobs.createdAt))
+    .limit(1);
+  const resolvedVideoUrl = params.videoUrl || (await resolveRenderVideoUrl(latestRender));
+  // Key-stored scenes have an empty imageUrl. Sign the cover from the scene key.
+  const resolvedThumbnailUrl =
+    params.thumbnailUrl.trim() || (await resolveProjectCoverImageUrl(params.projectId)) || '';
 
   // Step 2: Run Viral Metadata Writer (or validate provided metadata)
   let metadata: ViralMetadata;
@@ -564,6 +599,7 @@ export async function executeAutoPublishPipeline(params: {
           check_scores: metadata.check.scores,
           results: heldResults,
         },
+        subtitlesSrt,
         privacyStatus: 'private',
         status: 'needs_review',
         idempotencyKey: `${jobId}:review`,
@@ -576,7 +612,7 @@ export async function executeAutoPublishPipeline(params: {
         user_id: params.userUid,
         project_id: params.projectId,
         video_url: resolvedVideoUrl,
-        thumbnail_url: params.thumbnailUrl,
+        thumbnail_url: resolvedThumbnailUrl,
         platforms,
         status: 'needs_review',
         manual_review_mode: manualReviewMode,
@@ -607,12 +643,28 @@ export async function executeAutoPublishPipeline(params: {
       const scheduledTimestamp = new Date(Date.now() + delayMin * 60000);
       const idempotencyKey = `sf_idem_u${params.userUid.slice(0, 8)}_p${params.projectId}_${platformId}_${Buffer.from(platformMeta.title).toString('hex').slice(0, 8)}`;
 
+      // Delayed platforms stay in the database until the publishing worker dispatches them.
+      if (delayMin > 0) {
+        return {
+          platform: platformId,
+          status: 'scheduled_staggered',
+          post_id: '',
+          url: '',
+          published_at: scheduledTimestamp.toISOString(),
+          scheduled_delay_min: delayMin,
+          title_pattern_used: winningPattern,
+          ai_label_applied: aiDisclosureEnabled,
+          idempotency_key: idempotencyKey,
+          attempts: 0,
+        };
+      }
+
       const { output, attempts } = await executeAdapterWithRetryAndIdempotency(adapter, {
         user_uid: params.userUid,
         project_id: params.projectId,
         video_url: resolvedVideoUrl,
         r2_object_key: latestRender?.r2ObjectKey || null,
-        thumbnail_url: params.thumbnailUrl,
+        thumbnail_url: resolvedThumbnailUrl,
         title: platformMeta.title,
         description: platformMeta.description,
         tags: platformMeta.tags,
@@ -695,7 +747,9 @@ export async function executeAutoPublishPipeline(params: {
         hashtags: platformMeta?.hashtags || [],
         chapters: platformMeta?.chapters || [],
         check_scores: metadata.check.scores,
+        skip_live_apis: Boolean(params.skipLiveApis),
       },
+      subtitlesSrt,
       privacyStatus: 'public',
       scheduledAt: new Date(r.published_at),
       publishedUrl: r.url || null,
@@ -718,7 +772,7 @@ export async function executeAutoPublishPipeline(params: {
       user_id: params.userUid,
       project_id: params.projectId,
       video_url: resolvedVideoUrl,
-      thumbnail_url: params.thumbnailUrl,
+      thumbnail_url: resolvedThumbnailUrl,
       platforms,
       status: anyPublished ? 'done' : allBlockedOAuth ? 'blocked_oauth' : 'failed',
       manual_review_mode: manualReviewMode,
@@ -733,23 +787,61 @@ export async function executeAutoPublishPipeline(params: {
 }
 
 /**
- * Dispatches any scheduled publishing jobs whose `scheduledAt <= NOW()` for a given user.
+ * Atomically claims due jobs so several server instances or worker ticks can
+ * never dispatch the same scheduled post twice. Stale `uploading` rows are
+ * reclaimed after 30 minutes, which covers a process crash during an upload.
  */
-export async function dispatchDueScheduledPublishingJobs(userUid: string): Promise<{
+async function claimDuePublishingJobs(options: {
+  userUid?: string;
+  maxJobs?: number;
+}): Promise<Array<typeof publishingJobs.$inferSelect>> {
+  const now = new Date();
+  const staleBefore = new Date(now.getTime() - 30 * 60 * 1000);
+  const maxJobs = Math.min(25, Math.max(1, options.maxJobs ?? 25));
+  const notSimulated = sql`COALESCE(${publishingJobs.tagsJson}->>'skip_live_apis', 'false') <> 'true'`;
+  const dueCondition = and(
+    notSimulated,
+    or(
+      and(eq(publishingJobs.status, 'scheduled'), lte(publishingJobs.scheduledAt, now)),
+      and(eq(publishingJobs.status, 'uploading'), lt(publishingJobs.updatedAt, staleBefore))
+    )
+  );
+
+  return db.transaction(async (tx) => {
+    const candidates = await tx
+      .select({ id: publishingJobs.id })
+      .from(publishingJobs)
+      .where(
+        options.userUid
+          ? and(eq(publishingJobs.userUid, options.userUid), dueCondition)
+          : dueCondition
+      )
+      .orderBy(asc(publishingJobs.scheduledAt))
+      .limit(maxJobs)
+      .for('update', { skipLocked: true });
+
+    if (candidates.length === 0) return [];
+
+    return tx
+      .update(publishingJobs)
+      .set({ status: 'uploading', updatedAt: now })
+      .where(inArray(publishingJobs.id, candidates.map((candidate) => candidate.id)))
+      .returning();
+  });
+}
+
+/**
+ * Dispatches due scheduled publishing jobs, optionally for one user. The
+ * server-side publishing worker calls this without a user filter.
+ */
+export async function dispatchDueScheduledPublishingJobs(
+  options: { userUid?: string; maxJobs?: number } = {}
+): Promise<{
   checkedCount: number;
   dispatchedCount: number;
   failedCount: number;
 }> {
-  const dueJobs = await db
-    .select()
-    .from(publishingJobs)
-    .where(
-      and(
-        eq(publishingJobs.userUid, userUid),
-        eq(publishingJobs.status, 'scheduled'),
-        lte(publishingJobs.scheduledAt, new Date())
-      )
-    );
+  const dueJobs = await claimDuePublishingJobs(options);
 
   let dispatchedCount = 0;
   let failedCount = 0;
@@ -760,43 +852,107 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
       tags?: string[];
       hashtags?: string[];
       ai_label_applied?: boolean;
+      skip_live_apis?: boolean;
     };
     const platformId = meta.platform_id || 'youtube';
     const adapter = PLATFORM_ADAPTER_REGISTRY[platformId];
-    if (!adapter) continue;
-
-    const output = await adapter.publish({
-      user_uid: userUid,
-      project_id: row.projectId,
-      video_url: '',
-      thumbnail_url: '',
-      title: row.title,
-      description: row.description,
-      tags: meta.tags,
-      hashtags: meta.hashtags,
-      subtitles_srt: '',
-      ai_disclosure: meta.ai_label_applied !== false,
-      idempotency_key: row.idempotencyKey || `due_${row.id}`,
-      scheduled_delay_min: 0,
-    });
-
-    if (output.status === 'published') {
-      dispatchedCount++;
-      await db
-        .update(publishingJobs)
-        .set({
-          status: 'published',
-          publishedUrl: output.url || null,
-          errorMessage: null,
-        })
-        .where(eq(publishingJobs.id, row.id));
-    } else {
+    if (!adapter) {
       failedCount++;
       await db
         .update(publishingJobs)
         .set({
-          status: output.status === 'blocked_oauth' ? 'blocked_oauth' : 'failed',
-          errorMessage: output.error || 'Scheduled publish failed.',
+          status: 'failed',
+          errorMessage: `No publishing adapter exists for platform "${platformId}".`,
+          updatedAt: new Date(),
+        })
+        .where(eq(publishingJobs.id, row.id));
+      continue;
+    }
+
+    try {
+      // A scheduled post must use the project's compiled master, not an empty URL.
+      const [latestRender] = await db
+        .select()
+        .from(renderJobs)
+        .where(
+          and(
+            eq(renderJobs.projectId, row.projectId),
+            eq(renderJobs.userUid, row.userUid),
+            eq(renderJobs.status, 'completed')
+          )
+        )
+        .orderBy(desc(renderJobs.createdAt))
+        .limit(1);
+
+      if (!latestRender?.r2ObjectKey && !latestRender?.outputUrl) {
+        failedCount++;
+        await db
+          .update(publishingJobs)
+          .set({
+            status: 'failed',
+            errorMessage: 'No completed master render exists for this project. Render the MP4 first.',
+            updatedAt: new Date(),
+          })
+          .where(eq(publishingJobs.id, row.id));
+        continue;
+      }
+
+      const scheduledVideoUrl = await resolveRenderVideoUrl(latestRender);
+      const scheduledThumbnailUrl =
+        (await resolveProjectCoverImageUrl(row.projectId)) || '';
+
+      const { output } = await executeAdapterWithRetryAndIdempotency(adapter, {
+        user_uid: row.userUid,
+        project_id: row.projectId,
+        video_url: scheduledVideoUrl,
+        r2_object_key: latestRender.r2ObjectKey || null,
+        thumbnail_url: scheduledThumbnailUrl,
+        title: row.title,
+        description: row.description,
+        tags: meta.tags,
+        hashtags: meta.hashtags,
+        subtitles_srt: resolveScheduledJobSubtitles(row),
+        ai_disclosure: meta.ai_label_applied !== false,
+        idempotency_key: row.idempotencyKey || `due_${row.id}`,
+        scheduled_delay_min: 0,
+      });
+
+      if (output.status === 'published' || output.status === 'scheduled_staggered') {
+        dispatchedCount++;
+        await db
+          .update(publishingJobs)
+          .set({
+            status: output.status === 'published' ? 'published' : 'scheduled',
+            scheduledAt:
+              output.status === 'scheduled_staggered'
+                ? new Date(Date.now() + 5 * 60 * 1000)
+                : row.scheduledAt,
+            publishedUrl:
+              output.status === 'published' ? output.url || null : row.publishedUrl,
+            errorMessage: output.error || null,
+            updatedAt: new Date(),
+          })
+          .where(eq(publishingJobs.id, row.id));
+      } else {
+        failedCount++;
+        await db
+          .update(publishingJobs)
+          .set({
+            status: output.status === 'blocked_oauth' ? 'blocked_oauth' : 'failed',
+            errorMessage: output.error || 'Scheduled publish failed.',
+            updatedAt: new Date(),
+          })
+          .where(eq(publishingJobs.id, row.id));
+      }
+    } catch (error) {
+      failedCount++;
+      await db
+        .update(publishingJobs)
+        .set({
+          status: 'failed',
+          errorMessage:
+            error instanceof Error ? error.message : 'Scheduled publish failed unexpectedly.',
+          updatedAt: new Date(),
         })
         .where(eq(publishingJobs.id, row.id));
     }

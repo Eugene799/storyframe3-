@@ -3,30 +3,24 @@ import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.
 import { createSignedOAuthState } from '@/src/lib/crypto-and-storage.ts';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 
-function resolveAllowedOrigin(rawOrigin: string | null): string {
-  const fallback = getServerEnvConfig().appUrl.replace(/\/+$/, '');
-  if (!rawOrigin) return fallback;
-  try {
-    const parsed = new URL(rawOrigin);
-    if (
-      (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) ||
-      parsed.hostname === 'localhost' ||
-      parsed.hostname === '127.0.0.1'
-    ) {
-      return `${parsed.protocol}//${parsed.host}`;
-    }
-  } catch {
-    // Fallback to configured appUrl
+function resolveRequestOrigin(req: NextRequest): string {
+  // The callback route derives its redirect_uri from the same forwarded headers,
+  // so both sides always agree and Google never reports redirect_uri_mismatch.
+  const forwardedHost = req.headers.get('x-forwarded-host') || req.headers.get('host');
+  const isLocal =
+    forwardedHost?.startsWith('localhost') || forwardedHost?.startsWith('127.0.0.1');
+  const forwardedProto =
+    req.headers.get('x-forwarded-proto') || (isLocal ? 'http' : 'https');
+  if (forwardedHost) {
+    return `${forwardedProto}://${forwardedHost}`;
   }
-  return fallback;
+  return getServerEnvConfig().appUrl.replace(/\/+$/, '');
 }
 
 export async function GET(req: NextRequest) {
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
-    const { searchParams } = new URL(req.url);
-    const originParam = searchParams.get('origin');
-    const safeOrigin = resolveAllowedOrigin(originParam);
+    const safeOrigin = resolveRequestOrigin(req);
     const redirectUri = `${safeOrigin}/auth/youtube/callback`;
 
     const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID || '';
@@ -59,10 +53,6 @@ export async function GET(req: NextRequest) {
       url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
       redirectUri,
       clientIdConfigured: true,
-      devCallbackUrl:
-        'https://ais-dev-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/auth/youtube/callback',
-      sharedCallbackUrl:
-        'https://ais-pre-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/auth/youtube/callback',
     });
   } catch (error: unknown) {
     return toApiErrorResponse(error, 'Failed to generate YouTube OAuth URL');

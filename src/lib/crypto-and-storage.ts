@@ -394,6 +394,92 @@ export async function uploadMediaBufferToR2(params: {
 }
 
 /**
+ * Lifetime of media URLs returned to the browser. Object keys are stored in the
+ * database, so a new URL is signed whenever workspace data loads.
+ */
+export const MEDIA_URL_TTL_SEC = 6 * 60 * 60;
+
+/**
+ * Signs a stored object key into a fresh download URL. External provider URLs
+ * are not storage keys and must not be signed.
+ */
+export async function signMediaObjectKey(
+  objectKey: string | null | undefined,
+  contentType?: string,
+  expiresInSec: number = MEDIA_URL_TTL_SEC
+): Promise<string | null> {
+  if (!objectKey || objectKey.startsWith('external/')) return null;
+  const signed = await generateSignedMediaUrl({
+    objectKey,
+    operation: 'get',
+    contentType,
+    expiresInSec,
+  });
+  return signed.signedUrl;
+}
+
+function toAbsoluteMediaUrl(url: string | null): string | null {
+  if (!url) return null;
+  if (/^(https?:|data:)/i.test(url)) return url;
+  if (!url.startsWith('/')) return null;
+  const base = getServerEnvConfig().appUrl.replace(/\/+$/, '');
+  return base ? `${base}${url}` : url;
+}
+
+/**
+ * Resolves a usable media URL for an external service. A stored object key is
+ * signed fresh; otherwise the existing URL is used.
+ */
+export async function resolvePublicMediaUrl(params: {
+  objectKey?: string | null;
+  fallbackUrl?: string | null;
+  contentType?: string;
+  expiresInSec?: number;
+}): Promise<string | null> {
+  const freshUrl = params.objectKey
+    ? await signMediaObjectKey(params.objectKey, params.contentType, params.expiresInSec)
+    : null;
+  return toAbsoluteMediaUrl(freshUrl || params.fallbackUrl || null);
+}
+
+/**
+ * Decodes a base64 data URI and stores the real bytes in R2 / the local vault.
+ * Returns a signed media URL so large base64 payloads never enter PostgreSQL rows
+ * that are returned to the browser in bulk.
+ */
+export async function persistDataUriMedia(params: {
+  dataUri: string;
+  objectKey: string;
+  contentType?: string;
+  expiresInSec?: number;
+}): Promise<{
+  mediaUrl: string;
+  objectKey: string;
+  uploadedToR2: boolean;
+  sizeBytes: number;
+} | null> {
+  const match = params.dataUri.match(/^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) return null;
+  const mimeType = params.contentType || match[1];
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.byteLength === 0) return null;
+
+  const uploaded = await uploadMediaBufferToR2({
+    objectKey: params.objectKey,
+    body: buffer,
+    contentType: mimeType,
+    expiresInSec: params.expiresInSec ?? 7 * 24 * 60 * 60,
+  });
+
+  return {
+    mediaUrl: uploaded.signedUrl,
+    objectKey: uploaded.objectKey,
+    uploadedToR2: uploaded.uploadedToR2,
+    sizeBytes: buffer.byteLength,
+  };
+}
+
+/**
  * Generates a valid Stripe webhook signature header (`t=<timestamp>,v1=<hmac>`) for testing and verification.
  */
 export function createStripeWebhookSignature(

@@ -15,6 +15,7 @@ import { generateVoiceoverNarration } from '@/src/lib/provider-registry.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, scenes, providerUsage } from '@/src/db/schema.ts';
 import { eq } from 'drizzle-orm';
+import { persistDataUriMedia, signMediaObjectKey } from '@/src/lib/crypto-and-storage.ts';
 
 export async function POST(req: NextRequest) {
   try {
@@ -73,6 +74,12 @@ export async function POST(req: NextRequest) {
       });
 
       const objectKey = `vault/${decoded.uid}/audio/voice_${voiceName.toLowerCase()}_${Date.now()}.wav`;
+      const persisted = result.audioDataUrl.startsWith('data:')
+        ? await persistDataUriMedia({ dataUri: result.audioDataUrl, objectKey })
+        : null;
+      const freshAudioUrl = persisted
+        ? (await signMediaObjectKey(persisted.objectKey, 'audio/wav')) || persisted.mediaUrl
+        : result.audioDataUrl;
       const [savedAsset] = await db
         .insert(assets)
         .values({
@@ -81,13 +88,15 @@ export async function POST(req: NextRequest) {
           sceneId,
           title: `Voiceover (${voiceName}): "${text.slice(0, 36)}..."`,
           assetType: 'audio',
-          storageProvider: 'cloudflare_r2',
-          objectKey,
-          mediaUrl: result.audioDataUrl,
+          storageProvider: persisted ? 'cloudflare_r2' : 'external_provider',
+          objectKey: persisted
+            ? persisted.objectKey
+            : `external/${decoded.uid}/audio/voice_${Date.now()}.wav`,
+          mediaUrl: persisted ? '' : result.audioDataUrl,
           mimeType: 'audio/wav',
           aspectRatio: '16:9',
           durationSec: Number(body.durationSec) || 5,
-          sizeBytes: 184000,
+          sizeBytes: persisted?.sizeBytes ?? 184000,
           promptUsed: text,
           providerName: result.providerUsed,
         })
@@ -97,7 +106,8 @@ export async function POST(req: NextRequest) {
         await db
           .update(scenes)
           .set({
-            audioClipUrl: result.audioDataUrl,
+            audioClipUrl: persisted ? null : result.audioDataUrl,
+            audioObjectKey: persisted?.objectKey || null,
             voiceName,
             updatedAt: new Date(),
           })
@@ -116,8 +126,8 @@ export async function POST(req: NextRequest) {
       });
 
       return NextResponse.json({
-        asset: savedAsset,
-        audioDataUrl: result.audioDataUrl,
+        asset: { ...savedAsset, mediaUrl: freshAudioUrl },
+        audioDataUrl: freshAudioUrl,
         providerUsed: result.providerUsed,
         modelUsed: result.modelUsed,
         creditsDeducted: ledger.creditsDeducted,

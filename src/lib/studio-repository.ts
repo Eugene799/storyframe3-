@@ -23,6 +23,21 @@ import {
 } from './storyframe-showcase.ts';
 
 import { INITIAL_STUDIO_ADMIN_EMAIL } from './firebase-admin.ts';
+import { signMediaObjectKey } from './crypto-and-storage.ts';
+
+function toPublicRenderJob<T extends { inputJson?: unknown }>(job: T): Omit<T, 'inputJson'> {
+  const { inputJson, ...publicJob } = job;
+  void inputJson;
+  return publicJob;
+}
+
+function toPublicPublishingJob<T extends { subtitlesSrt?: unknown }>(
+  job: T
+): Omit<T, 'subtitlesSrt'> {
+  const { subtitlesSrt, ...publicJob } = job;
+  void subtitlesSrt;
+  return publicJob;
+}
 
 export async function ensureDirectorProfileAndSeed(uid: string, email: string, displayName?: string) {
   try {
@@ -71,6 +86,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
       .limit(50);
 
     if (existingProjects.length === 0) {
+      try {
       // Seed Project 1: Short-Form 60s Vertical Reel (9:16)
       await executeMultiAgentProductionPipeline({
         userUid: uid,
@@ -112,7 +128,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
           title: 'Alpine Ridge Sunrise Expedition Frame',
           assetType: 'image',
           storageProvider: 'cloudflare_r2',
-          objectKey: 'vault/scenes/scene_alpine_expedition.jpg',
+          objectKey: `vault/${uid}/scenes/scene_alpine_expedition.jpg`,
           mediaUrl: '/assets/images/scene_alpine_expedition_1796698005532.jpg',
           mimeType: 'image/jpeg',
           aspectRatio: '16:9',
@@ -125,7 +141,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
           title: 'Deep-Sea Bioluminescent Observatory Interior',
           assetType: 'image',
           storageProvider: 'cloudflare_r2',
-          objectKey: 'vault/scenes/scene_oceanic_observatory.jpg',
+          objectKey: `vault/${uid}/scenes/scene_oceanic_observatory.jpg`,
           mediaUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
           mimeType: 'image/jpeg',
           aspectRatio: '16:9',
@@ -138,7 +154,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
           title: 'Tokyo Kinetic Brutalist Facade (Vertical 9:16)',
           assetType: 'image',
           storageProvider: 'cloudflare_r2',
-          objectKey: 'vault/scenes/scene_vertical_kinetic_architecture.jpg',
+          objectKey: `vault/${uid}/scenes/scene_vertical_kinetic_architecture.jpg`,
           mediaUrl: '/assets/images/scene_vertical_kinetic_architecture_1796698007282.jpg',
           mimeType: 'image/jpeg',
           aspectRatio: '9:16',
@@ -147,27 +163,40 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
           providerName: 'leonardo_ai',
         },
       ]);
+      } catch (seedError) {
+        // Seeding is best-effort: a seed failure must never block the user from signing in.
+        console.error('Studio seed production failed (non-fatal):', seedError);
+      }
     }
 
     // Ensure the canonical 60-Second StoryFrame AI Official Showcase Video is present as the featured production
-    const hasStoryFrameShowcase = existingProjects.some((p) =>
+    const refreshedProjects = await db
+      .select({ id: projects.id, title: projects.title })
+      .from(projects)
+      .where(eq(projects.userUid, uid))
+      .limit(50);
+    const hasStoryFrameShowcase = refreshedProjects.some((p) =>
       p.title.toLowerCase().includes('storyframe ai')
     );
     if (!hasStoryFrameShowcase) {
-      await executeMultiAgentProductionPipeline({
-        userUid: uid,
-        title: STORYFRAME_60S_SHOWCASE_TITLE,
-        prompt: STORYFRAME_60S_SHOWCASE_PROMPT,
-        formatType: 'short_form',
-        generationMode: 'text_to_video',
-        targetDurationSec: 60,
-        aspectRatio: '16:9',
-        visualStyle: 'Leica 35mm Editorial Documentary',
-        qualityTier: 'fast_preview',
-        targetPlatform: 'YouTube',
-        voiceName: 'Kore',
-        generateLiveAssets: false,
-      });
+      try {
+        await executeMultiAgentProductionPipeline({
+          userUid: uid,
+          title: STORYFRAME_60S_SHOWCASE_TITLE,
+          prompt: STORYFRAME_60S_SHOWCASE_PROMPT,
+          formatType: 'short_form',
+          generationMode: 'text_to_video',
+          targetDurationSec: 60,
+          aspectRatio: '16:9',
+          visualStyle: 'Leica 35mm Editorial Documentary',
+          qualityTier: 'fast_preview',
+          targetPlatform: 'YouTube',
+          voiceName: 'Kore',
+          generateLiveAssets: false,
+        });
+      } catch (showcaseError) {
+        console.error('StoryFrame showcase seed failed (non-fatal):', showcaseError);
+      }
     }
 
     return profile;
@@ -249,6 +278,31 @@ export async function getStudioBootstrapData(uid: string) {
     const safeSettings = sanitizeSettingsForClient(settingsList[0]);
     const projectIds = userProjects.map((p) => p.id);
 
+    // Stored media is saved as an object key. Sign a fresh URL on every load so
+    // links never depend on a URL that expired in the database.
+    const [signedAssets, signedRenders] = await Promise.all([
+      Promise.all(
+        userAssets.map(async (asset) => {
+          if (asset.storageProvider === 'external_provider' || asset.objectKey.startsWith('external/')) {
+            return asset;
+          }
+          const freshUrl = await signMediaObjectKey(asset.objectKey, asset.mimeType);
+          return freshUrl ? { ...asset, mediaUrl: freshUrl } : asset;
+        })
+      ),
+      Promise.all(
+        userRenders.map(async (job) => {
+          // Never send the internal queue payload (user email, credit amount) to the client.
+          const publicJob = toPublicRenderJob(job);
+          if (!job.r2ObjectKey) return publicJob;
+          const freshUrl = await signMediaObjectKey(job.r2ObjectKey, 'video/mp4');
+          return freshUrl ? { ...publicJob, outputUrl: freshUrl } : publicJob;
+        })
+      ),
+    ]);
+    // Subtitle tracks stay in PostgreSQL for the publishing worker, not in every workspace response.
+    const safePublications = userPublications.map(toPublicPublishingJob);
+
     // 2. Query project-scoped child tables strictly via SQL IN (...) to prevent cross-tenant full-table scans
     if (projectIds.length === 0) {
       return {
@@ -256,11 +310,11 @@ export async function getStudioBootstrapData(uid: string) {
         scenes: [],
         scripts: [],
         storyboards: [],
-        assets: userAssets,
+        assets: signedAssets,
         generationJobs: userJobs,
         agentRuns: [],
-        renderJobs: userRenders,
-        publishingJobs: userPublications,
+        renderJobs: signedRenders,
+        publishingJobs: safePublications,
         providerUsage: userUsage,
         creditTransactions: userCreditLedger,
         settings: safeSettings,
@@ -306,16 +360,51 @@ export async function getStudioBootstrapData(uid: string) {
         .limit(100),
     ]);
 
+    const signedScenes = await Promise.all(
+      userScenes.map(async (scene) => {
+        const [imageUrl, videoClipUrl, audioClipUrl] = await Promise.all([
+          signMediaObjectKey(scene.imageObjectKey, 'image/png'),
+          signMediaObjectKey(scene.videoObjectKey, 'video/mp4'),
+          signMediaObjectKey(scene.audioObjectKey, 'audio/wav'),
+        ]);
+        return {
+          ...scene,
+          imageUrl: imageUrl || scene.imageUrl,
+          videoClipUrl: videoClipUrl || scene.videoClipUrl,
+          audioClipUrl: audioClipUrl || scene.audioClipUrl,
+        };
+      })
+    );
+
+    // Project covers and previews also come from stored keys, never from an old signed URL.
+    const sceneImageByProject = new Map<number, string>();
+    for (const scene of signedScenes) {
+      if (scene.imageUrl && !sceneImageByProject.has(scene.projectId)) {
+        sceneImageByProject.set(scene.projectId, scene.imageUrl);
+      }
+    }
+    const videoByProject = new Map<number, string>();
+    for (const job of signedRenders) {
+      if (job.outputUrl && !videoByProject.has(job.projectId)) {
+        videoByProject.set(job.projectId, job.outputUrl);
+      }
+    }
+    const signedProjects = userProjects.map((project) => ({
+      ...project,
+      thumbnailUrl: sceneImageByProject.get(project.id) || project.thumbnailUrl,
+      finalVideoUrl: videoByProject.get(project.id) || project.finalVideoUrl,
+    }));
+
     return {
-      projects: userProjects,
-      scenes: userScenes,
+      projects: signedProjects,
+      scenes: signedScenes,
       scripts: userScripts,
       storyboards: userStoryboards,
-      assets: userAssets,
+      assets: signedAssets,
       generationJobs: userJobs,
       agentRuns: userAgentRuns,
-      renderJobs: userRenders,
-      publishingJobs: userPublications,
+      renderJobs: signedRenders,
+      publishingJobs: safePublications,
       providerUsage: userUsage,
       creditTransactions: userCreditLedger,
       settings: safeSettings,

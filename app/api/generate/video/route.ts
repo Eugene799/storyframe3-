@@ -15,6 +15,7 @@ import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { generateSceneVideoClip, pollEverypixelVideoStatus } from '@/src/lib/provider-registry.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, providerUsage, scenes } from '@/src/db/schema.ts';
+import { resolvePublicMediaUrl } from '@/src/lib/crypto-and-storage.ts';
 
 export async function GET(req: NextRequest) {
   try {
@@ -111,7 +112,12 @@ export async function POST(req: NextRequest) {
         throw new ForbiddenError('You do not have permission to modify this scene.');
       }
       verifiedProjectId = existingScene.projectId;
-      sceneReferenceImageUrl = existingScene.imageUrl;
+      // Key-stored scenes have an empty imageUrl; sign a fresh public URL for the provider.
+      sceneReferenceImageUrl = await resolvePublicMediaUrl({
+        objectKey: existingScene.imageObjectKey,
+        fallbackUrl: existingScene.imageUrl,
+        contentType: 'image/png',
+      });
     } else if (projectId && !(await verifyProjectOwnership(projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to modify this project.');
     }
@@ -140,6 +146,7 @@ export async function POST(req: NextRequest) {
           .update(scenes)
           .set({
             videoClipUrl: result.videoUrl,
+            videoObjectKey: null,
             cameraMovement,
           })
           .where(eq(scenes.id, sceneId));
@@ -150,8 +157,8 @@ export async function POST(req: NextRequest) {
           sceneId,
           title: `Scene Clip #${sceneId} (${cameraMovement})`,
           assetType: 'video',
-          storageProvider: 'cloudflare_r2',
-          objectKey: `vault/${decoded.uid}/videos/clip_${sceneId}_${Date.now()}.mp4`,
+          storageProvider: 'external_provider',
+          objectKey: `external/${decoded.uid}/videos/clip_${sceneId}_${Date.now()}.mp4`,
           mediaUrl: result.videoUrl,
           mimeType: 'video/mp4',
           aspectRatio,

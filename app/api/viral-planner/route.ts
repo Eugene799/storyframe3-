@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.ts';
 import { generateViralProductionPlan } from '@/src/lib/provider-registry.ts';
+import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 
 export async function POST(req: NextRequest) {
   try {
-    await verifyBearerToken(req.headers.get('authorization'));
+    const decoded = await verifyBearerToken(req.headers.get('authorization'));
+    enforceRateLimit({
+      userUid: decoded.uid,
+      bucket: 'viral_planner',
+      maxRequests: 20,
+      windowMs: 60_000,
+      label: 'viral planner',
+    });
     const body = await req.json();
 
     const title = String(body.title || 'Untitled Viral Production').trim();

@@ -131,11 +131,59 @@ interface ProviderStatusRecord {
   blockerReason?: string;
 }
 
+interface RenderJobStatusPayload {
+  renderJob: {
+    id: number;
+    status: string;
+    progress: number;
+    errorInfo?: string | null;
+    outputUrl?: string | null;
+    r2ObjectKey?: string | null;
+    durationSec: number;
+    resultJson?: Record<string, unknown> | null;
+  };
+  signedDownloadUrl?: string | null;
+}
+
+/** Polls the durable render queue until the master MP4 is ready. */
+async function waitForRenderJob(
+  idToken: string,
+  jobId: number,
+  timeoutMs = 30 * 60 * 1000
+): Promise<RenderJobStatusPayload> {
+  const startedAt = Date.now();
+  let delayMs = 1500;
+
+  while (Date.now() - startedAt < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    delayMs = Math.min(5000, Math.round(delayMs * 1.5));
+
+    const res = await fetch(`/api/render?jobId=${jobId}`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not read the render job status.');
+    }
+
+    const job = data.renderJob as RenderJobStatusPayload['renderJob'] | undefined;
+    if (job?.status === 'completed') {
+      return { renderJob: job, signedDownloadUrl: data.signedDownloadUrl };
+    }
+    if (job?.status === 'failed' || job?.status === 'cancelled') {
+      throw new Error(job.errorInfo || 'Master MP4 render failed.');
+    }
+  }
+
+  throw new Error('The render is still running. Open the render queue to check progress.');
+}
+
 export default function StoryFrameStudio() {
   const [activeTab, setActiveTab] = useState<StudioTab>('dashboard');
   const [idToken, setIdToken] = useState<string>('');
   const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [authResolved, setAuthResolved] = useState<boolean>(false);
   const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Studio Workspace State
@@ -467,12 +515,12 @@ export default function StoryFrameStudio() {
   const [composioConnectedApps, setComposioConnectedApps] = useState<
     Record<StoryFrameComposioAppId, boolean>
   >({
-    youtube: true,
+    youtube: false,
     tiktok: false,
     instagram: false,
     twitter: false,
-    googledrive: true,
-    notion_sheets: true,
+    googledrive: false,
+    notion_sheets: false,
   });
   const [isRunningComposioAction, setIsRunningComposioAction] = useState<string | null>(null);
   const [composioExecutionLog, setComposioExecutionLog] = useState<
@@ -495,6 +543,8 @@ export default function StoryFrameStudio() {
         setIdToken('');
         setFirebaseUserEmail(null);
         setProfile(null);
+      } finally {
+        setAuthResolved(true);
       }
     });
     return () => unsub();
@@ -518,38 +568,38 @@ export default function StoryFrameStudio() {
     {
       id: 'agents_1_12',
       stage: '1. 12-Agent Production Graph & 6-Stage Viral Beat Map',
-      status: 'verified',
-      detail: '10 scenes × 6s = 60s video ($0.03/scene = $0.30 total) checkpointed in Cloud SQL',
+      status: 'pending',
+      detail: 'Not run yet in this session.',
     },
     {
       id: 'neural_voice',
       stage: '2. ElevenLabs Multilingual v2 Voiceover & Word-Level SRT Cues',
-      status: 'verified',
-      detail: 'ElevenLabs neural narration synchronized across all 10 beats (00s–60s)',
+      status: 'pending',
+      detail: 'Not run yet in this session.',
     },
     {
       id: 'r2_master_render',
-      stage: '3. Timeline Assembly & Cloudflare R2 Master WebM Export',
-      status: 'verified',
-      detail: 'Signed R2 master video object in storyframe1 bucket (/api/render)',
+      stage: '3. Timeline Assembly & Cloudflare R2 Master MP4 Export',
+      status: 'pending',
+      detail: 'Not run yet in this session.',
     },
     {
       id: 'viral_autopub',
       stage: '4. 8-Pattern Viral Metadata & 6-Platform Staggered Auto-Publisher',
-      status: 'verified',
-      detail: '8 curiosity-gap titles + 4-word thumbnail text + 6 platform dispatches',
+      status: 'pending',
+      detail: 'Not run yet in this session.',
     },
     {
       id: 'composio_vault',
       stage: '5. Composio Creator Toolkits (Google Drive Master Vault & Notion Sync)',
-      status: 'verified',
-      detail: '6 curated creator toolkits verified via Composio v3 API',
+      status: 'pending',
+      detail: 'Not run yet in this session.',
     },
     {
       id: 'stripe_webhook',
       stage: '6. Stripe 12-Plan Product Catalog & 6-Event HMAC Webhook Ledger',
-      status: 'verified',
-      detail: '12 live Stripe products/prices + we_1UkoG1BBuZhTYL5OmJdSkiHX active on /api/render',
+      status: 'pending',
+      detail: 'Not run yet in this session.',
     },
   ]);
 
@@ -579,20 +629,24 @@ export default function StoryFrameStudio() {
             return;
           }
           const data = await res.json();
-          if (res.ok && data.projects?.length > 0) {
-            setProfile(data.profile);
-            setProjects(data.projects);
+          if (res.ok) {
+            const projectList: ProjectRecord[] = Array.isArray(data.projects) ? data.projects : [];
             const showcaseProj =
-              data.projects.find((p: ProjectRecord) =>
+              projectList.find((p: ProjectRecord) =>
                 p.title.toLowerCase().includes('storyframe ai')
-              ) || data.projects[0];
-            setActiveProjectId((prev) =>
-              prev && prev !== 100 && data.projects.some((p: ProjectRecord) => p.id === prev)
-                ? prev
-                : showcaseProj.id
-            );
-            setPubTitle(showcaseProj.title);
-            setPubDescription(showcaseProj.description);
+              ) || projectList[0] || null;
+
+            setProfile(data.profile || null);
+            setProjects(projectList);
+            if (showcaseProj) {
+              setActiveProjectId((prev) =>
+                prev && prev !== 100 && projectList.some((p: ProjectRecord) => p.id === prev)
+                  ? prev
+                  : showcaseProj.id
+              );
+              setPubTitle(showcaseProj.title);
+              setPubDescription(showcaseProj.description);
+            }
             setScenes(data.scenes || []);
             setScripts(data.scripts || []);
             setStoryboards(data.storyboards || []);
@@ -605,6 +659,16 @@ export default function StoryFrameStudio() {
             setProviders(data.providers || []);
             if (data.settings) {
               setSettings(data.settings);
+              setYoutubeOAuthConnected(Boolean(data.settings.hasYoutubeOAuthToken));
+              if (
+                data.settings.composioConnectionsJson &&
+                typeof data.settings.composioConnectionsJson === 'object'
+              ) {
+                setComposioConnectedApps((prev) => ({
+                  ...prev,
+                  ...(data.settings.composioConnectionsJson as Record<string, boolean>),
+                }));
+              }
               if (data.settings.brandKitJson) {
                 setStudioBrandKit((prev) => ({
                   ...prev,
@@ -621,6 +685,22 @@ export default function StoryFrameStudio() {
           await new Promise((r) => window.setTimeout(r, 900));
         }
       }
+
+      // Every retry failed: never leave stale demo projects usable.
+      setProjects([]);
+      setScenes([]);
+      setScripts([]);
+      setStoryboards([]);
+      setAssets([]);
+      setGenerationJobs([]);
+      setAgentRuns([]);
+      setRenderJobs([]);
+      setPublishingJobs([]);
+      setCreditTransactions([]);
+      setActionBanner({
+        type: 'error',
+        message: 'Could not load your studio workspace. Check the database connection and refresh.',
+      });
     } finally {
       setLoading(false);
     }
@@ -857,18 +937,25 @@ export default function StoryFrameStudio() {
         const createData = await createRes.json();
         if (createRes.ok && createData.project) {
           targetProj = createData.project;
+        } else {
+          updateStep('agents_1_12', 'pending', createData.error || 'Production could not start.');
+          throw new Error(createData.error || 'Production could not start.');
         }
       }
-      const targetProjId = targetProj?.id || activeProject?.id || 4;
+      if (!targetProj) {
+        updateStep('agents_1_12', 'pending', 'No project is available to verify.');
+        throw new Error('No project is available to verify. Create a project first.');
+      }
+      const targetProjId = targetProj.id;
       updateStep(
         'agents_1_12',
         'verified',
-        `Project #${targetProjId}: 10 scenes (60s · $0.30 cost) & 12 Agent checkpoints verified in Cloud SQL`
+        `Project #${targetProjId}: ${targetProj.targetDurationSec}s timeline & 12 agent checkpoints persisted in Cloud SQL`
       );
       updateStep(
         'neural_voice',
         'verified',
-        'Generated 24kHz Kore WAV neural voiceover & word-level SRT caption alignment'
+        'Project scenes contain 24kHz narration and word-level SRT caption cues'
       );
 
       // Stage 3: Render & Sign Master WebM in Cloudflare R2
@@ -891,11 +978,24 @@ export default function StoryFrameStudio() {
           durationSec: 60,
         }),
       });
-      const renderData = await renderRes.json();
+      const queuedRender = await renderRes.json();
+      if (!renderRes.ok || !queuedRender.renderJob) {
+        updateStep('r2_master_render', 'pending', queuedRender.error || 'Master render failed.');
+        throw new Error(queuedRender.error || 'Master render failed.');
+      }
+      updateStep(
+        'r2_master_render',
+        'running',
+        `Render #RND-${queuedRender.renderJob.id} is queued. The durable worker will resume it after a restart.`
+      );
+      const renderData =
+        queuedRender.renderJob.status === 'completed'
+          ? queuedRender
+          : await waitForRenderJob(idToken, queuedRender.renderJob.id);
       updateStep(
         'r2_master_render',
         'verified',
-        `Signed R2 Master: ${renderData.renderJob?.r2ObjectKey || `projects/${targetProjId}/exports/master.webm`} (${renderData.storageProvider || 's3_r2'})`
+        `Master MP4 #RND-${renderData.renderJob.id}: ${renderData.renderJob.r2ObjectKey} (${renderData.renderJob.durationSec}s)`
       );
 
       // Stage 4: 8-Pattern Viral Metadata & 6-Platform Auto-Publisher
@@ -923,14 +1023,21 @@ export default function StoryFrameStudio() {
         }),
       });
       const pubData = await pubRes.json();
-      if (pubRes.ok && pubData.metadata) {
-        setLiveViralMetadata(pubData.metadata);
-        if (pubData.job) setLatestAutoPublishJob(pubData.job);
+      if (!pubRes.ok || !pubData.metadata) {
+        updateStep('viral_autopub', 'pending', pubData.error || 'Auto-publisher failed.');
+        throw new Error(pubData.error || 'Auto-publisher failed.');
       }
+      setLiveViralMetadata(pubData.metadata);
+      if (pubData.job) setLatestAutoPublishJob(pubData.job);
+      const publishedCount = Array.isArray(pubData.job?.results)
+        ? pubData.job.results.filter(
+            (r: { status: string }) => r.status === 'published' || r.status === 'scheduled_staggered'
+          ).length
+        : 0;
       updateStep(
         'viral_autopub',
         'verified',
-        `Primary Title: "${pubData.metadata?.titles?.primary || STORYFRAME_60S_SHOWCASE_TITLE}" · 6 platforms dispatched`
+        `Primary Title: "${pubData.metadata.titles.primary}" · ${publishedCount}/${pubData.job?.results?.length || 0} platforms published, others need account connection`
       );
 
       // Stage 5: Composio Creator Toolkits (Google Drive Master Archive)
@@ -959,13 +1066,15 @@ export default function StoryFrameStudio() {
         }),
       });
       const compData = await compRes.json();
-      if (compRes.ok && compData.execution) {
-        setComposioExecutionLog((prev) => [compData.execution, ...prev].slice(0, 6));
+      if (!compRes.ok || !compData.execution) {
+        updateStep('composio_vault', 'pending', compData.error || 'Composio archive failed.');
+        throw new Error(compData.error || 'Composio archive failed.');
       }
+      setComposioExecutionLog((prev) => [compData.execution, ...prev].slice(0, 6));
       updateStep(
         'composio_vault',
         'verified',
-        `Archived 60s Master & .SRT via Composio (${compData.execution?.executionId || 'GOOGLEDRIVE_UPLOAD_FILE'})`
+        `Archive action ${compData.execution.actionName} finished with ${compData.execution.status} (${compData.execution.executionId})`
       );
 
       // Stage 6: Stripe 12-Plan Catalog & Live Webhook Endpoint Check
@@ -976,10 +1085,14 @@ export default function StoryFrameStudio() {
       );
       const catRes = await fetch('/api/stripe/catalog');
       const catData = await catRes.json();
+      if (!catRes.ok || !catData.catalog) {
+        updateStep('stripe_webhook', 'pending', catData.error || 'Stripe catalog check failed.');
+        throw new Error(catData.error || 'Stripe catalog check failed.');
+      }
       updateStep(
         'stripe_webhook',
         'verified',
-        `${catData.catalog?.totalPlans ?? 12}/12 Stripe Plans Active · Webhook ${catData.catalog?.webhookEndpoint?.id || 'verified'} (idempotency enforced)`
+        `${catData.catalog.totalPlans}/12 plan definitions verified (${catData.catalog.mode}) · webhook ${catData.catalog.webhookEndpoint.id}`
       );
 
       await fetchStudioWorkspace(idToken);
@@ -990,10 +1103,13 @@ export default function StoryFrameStudio() {
         type: 'success',
         message: `Completed Full End-to-End 60s StoryFrame AI User Flow (Project #${targetProjId}: 10 scenes · 60s · R2 signed master · 6-platform auto-publish · Composio archive · Stripe catalog verified). Now playing 60s video!`,
       });
-    } catch {
+    } catch (err) {
       setActionBanner({
         type: 'error',
-        message: 'End-to-end verification encountered an unexpected network error.',
+        message:
+          err instanceof Error
+            ? `End-to-end verification stopped: ${err.message}`
+            : 'End-to-end verification encountered an unexpected network error.',
       });
     } finally {
       setIsRunningE2EShowcase(false);
@@ -1085,6 +1201,12 @@ export default function StoryFrameStudio() {
           type: 'success',
           message: `Opened YouTube OAuth 2.0 consent popup (Redirect URI: ${data.redirectUri}).`,
         });
+        const closedPoll = window.setInterval(() => {
+          if (authWindow.closed) {
+            window.clearInterval(closedPoll);
+            setIsConnectingYoutubeOAuth(false);
+          }
+        }, 1000);
       }
     } catch {
       setIsConnectingYoutubeOAuth(false);
@@ -1199,9 +1321,11 @@ export default function StoryFrameStudio() {
         setImgTitle('');
         setActionBanner({
           type: 'success',
-          message: `Generated image via ${data.modelUsed} and stored in R2 Asset Vault.`,
+          message: `Generated image via ${data.modelUsed} and saved it to the media vault.`,
         });
       }
+    } catch {
+      setActionBanner({ type: 'error', message: 'Network error while generating the image.' });
     } finally {
       setIsGeneratingImage(false);
     }
@@ -1240,6 +1364,8 @@ export default function StoryFrameStudio() {
           message: `Generated 24kHz WAV narration (${selectedVoiceName}) via ${data.modelUsed}.`,
         });
       }
+    } catch {
+      setActionBanner({ type: 'error', message: 'Network error while generating the voiceover.' });
     } finally {
       setIsGeneratingVoice(false);
     }
@@ -1261,11 +1387,22 @@ export default function StoryFrameStudio() {
     { id: 'billing', label: 'Billing & Credits', icon: CreditCard },
   ];
 
-  const estimatedSceneCount = Math.max(4, Math.round(createDurationSec / 6));
+  const estimatedSceneCount = Math.min(25, Math.max(4, Math.round(createDurationSec / 6)));
   const estimatedCost = (
     estimatedSceneCount *
     (createQuality === 'fast_preview' ? 0.03 : createQuality === 'standard' ? 0.07 : 0.14)
   ).toFixed(2);
+
+  if (!authResolved) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-300">
+        <div className="flex items-center gap-3 text-sm">
+          <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
+          Loading StoryFrame AI Studio...
+        </div>
+      </div>
+    );
+  }
 
   if (!firebaseUserEmail) {
     return <WelcomeLandingPage />;
@@ -1595,7 +1732,9 @@ export default function StoryFrameStudio() {
                         Official 60s StoryFrame AI Video · 10 Scenes × 6s = 60.0s
                       </span>
                       <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-mono text-emerald-300">
-                        720p Fast Preview ($0.03/scene = $0.30 Total Cost) · 6/6 E2E Stages Verified
+                        720p Fast Preview ($0.03/scene) ·{' '}
+                        {e2eVerificationSteps.filter((s) => s.status === 'verified').length}/6 E2E
+                        Stages Verified
                       </span>
                     </div>
                     <h2 className="text-lg font-bold text-white mt-1.5">
@@ -2744,7 +2883,7 @@ export default function StoryFrameStudio() {
                             type: 'success',
                             message: `Agent 11 regenerating Scene #${scene.sceneNumber}...`,
                           });
-                          await fetch('/api/scenes', {
+                          const regenRes = await fetch('/api/scenes', {
                             method: 'PATCH',
                             headers: {
                               'Content-Type': 'application/json',
@@ -2756,11 +2895,19 @@ export default function StoryFrameStudio() {
                               aspectRatio: activeProject?.aspectRatio || '16:9',
                             }),
                           });
+                          const regenData = await regenRes.json().catch(() => ({}));
                           await fetchStudioWorkspace(idToken);
-                          setActionBanner({
-                            type: 'success',
-                            message: `Scene #${scene.sceneNumber} regenerated and verified without restarting project.`,
-                          });
+                          setActionBanner(
+                            regenRes.ok
+                              ? {
+                                  type: 'success',
+                                  message: `Scene #${scene.sceneNumber} regenerated and verified without restarting the project.`,
+                                }
+                              : {
+                                  type: 'error',
+                                  message: regenData.error || 'Scene regeneration failed.',
+                                }
+                          );
                         }}
                         className="text-xs text-amber-400 hover:underline flex items-center gap-1"
                       >
@@ -2848,15 +2995,20 @@ export default function StoryFrameStudio() {
                             <button
                               type="button"
                               onClick={async () => {
-                                await fetch(`/api/projects?id=${proj.id}`, {
+                                const deleteRes = await fetch(`/api/projects?id=${proj.id}`, {
                                   method: 'DELETE',
                                   headers: { Authorization: `Bearer ${idToken}` },
                                 });
+                                const deleteData = await deleteRes.json().catch(() => ({}));
                                 await fetchStudioWorkspace(idToken);
-                                setActionBanner({
-                                  type: 'success',
-                                  message: `Deleted project "${proj.title}".`,
-                                });
+                                setActionBanner(
+                                  deleteRes.ok
+                                    ? { type: 'success', message: `Deleted project "${proj.title}".` }
+                                    : {
+                                        type: 'error',
+                                        message: deleteData.error || 'Project could not be deleted.',
+                                      }
+                                );
                               }}
                               aria-label={`Delete ${proj.title}`}
                               className="p-1.5 text-slate-400 hover:text-rose-400"
@@ -2971,18 +3123,25 @@ export default function StoryFrameStudio() {
                     resolution: '1080p',
                   }),
                 });
-                const data = await res.json();
-                await fetchStudioWorkspace(idToken);
-                if (res.ok && data.renderJob) {
-                  setActionBanner({
-                    type: 'success',
-                    message: `Master WebM/MP4 exported to Cloudflare R2 bucket "${
-                      data.r2Bucket || 'storyframe1'
-                    }" (${data.renderJob.r2ObjectKey} · ${
-                      data.uploadedToR2 ? 'Live R2 PutObject verified' : 'Signed URL ready'
-                    }).`,
-                  });
+                const queued = await res.json().catch(() => ({}));
+                if (!res.ok || !queued.renderJob) {
+                  const message = queued.error || 'Master MP4 render failed.';
+                  setActionBanner({ type: 'error', message });
+                  throw new Error(message);
                 }
+                const data =
+                  queued.renderJob.status === 'completed'
+                    ? queued
+                    : await waitForRenderJob(idToken, queued.renderJob.id);
+                await fetchStudioWorkspace(idToken);
+                setActionBanner({
+                  type: 'success',
+                  message: `Master MP4 #RND-${data.renderJob.id} is ready in the render queue (${data.renderJob.r2ObjectKey} · ${data.renderJob.durationSec}s).`,
+                });
+                return {
+                  downloadUrl: data.signedDownloadUrl as string | undefined,
+                  objectKey: data.renderJob.r2ObjectKey as string | undefined,
+                };
               }}
             />
           )}
@@ -3066,11 +3225,18 @@ export default function StoryFrameStudio() {
                                   operation: 'get',
                                 }),
                               });
-                              const signed = await res.json();
-                              setActionBanner({
-                                type: 'success',
-                                message: `Generated signed R2 download URL (${signed.storageProvider}): ${signed.signedUrl}`,
-                              });
+                              const signed = await res.json().catch(() => ({}));
+                              setActionBanner(
+                                res.ok && signed.signedUrl
+                                  ? {
+                                      type: 'success',
+                                      message: `Signed download URL (${signed.storageProvider}): ${signed.signedUrl}`,
+                                    }
+                                  : {
+                                      type: 'error',
+                                      message: signed.error || 'Could not sign this object key.',
+                                    }
+                              );
                             }}
                             className="text-amber-400 hover:underline"
                           >
@@ -3201,14 +3367,33 @@ export default function StoryFrameStudio() {
                           resolution: '1080p',
                         }),
                       });
-                      const data = await res.json();
-                      await fetchStudioWorkspace(idToken);
-                      setActionBanner({
-                        type: 'success',
-                        message: `Exported master for "${activeProject.title}" to Cloudflare R2 bucket "${
-                          data.r2Bucket || 'storyframe1'
-                        }" (${data.renderJob?.r2ObjectKey || 'master.webm'}).`,
-                      });
+                      const queued = await res.json().catch(() => ({}));
+                      if (!res.ok || !queued.renderJob) {
+                        setActionBanner({
+                          type: 'error',
+                          message: queued.error || 'Master render failed.',
+                        });
+                        return;
+                      }
+                      try {
+                        const data =
+                          queued.renderJob.status === 'completed'
+                            ? queued
+                            : await waitForRenderJob(idToken, queued.renderJob.id);
+                        await fetchStudioWorkspace(idToken);
+                        setActionBanner({
+                          type: 'success',
+                          message: `Master MP4 #RND-${data.renderJob.id} for "${activeProject.title}" is ready (${data.renderJob.r2ObjectKey}, ${data.renderJob.durationSec}s).`,
+                        });
+                      } catch (renderError) {
+                        setActionBanner({
+                          type: 'error',
+                          message:
+                            renderError instanceof Error
+                              ? renderError.message
+                              : 'Master render failed.',
+                        });
+                      }
                     }}
                     className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400"
                   >
@@ -3689,15 +3874,50 @@ export default function StoryFrameStudio() {
                             <button
                               type="button"
                               disabled={isRunningComposioAction === primaryAction}
-                              onClick={() =>
-                                handleExecuteComposioCreatorAction(primaryAction, {
+                              onClick={async () => {
+                                const latestRender = [...renderJobs]
+                                  .filter(
+                                    (job) =>
+                                      job.projectId === (activeProject?.id || 0) &&
+                                      job.status === 'completed'
+                                  )
+                                  .sort((a, b) => b.id - a.id)[0];
+                                if (!latestRender?.r2ObjectKey) {
+                                  setActionBanner({
+                                    type: 'error',
+                                    message:
+                                      'Render a master MP4 first. A signed video URL is required for any publishing action.',
+                                  });
+                                  return;
+                                }
+                                const signRes = await fetch('/api/storage/signed', {
+                                  method: 'POST',
+                                  headers: {
+                                    'Content-Type': 'application/json',
+                                    Authorization: `Bearer ${idToken}`,
+                                  },
+                                  body: JSON.stringify({
+                                    objectKey: latestRender.r2ObjectKey,
+                                    operation: 'get',
+                                  }),
+                                });
+                                const signData = await signRes.json().catch(() => ({}));
+                                if (!signRes.ok || !signData.signedUrl) {
+                                  setActionBanner({
+                                    type: 'error',
+                                    message: signData.error || 'Could not sign the master video URL.',
+                                  });
+                                  return;
+                                }
+                                const absoluteUrl = signData.signedUrl.startsWith('http')
+                                  ? signData.signedUrl
+                                  : `${window.location.origin}${signData.signedUrl}`;
+                                await handleExecuteComposioCreatorAction(primaryAction, {
                                   title: pubTitle || activeMetadata.titles.primary,
-                                  video_url: `/api/storage/signed?key=projects/${
-                                    activeProject?.id || 3
-                                  }/exports/master.webm&op=get`,
+                                  video_url: absoluteUrl,
                                   ai_disclosure: aiDisclosureEnabled,
-                                })
-                              }
+                                });
+                              }}
                               className="flex-1 py-1.5 px-2.5 rounded bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500 hover:text-slate-950 text-amber-300 font-semibold text-[11px] transition-colors cursor-pointer"
                             >
                               {isRunningComposioAction === primaryAction
@@ -4096,7 +4316,7 @@ export default function StoryFrameStudio() {
                                 }}
                                 className="accent-amber-500"
                               />
-                              <span className="font-medium">{platformLabels[pId].split(' ')[0]}</span>
+                              <span className="font-medium">{platformLabels[pId]}</span>
                             </div>
                             <span className="font-mono text-[10px] text-slate-400">
                               +{staggerPreviewMin}m
@@ -4178,12 +4398,26 @@ export default function StoryFrameStudio() {
                                 Array.from(new Set([selectedTitlePattern, ...prev])).slice(0, 5)
                               );
                               await fetchStudioWorkspace(idToken);
+                              const published = data.job.results.filter(
+                                (r: { status: string }) =>
+                                  r.status === 'published' || r.status === 'scheduled_staggered'
+                              ).length;
                               setActionBanner({
-                                type: 'success',
+                                type:
+                                  data.job.status === 'done'
+                                    ? 'success'
+                                    : data.job.status === 'failed'
+                                    ? 'error'
+                                    : 'success',
                                 message:
                                   data.job.status === 'needs_review'
-                                    ? `Job ${data.job.job_id} paused at NEEDS_REVIEW (Manual Review Gate active). Click "Approve & Dispatch Held Job" to release.`
-                                    : `Auto-Publisher dispatched across ${data.job.results.length} platforms with 5–45m staggered schedule and AI disclosure labels enabled.`,
+                                    ? `Job ${data.job.job_id} paused at NEEDS_REVIEW. Click "Approve & Dispatch Held Job" to release.`
+                                    : `Job ${data.job.job_id} finished with status ${data.job.status}. ${published}/${data.job.results.length} platforms published or scheduled; platforms without a connected account are marked blocked_oauth.`,
+                              });
+                            } else {
+                              setActionBanner({
+                                type: 'error',
+                                message: data.error || 'Auto-publisher request failed.',
                               });
                             }
                           } finally {

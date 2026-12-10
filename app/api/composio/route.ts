@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { eq } from 'drizzle-orm';
 import {
   verifyBearerToken,
   toApiErrorResponse,
@@ -15,7 +16,7 @@ import {
   executeComposioCreatorAction,
 } from '@/src/lib/composio-studio.ts';
 import { db } from '@/src/db/index.ts';
-import { publishingJobs } from '@/src/db/schema.ts';
+import { publishingJobs, userSettings } from '@/src/db/schema.ts';
 
 function resolveSafeCallbackOrigin(rawOrigin: string | undefined): string {
   const fallback = getServerEnvConfig().appUrl.replace(/\/+$/, '');
@@ -35,11 +36,31 @@ function resolveSafeCallbackOrigin(rawOrigin: string | undefined): string {
   return fallback;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const cfg = getServerEnvConfig();
+
+  // Toolkits are public metadata; per-user connection state is returned only for a valid token.
+  let connections: Record<string, boolean> = {};
+  const authHeader = req.headers.get('authorization');
+  if (authHeader) {
+    try {
+      const decoded = await verifyBearerToken(authHeader);
+      const [row] = await db
+        .select({ connections: userSettings.composioConnectionsJson })
+        .from(userSettings)
+        .where(eq(userSettings.userUid, decoded.uid));
+      if (row?.connections && typeof row.connections === 'object') {
+        connections = row.connections as Record<string, boolean>;
+      }
+    } catch {
+      connections = {};
+    }
+  }
+
   return NextResponse.json({
     configured: cfg.composio.configured,
     toolkits: STORYFRAME_COMPOSIO_TOOLKITS,
+    connections,
   });
 }
 
@@ -111,9 +132,14 @@ export async function POST(req: NextRequest) {
         skipLiveApis: Boolean(body.skipLiveApis),
       });
 
+      const isSocialPlatform = ['youtube', 'tiktok', 'instagram', 'twitter'].includes(
+        execution.appId
+      );
       const dbStatus =
         execution.status === 'success'
-          ? 'published'
+          ? isSocialPlatform
+            ? 'published'
+            : 'synced'
           : execution.status === 'requires_connection'
           ? 'blocked_oauth'
           : 'failed';

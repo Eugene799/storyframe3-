@@ -14,6 +14,7 @@ import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { generateSceneImageAsset } from '@/src/lib/provider-registry.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, providerUsage } from '@/src/db/schema.ts';
+import { persistDataUriMedia, signMediaObjectKey } from '@/src/lib/crypto-and-storage.ts';
 
 export async function POST(req: NextRequest) {
   try {
@@ -63,6 +64,10 @@ export async function POST(req: NextRequest) {
       });
 
       const objectKey = `vault/${decoded.uid}/images/img_${Date.now()}.png`;
+      // Store real bytes for inline data URIs and keep the DB row small.
+      const persisted = result.imageUrl.startsWith('data:')
+        ? await persistDataUriMedia({ dataUri: result.imageUrl, objectKey })
+        : null;
       const [savedAsset] = await db
         .insert(assets)
         .values({
@@ -70,12 +75,12 @@ export async function POST(req: NextRequest) {
           projectId,
           title,
           assetType: 'image',
-          storageProvider: 'cloudflare_r2',
-          objectKey,
-          mediaUrl: result.imageUrl,
+          storageProvider: persisted ? 'cloudflare_r2' : 'external_provider',
+          objectKey: persisted?.objectKey || objectKey,
+          mediaUrl: persisted ? '' : result.imageUrl,
           mimeType: 'image/png',
           aspectRatio,
-          sizeBytes: 342000,
+          sizeBytes: persisted?.sizeBytes ?? 342000,
           promptUsed: prompt,
           providerName: result.providerUsed,
         })
@@ -92,8 +97,13 @@ export async function POST(req: NextRequest) {
         success: true,
       });
 
+      const freshImageUrl = persisted
+        ? (await signMediaObjectKey(persisted.objectKey, 'image/png')) || persisted.mediaUrl
+        : result.imageUrl;
+
       return NextResponse.json({
-        asset: savedAsset,
+        asset: { ...savedAsset, mediaUrl: freshImageUrl },
+        imageUrl: freshImageUrl,
         providerUsed: result.providerUsed,
         modelUsed: result.modelUsed,
         creditsDeducted: ledger.creditsDeducted,

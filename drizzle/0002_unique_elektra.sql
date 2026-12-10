@@ -1,0 +1,1 @@
+ALTER TABLE "user_settings" ADD COLUMN "composio_connections_json" jsonb;

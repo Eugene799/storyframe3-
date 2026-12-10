@@ -10,6 +10,7 @@ import {
   doublePrecision,
   index,
 } from 'drizzle-orm/pg-core';
+import type { RenderJobInput } from '../lib/render-job-input.ts';
 
 // 1. profiles (Linked to Firebase Auth UID)
 export const profiles = pgTable('profiles', {
@@ -43,6 +44,7 @@ export const userSettings = pgTable('user_settings', {
   emailNotifications: boolean('email_notifications').default(true).notNull(),
   encryptedYoutubeToken: text('encrypted_youtube_token'),
   youtubeChannelTitle: text('youtube_channel_title'),
+  composioConnectionsJson: jsonb('composio_connections_json'),
   brandKitJson: jsonb('brand_kit_json'),
   voiceProfileJson: jsonb('voice_profile_json'),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -145,10 +147,16 @@ export const scenes = pgTable('scenes', {
   trimStartSec: doublePrecision('trim_start_sec').default(0).notNull(),
   trimEndSec: doublePrecision('trim_end_sec').default(6).notNull(),
   textOverlay: text('text_overlay').default('').notNull(),
-  captionCuesJson: jsonb('caption_cues_json'),
+  captionCuesJson: jsonb('caption_cues_json').$type<
+    Array<{ index: number; text: string; startSec: number; endSec: number }>
+  >(),
   imageUrl: text('image_url'),
   videoClipUrl: text('video_clip_url'),
   audioClipUrl: text('audio_clip_url'),
+  // Storage object keys are stable; signed URLs are generated fresh on every load.
+  imageObjectKey: text('image_object_key'),
+  videoObjectKey: text('video_object_key'),
+  audioObjectKey: text('audio_object_key'),
   voiceName: text('voice_name').default('Kore').notNull(),
   status: text('status').default('completed').notNull(), // queued | generating | completed | failed
   qaScore: integer('qa_score').default(96).notNull(),
@@ -168,7 +176,7 @@ export const assets = pgTable('assets', {
   userUid: text('user_uid')
     .references(() => profiles.uid, { onDelete: 'cascade' })
     .notNull(),
-  projectId: integer('project_id'),
+  projectId: integer('project_id').references(() => projects.id, { onDelete: 'cascade' }),
   sceneId: integer('scene_id'),
   title: text('title').notNull(),
   assetType: text('asset_type').notNull(), // image | video | audio | music | thumbnail
@@ -272,8 +280,18 @@ export const renderJobs = pgTable('render_jobs', {
   resolution: text('resolution').default('1080p').notNull(),
   aspectRatio: text('aspect_ratio').default('16:9').notNull(),
   format: text('format').default('mp4').notNull(),
-  status: text('status').default('completed').notNull(), // queued | rendering | completed | failed | cancelled
-  progress: integer('progress').default(100).notNull(),
+  status: text('status').default('queued').notNull(), // queued | rendering | completed | failed | cancelled
+  progress: integer('progress').default(0).notNull(),
+  inputJson: jsonb('input_json').$type<RenderJobInput | null>(),
+  resultJson: jsonb('result_json'),
+  attempts: integer('attempts').default(0).notNull(),
+  maxAttempts: integer('max_attempts').default(3).notNull(),
+  leaseExpiresAt: timestamp('lease_expires_at'),
+  startedAt: timestamp('started_at'),
+  completedAt: timestamp('completed_at'),
+  sceneCacheHits: integer('scene_cache_hits').default(0).notNull(),
+  sceneCacheMisses: integer('scene_cache_misses').default(0).notNull(),
+  creditsRefunded: boolean('credits_refunded').default(false).notNull(),
   outputUrl: text('output_url'),
   r2ObjectKey: text('r2_object_key'),
   durationSec: integer('duration_sec').default(60).notNull(),
@@ -285,6 +303,25 @@ export const renderJobs = pgTable('render_jobs', {
 }, (table) => [
   index('idx_render_jobs_user_created').on(table.userUid, table.createdAt),
   index('idx_render_jobs_project_id').on(table.projectId),
+  index('idx_render_jobs_status_created').on(table.status, table.createdAt),
+]);
+
+// 12b. scene_render_cache (durable per-scene MP4 segments reused across renders)
+export const sceneRenderCache = pgTable('scene_render_cache', {
+  cacheKey: text('cache_key').primaryKey(),
+  projectId: integer('project_id').notNull(),
+  sceneNumber: integer('scene_number').notNull(),
+  objectKey: text('object_key').notNull(),
+  durationSec: integer('duration_sec').notNull(),
+  width: integer('width').notNull(),
+  height: integer('height').notNull(),
+  fps: integer('fps').notNull(),
+  fileSizeBytes: integer('file_size_bytes').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  lastUsedAt: timestamp('last_used_at').defaultNow().notNull(),
+}, (table) => [
+  index('idx_scene_render_cache_project').on(table.projectId),
+  index('idx_scene_render_cache_last_used').on(table.lastUsedAt),
 ]);
 
 // 13. publishing_jobs
@@ -300,6 +337,7 @@ export const publishingJobs = pgTable('publishing_jobs', {
   title: text('title').notNull(),
   description: text('description').notNull(),
   tagsJson: jsonb('tags_json'),
+  subtitlesSrt: text('subtitles_srt').default('').notNull(),
   privacyStatus: text('privacy_status').default('private').notNull(), // public | unlisted | private
   scheduledAt: timestamp('scheduled_at'),
   publishedUrl: text('published_url'),
@@ -310,6 +348,7 @@ export const publishingJobs = pgTable('publishing_jobs', {
   likesCount: integer('likes_count').default(0).notNull(),
   retentionPct: doublePrecision('retention_pct').default(0).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
   index('idx_publishing_jobs_user_created').on(table.userUid, table.createdAt),
   index('idx_publishing_jobs_user_idempotency').on(table.userUid, table.idempotencyKey),

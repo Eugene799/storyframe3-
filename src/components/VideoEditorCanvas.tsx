@@ -61,7 +61,7 @@ interface VideoEditorProps {
   onSplitScene: (sceneId: number) => Promise<void>;
   onRegenerateScene: (sceneId: number) => Promise<void>;
   onReorderScenes: (orderedIds: number[]) => Promise<void>;
-  onExportRender: () => Promise<void>;
+  onExportRender: () => Promise<{ downloadUrl?: string; objectKey?: string } | void>;
 }
 
 export default function VideoEditorCanvas({
@@ -590,7 +590,15 @@ export default function VideoEditorCanvas({
     setStatusMessage('Rendering & encoding WebM master video stream from timeline...');
 
     try {
-      await onExportRender();
+      const renderResult = await onExportRender();
+      if (renderResult && renderResult.downloadUrl) {
+        setExportedWebmUrl(renderResult.downloadUrl);
+        setIsRecordingWebm(false);
+        setStatusMessage(
+          `Server MP4 master rendered (${renderResult.objectKey || 'R2 object'}). Download link is ready.`
+        );
+        return;
+      }
       if (typeof canvas.captureStream === 'function' && typeof MediaRecorder !== 'undefined') {
         const stream = canvas.captureStream(30);
         const recorder = new MediaRecorder(stream, {
@@ -607,7 +615,9 @@ export default function VideoEditorCanvas({
           const url = URL.createObjectURL(blob);
           setExportedWebmUrl(url);
           setIsRecordingWebm(false);
-          setStatusMessage('Master WebM video compiled and signed in R2 Render Queue. Ready to download.');
+          setStatusMessage(
+            '2.5s silent canvas preview recorded. Use the server master render for the full audio-mixed export.'
+          );
         };
         setPlayheadSec(0);
         setIsPlaying(true);
@@ -620,11 +630,13 @@ export default function VideoEditorCanvas({
         }, 2500);
       } else {
         setIsRecordingWebm(false);
-        setStatusMessage('Render job completed and signed in R2 Render Queue.');
+        setStatusMessage('Render job submitted. Check the Rendering Queue for the server master.');
       }
-    } catch {
+    } catch (err) {
       setIsRecordingWebm(false);
-      setStatusMessage('Render job recorded in Render Queue.');
+      setStatusMessage(
+        err instanceof Error ? err.message : 'Master render failed. Check the Rendering Queue.'
+      );
     }
   };
 
@@ -681,7 +693,7 @@ export default function VideoEditorCanvas({
               className="px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-500 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              Download Compiled WebM
+              Download Master Video
             </a>
           )}
 

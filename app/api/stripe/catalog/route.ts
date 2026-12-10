@@ -5,11 +5,15 @@ import {
   toApiErrorResponse,
   ForbiddenError,
 } from '@/src/lib/firebase-admin.ts';
-import { syncStripeProductCatalogAndWebhook } from '@/src/lib/stripe-catalog.ts';
+import {
+  buildVerifiedCatalogReport,
+  syncStripeProductCatalogAndWebhook,
+} from '@/src/lib/stripe-catalog.ts';
 
 export async function GET() {
   try {
-    const report = await syncStripeProductCatalogAndWebhook({ forceRefresh: false });
+    // Read-only: a public GET must never create Stripe products, prices or webhooks.
+    const report = buildVerifiedCatalogReport();
     return NextResponse.json({ ...report, catalog: report });
   } catch (err: unknown) {
     return toApiErrorResponse(err, 'Failed to inspect Stripe catalog');

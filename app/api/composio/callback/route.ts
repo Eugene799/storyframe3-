@@ -1,4 +1,7 @@
 import { NextRequest } from 'next/server';
+import { eq } from 'drizzle-orm';
+import { db } from '@/src/db/index.ts';
+import { profiles, userSettings } from '@/src/db/schema.ts';
 import { isAllowedStoryFrameComposioApp } from '@/src/lib/composio-studio.ts';
 import { verifySignedOAuthState } from '@/src/lib/crypto-and-storage.ts';
 
@@ -38,8 +41,42 @@ export async function GET(req: NextRequest) {
   }
 
   const verifiedOrigin = stateCheck.payload.origin;
+  const verifiedUid = stateCheck.payload.uid;
   const candidateApp = stateCheck.payload.appId || rawAppId;
   const appId = isAllowedStoryFrameComposioApp(candidateApp) ? candidateApp : 'youtube';
+
+  // Persist the connection so the studio still shows CONNECTED after a reload.
+  try {
+    const [profile] = await db
+      .select({ uid: profiles.uid })
+      .from(profiles)
+      .where(eq(profiles.uid, verifiedUid));
+    if (profile) {
+      const [existing] = await db
+        .select()
+        .from(userSettings)
+        .where(eq(userSettings.userUid, verifiedUid));
+      const connections = {
+        ...((existing?.composioConnectionsJson as Record<string, boolean> | null) || {}),
+        [appId]: true,
+      };
+      if (existing) {
+        await db
+          .update(userSettings)
+          .set({ composioConnectionsJson: connections, updatedAt: new Date() })
+          .where(eq(userSettings.userUid, verifiedUid));
+      } else {
+        await db.insert(userSettings).values({
+          userUid: verifiedUid,
+          defaultQualityTier: 'fast_preview',
+          defaultAspectRatio: '9:16',
+          composioConnectionsJson: connections,
+        });
+      }
+    }
+  } catch (err) {
+    console.error('Failed to persist Composio connection state:', err);
+  }
 
   const html = `<!DOCTYPE html>
 <html lang="en">

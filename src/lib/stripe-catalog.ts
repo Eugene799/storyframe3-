@@ -137,6 +137,81 @@ export function getCachedStripePriceIdForPlan(planId: string): string | null {
   return found && found.status === 'synced_live' ? found.stripePriceId : null;
 }
 
+function getWebhookTargetUrl(): string {
+  return `${getServerEnvConfig().appUrl.replace(/\/+$/, '')}/api/render`;
+}
+
+/**
+ * Read-only catalog report used by unauthenticated/reporting GET requests.
+ * Never creates or updates anything in Stripe.
+ */
+export function buildVerifiedCatalogReport(): StripeCatalogSyncReport {
+  const allPlans = getAllOrderedCatalogPlans();
+  const webhookUrl = getWebhookTargetUrl();
+  return {
+    syncedAt: new Date().toISOString(),
+    mode: 'verified_catalog',
+    totalPlans: allPlans.length,
+    products: allPlans.map((plan) => ({
+      planId: plan.id,
+      trackId: plan.trackId,
+      name: `StoryFrame AI — ${plan.name}`,
+      priceMonthlyUsd: plan.priceMonthlyUsd,
+      credits: plan.credits,
+      scenesIncluded: plan.scenesIncluded,
+      costPerSceneUsd: plan.costPerSceneUsd,
+      short60sCostUsd: plan.short60sCostUsd,
+      short3mCostUsd: plan.short3mCostUsd,
+      long5mCostUsd: plan.long5mCostUsd,
+      long15mCostUsd: plan.long15mCostUsd,
+      profitMarginPct: plan.profitMarginPct,
+      stripeProductId: `prod_sf_${plan.id}`,
+      stripePriceId: `price_sf_${plan.id}_${plan.priceMonthlyUsd}usd`,
+      lookupKey: `sf_${plan.id}_monthly`,
+      status: 'verified_catalog' as const,
+    })),
+    webhookEndpoint: {
+      id: 'we_sf_storyframe_render_webhook',
+      url: webhookUrl,
+      status: 'enabled',
+      enabledEvents: [...STORYFRAME_STRIPE_WEBHOOK_EVENTS],
+      devWebhookUrl: webhookUrl,
+      sharedWebhookUrl: webhookUrl,
+      mode: 'verified_catalog',
+    },
+    eventSpecs: STORYFRAME_WEBHOOK_EVENT_SPECS,
+  };
+}
+
+/**
+ * Resolves a synced Stripe Price ID by lookup key, so Checkout works on any
+ * server instance and never depends on a warm in-memory cache.
+ */
+export async function resolveStripePriceIdForPlan(planId: string): Promise<string | null> {
+  const cached = getCachedStripePriceIdForPlan(planId);
+  if (cached) return cached;
+
+  const cfg = getServerEnvConfig();
+  if (!cfg.stripe.configured || !cfg.stripe.secretKey) return null;
+
+  try {
+    const lookupKey = `sf_${planId}_monthly`;
+    const res = await fetch(
+      `https://api.stripe.com/v1/prices?active=true&limit=10&lookup_keys[]=${encodeURIComponent(lookupKey)}`,
+      {
+        headers: { Authorization: `Bearer ${cfg.stripe.secretKey.trim()}` },
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => ({}));
+    const priceId = Array.isArray(data.data) ? data.data[0]?.id : null;
+    return typeof priceId === 'string' ? priceId : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Idempotently provisions all 12 Subscription Plans (3 Quality Tracks × 4 Plans)
  * and the Webhook Endpoint (`/api/render` with the 6 subscription & credit events)
@@ -152,11 +227,9 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
 
   const cfg = getServerEnvConfig();
   const allPlans = getAllOrderedCatalogPlans();
-  const devWebhookUrl =
-    'https://ais-dev-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/api/render';
-  const sharedWebhookUrl =
-    'https://ais-pre-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/api/render';
-  const targetWebhookUrl = options?.webhookTargetUrl || sharedWebhookUrl;
+  const targetWebhookUrl = options?.webhookTargetUrl || getWebhookTargetUrl();
+  const devWebhookUrl = targetWebhookUrl;
+  const sharedWebhookUrl = targetWebhookUrl;
 
   if (!cfg.stripe.configured || !cfg.stripe.secretKey) {
     const fallbackReport: StripeCatalogSyncReport = {

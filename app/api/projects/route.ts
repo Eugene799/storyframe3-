@@ -6,7 +6,7 @@ import {
 } from '@/src/lib/firebase-admin.ts';
 import { ensureDirectorProfileAndSeed, verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
 import { executeMultiAgentProductionPipeline } from '@/src/lib/multi-agent-engine.ts';
-import { calculateScenePlan } from '@/src/lib/scene-planner.ts';
+import { calculateScenePlan, MAX_PERSISTED_SCENES } from '@/src/lib/scene-planner.ts';
 import {
   checkAndDeductCredits,
   estimateOperationCreditCost,
@@ -74,10 +74,11 @@ export async function POST(req: NextRequest) {
       qualityTier,
     });
 
+    const persistedSceneCount = Math.min(previewPlan.sceneCount, MAX_PERSISTED_SCENES);
     const creditsRequired = estimateOperationCreditCost({
       operation: 'create_project',
       qualityTier,
-      sceneCount: previewPlan.sceneCount,
+      sceneCount: persistedSceneCount,
     });
 
     return await withUserConcurrencyLock({
@@ -90,8 +91,8 @@ export async function POST(req: NextRequest) {
           userUid: decoded.uid,
           creditsRequired,
           operationType: 'create_project',
-          operationLabel: `New ${formatType.replace('_', '-')} Production (${previewPlan.sceneCount} scenes)`,
-          metadata: { title: title.slice(0, 80), qualityTier, sceneCount: previewPlan.sceneCount },
+          operationLabel: `New ${formatType.replace('_', '-')} Production (${persistedSceneCount} scenes)`,
+          metadata: { title: title.slice(0, 80), qualityTier, sceneCount: persistedSceneCount },
         });
 
         try {

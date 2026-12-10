@@ -1,7 +1,15 @@
 import { getServerEnvConfig } from './env-config.ts';
 import { generateVoiceoverNarration } from './provider-registry.ts';
-import { validateSafeExternalUrl, uploadMediaBufferToR2 } from './crypto-and-storage.ts';
-import { compileRealMp4MasterFromScenes } from './media-compiler.ts';
+import {
+  validateSafeExternalUrl,
+  uploadMediaBufferToR2,
+  resolvePublicMediaUrl,
+} from './crypto-and-storage.ts';
+import {
+  compileRealMp4MasterFromScenes,
+  type CompilerSceneCache,
+  type SceneRenderProgress,
+} from './media-compiler.ts';
 import { buildCaptionCues } from './scene-planner.ts';
 
 // ============================================================================
@@ -38,12 +46,16 @@ export interface EditableSceneRecord {
   title: string;
   narrationText: string;
   textOverlay: string;
+  captionCuesJson?: Array<{ text: string; startSec: number; endSec: number }> | null;
   cameraMovement: string;
   transitionType: string;
   durationSec: number;
   imageUrl: string | null;
   videoClipUrl: string | null;
   audioClipUrl: string | null;
+  imageObjectKey?: string | null;
+  videoObjectKey?: string | null;
+  audioObjectKey?: string | null;
 }
 
 /**
@@ -925,6 +937,8 @@ export interface CloudMp4RenderResult {
   durationSec: number;
   width: number;
   height: number;
+  sceneCacheHits: number;
+  sceneCacheMisses: number;
 }
 
 /**
@@ -972,6 +986,8 @@ export async function dispatchCloudMp4MasterRender(params: {
   scenes: EditableSceneRecord[];
   brandKit?: StudioBrandKit;
   skipLiveApis?: boolean;
+  sceneCache?: CompilerSceneCache;
+  onSceneProgress?: (progress: SceneRenderProgress) => void | Promise<void>;
 }): Promise<CloudMp4RenderResult> {
   const cfg = getServerEnvConfig();
   const brand = params.brandKit || DEFAULT_STUDIO_BRAND_KIT;
@@ -987,13 +1003,20 @@ export async function dispatchCloudMp4MasterRender(params: {
       cameraMovement: s.cameraMovement,
       transitionType: s.transitionType,
       textOverlay: s.textOverlay,
+      captionCues: s.captionCuesJson,
       imageUrl: s.imageUrl,
       videoClipUrl: s.videoClipUrl,
       audioClipUrl: s.audioClipUrl,
+      imageObjectKey: s.imageObjectKey,
+      videoObjectKey: s.videoObjectKey,
+      audioObjectKey: s.audioObjectKey,
     })),
     aspectRatio: params.aspectRatio,
     resolution: params.resolution || '720p',
     fps: 24,
+    brandStyle: brand,
+    sceneCache: params.sceneCache,
+    onSceneProgress: params.onSceneProgress,
   });
 
   // 2. Optionally also submit to JSON2Video Cloud Render Farm with real public media elements
@@ -1002,22 +1025,29 @@ export async function dispatchCloudMp4MasterRender(params: {
       const movieSpec = {
         resolution: params.aspectRatio === '9:16' ? 'instagram-story' : 'full-hd',
         quality: 'high',
-        scenes: params.scenes.slice(0, 12).map((s) => {
-          const elements: Array<Record<string, unknown>> = [];
-          if (s.videoClipUrl && s.videoClipUrl.startsWith('https://')) {
-            elements.push({ type: 'video', src: s.videoClipUrl, resize: 'cover' });
-          } else if (s.imageUrl && s.imageUrl.startsWith('https://')) {
-            elements.push({ type: 'image', src: s.imageUrl, resize: 'cover' });
-          }
-          elements.push({
-            type: 'text',
-            text: `${brand.watermarkText} · ${s.textOverlay || s.title}`,
-          });
-          return {
-            duration: s.durationSec,
-            elements,
-          };
-        }),
+        scenes: await Promise.all(
+          params.scenes.slice(0, 12).map(async (s) => {
+            const elements: Array<Record<string, unknown>> = [];
+            const sceneImageUrl = await resolvePublicMediaUrl({
+              objectKey: s.imageObjectKey,
+              fallbackUrl: s.imageUrl,
+              contentType: 'image/png',
+            });
+            if (s.videoClipUrl && s.videoClipUrl.startsWith('https://')) {
+              elements.push({ type: 'video', src: s.videoClipUrl, resize: 'cover' });
+            } else if (sceneImageUrl && sceneImageUrl.startsWith('https://')) {
+              elements.push({ type: 'image', src: sceneImageUrl, resize: 'cover' });
+            }
+            elements.push({
+              type: 'text',
+              text: `${brand.watermarkText} · ${s.textOverlay || s.title}`,
+            });
+            return {
+              duration: s.durationSec,
+              elements,
+            };
+          })
+        ),
       };
       const res = await fetch('https://api.json2video.com/v2/movies', {
         method: 'POST',
@@ -1091,5 +1121,7 @@ export async function dispatchCloudMp4MasterRender(params: {
     durationSec: compiled.durationSec,
     width: compiled.width,
     height: compiled.height,
+    sceneCacheHits: compiled.sceneCacheHits,
+    sceneCacheMisses: compiled.sceneCacheMisses,
   };
 }

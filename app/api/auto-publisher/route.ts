@@ -35,7 +35,9 @@ export async function POST(req: NextRequest) {
     const action = String(body.action || 'generate_metadata');
 
     if (action === 'dispatch_due_jobs') {
-      const dispatchSummary = await dispatchDueScheduledPublishingJobs(decoded.uid);
+      const dispatchSummary = await dispatchDueScheduledPublishingJobs({
+        userUid: decoded.uid,
+      });
       return NextResponse.json({ dispatchSummary });
     }
 
@@ -107,7 +109,7 @@ export async function POST(req: NextRequest) {
         projectId,
         userUid: decoded.uid,
         videoUrl: String(body.videoUrl || ''),
-        thumbnailUrl: String(body.thumbnailUrl || '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'),
+        thumbnailUrl: String(body.thumbnailUrl || '').trim(),
         plan,
         platforms: requestedPlatforms.length > 0 ? requestedPlatforms : ALL_VIRAL_PLATFORMS,
         manualReviewMode,

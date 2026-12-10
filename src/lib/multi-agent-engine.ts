@@ -13,7 +13,12 @@ import {
   projectVersions,
 } from '../db/schema.ts';
 import { eq } from 'drizzle-orm';
-import { calculateScenePlan, buildCaptionCues } from './scene-planner.ts';
+import {
+  calculateScenePlan,
+  buildCaptionCues,
+  allocatePersistedSceneDurations,
+  MAX_PERSISTED_SCENES,
+} from './scene-planner.ts';
 import {
   runOrchestrationReasoning,
   generateSceneImageAsset,
@@ -24,6 +29,7 @@ import {
 } from './provider-registry.ts';
 import { buildDeterministicViralMetadata, cuesToSrt } from './viral-metadata.ts';
 import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
+import { persistDataUriMedia } from './crypto-and-storage.ts';
 
 export interface ProductionRunInput {
   userUid: string;
@@ -50,6 +56,17 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     qualityTier: input.qualityTier,
   });
 
+  // Long-form durations are packed into a bounded number of scenes so the stored
+  // timeline (and therefore the rendered master) always matches the requested length.
+  const maxDbScenes = Math.min(plan.sceneCount, MAX_PERSISTED_SCENES);
+  const persistedSceneDurations = allocatePersistedSceneDurations(
+    plan.validatedDurationSec,
+    maxDbScenes
+  );
+  const perSceneTierCost =
+    input.qualityTier === 'fast_preview' ? 0.03 : input.qualityTier === 'standard' ? 0.07 : 0.14;
+  const persistedCostUsd = Number((maxDbScenes * perSceneTierCost).toFixed(2));
+
   // Create initial project record
   const [project] = await db
     .insert(projects)
@@ -66,12 +83,13 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       targetPlatform: input.targetPlatform,
       status: 'planning',
       progress: 10,
-      estimatedCostUsd: plan.estimatedCostUsd,
+      estimatedCostUsd: persistedCostUsd,
       actualCostUsd: 0,
       thumbnailUrl: getStudioReferenceImage(0, input.aspectRatio),
     })
     .returning();
 
+  try {
   // Bound LLM scene descriptions to up to 12 distinct key scenes (expanding proportionally for 5-15 min long-form)
   const keyScenesToPrompt = Math.min(plan.sceneCount, 8);
   const [orchestration, viralPlanResult] = await Promise.all([
@@ -181,21 +199,20 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       styleGuide: payload.storyboard.styleGuide,
       characterBibleJson: payload.storyboard.characterBible,
       continuityRules: payload.storyboard.continuityRules,
-      totalScenes: plan.sceneCount,
+      totalScenes: maxDbScenes,
     })
     .returning();
 
   const isStoryFrameShowcase =
     input.title.toLowerCase().includes('storyframe') && plan.sceneCount === 10;
 
-  // Build base scene blueprints (up to 25 interactive scenes in DB so UI timeline is fast and responsive)
-  const maxDbScenes = Math.min(plan.sceneCount, 25);
+  // Build base scene blueprints (bounded interactive scene count so UI timeline stays fast)
   const sceneDrafts = Array.from({ length: maxDbScenes }, (_, idx) => {
     const planSlot = plan.scenes[idx];
     const templateScene = payload.scenes[idx % payload.scenes.length];
     const viralBeat = viralPlan.beats[idx % viralPlan.beats.length];
     const showcaseSpec = isStoryFrameShowcase ? STORYFRAME_60S_SCENES[idx] : null;
-    const durationSec = showcaseSpec ? showcaseSpec.durationSec : planSlot.durationSec;
+    const durationSec = showcaseSpec ? showcaseSpec.durationSec : persistedSceneDurations[idx];
     const narrationText = showcaseSpec
       ? showcaseSpec.narrationText
       : idx < payload.scenes.length
@@ -267,10 +284,16 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
 
   const enrichedMedia: Array<{
     imageUrl: string;
+    imageObjectKey: string | null;
+    imageSizeBytes: number;
+    imageMimeType: string;
     imageProvider: string;
     videoClipUrl: string | null;
     videoProvider: string;
     audioClipUrl: string | null;
+    audioObjectKey: string | null;
+    audioSizeBytes: number;
+    audioMimeType: string;
     voiceProvider: string;
   }> = new Array(sceneDrafts.length);
 
@@ -283,10 +306,16 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
           return {
             idx: draft.idx,
             imageUrl: draft.defaultImageUrl,
+            imageObjectKey: null,
+            imageSizeBytes: 0,
+            imageMimeType: 'image/jpeg',
             imageProvider: 'studio_vault_fallback',
             videoClipUrl: null,
             videoProvider: 'ffmpeg_motion_compiler',
             audioClipUrl: null,
+            audioObjectKey: null,
+            audioSizeBytes: 0,
+            audioMimeType: 'audio/wav',
             voiceProvider: 'storyframe_dsp_fallback',
           };
         }
@@ -324,13 +353,40 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         if (vidRes.videoUrl) liveVideoClipCount += 1;
         if (voiceRes.audioDataUrl && !voiceRes.isSyntheticFallback) liveVoiceClipCount += 1;
 
+        // Inline base64 media would bloat every /api/studio response; store real bytes instead.
+        const scenePad = String(draft.sceneNumber).padStart(2, '0');
+        const imagePersisted = imgRes.imageUrl.startsWith('data:')
+          ? await persistDataUriMedia({
+              dataUri: imgRes.imageUrl,
+              objectKey: `projects/${project.id}/scenes/scene_${scenePad}_keyframe.png`,
+            })
+          : null;
+        const voicePersisted = voiceRes.audioDataUrl?.startsWith('data:')
+          ? await persistDataUriMedia({
+              dataUri: voiceRes.audioDataUrl,
+              objectKey: `projects/${project.id}/audio/scene_${scenePad}_narration.wav`,
+            })
+          : null;
+
+        const imageMimeType =
+          imgRes.imageUrl.match(/^data:(image\/[a-z0-9.+-]+);/i)?.[1] || 'image/jpeg';
+        const audioMimeType =
+          voiceRes.audioDataUrl?.match(/^data:(audio\/[a-z0-9.+-]+);/i)?.[1] || 'audio/wav';
+
         return {
           idx: draft.idx,
-          imageUrl: imgRes.imageUrl,
+          // Stored media is addressed by its object key; URLs are signed at load time.
+          imageUrl: imagePersisted ? '' : imgRes.imageUrl,
+          imageObjectKey: imagePersisted?.objectKey || null,
+          imageSizeBytes: imagePersisted?.sizeBytes || 0,
+          imageMimeType,
           imageProvider: imgRes.providerUsed,
           videoClipUrl: vidRes.videoUrl,
           videoProvider: vidRes.providerUsed,
-          audioClipUrl: voiceRes.audioDataUrl,
+          audioClipUrl: voicePersisted ? null : voiceRes.audioDataUrl,
+          audioObjectKey: voicePersisted?.objectKey || null,
+          audioSizeBytes: voicePersisted?.sizeBytes || 0,
+          audioMimeType,
           voiceProvider: voiceRes.providerUsed,
         };
       })
@@ -339,16 +395,23 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     for (const r of results) {
       enrichedMedia[r.idx] = {
         imageUrl: r.imageUrl,
+        imageObjectKey: r.imageObjectKey,
+        imageSizeBytes: r.imageSizeBytes,
+        imageMimeType: r.imageMimeType,
         imageProvider: r.imageProvider,
         videoClipUrl: r.videoClipUrl,
         videoProvider: r.videoProvider,
         audioClipUrl: r.audioClipUrl,
+        audioObjectKey: r.audioObjectKey,
+        audioSizeBytes: r.audioSizeBytes,
+        audioMimeType: r.audioMimeType,
         voiceProvider: r.voiceProvider,
       };
     }
   }
 
-  const leadSceneImageUrl = enrichedMedia[0]?.imageUrl || getStudioReferenceImage(0, input.aspectRatio);
+  const leadSceneImageUrl =
+    enrichedMedia[0]?.imageUrl || getStudioReferenceImage(0, input.aspectRatio);
 
   const sceneRowsToInsert = sceneDrafts.map((draft) => {
     const media = enrichedMedia[draft.idx];
@@ -370,9 +433,12 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       trimEndSec: draft.durationSec,
       textOverlay: draft.textOverlay,
       captionCuesJson: buildCaptionCues(draft.narrationText, draft.durationSec),
-      imageUrl: media?.imageUrl || draft.defaultImageUrl,
+      imageUrl: media ? media.imageUrl : draft.defaultImageUrl,
+      imageObjectKey: media?.imageObjectKey || null,
       videoClipUrl: media?.videoClipUrl || null,
+      videoObjectKey: null,
       audioClipUrl: media?.audioClipUrl || null,
+      audioObjectKey: media?.audioObjectKey || null,
       voiceName: input.voiceName || 'Rachel',
       status: 'completed',
       qaScore: draft.qaScore,
@@ -388,15 +454,32 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
   const assetRecordsToInsert: Array<typeof assets.$inferInsert> = [];
   insertedScenes.forEach((sc, idx) => {
     const media = enrichedMedia[idx];
-    if (sc.imageUrl) {
+    const scenePad = String(sc.sceneNumber).padStart(2, '0');
+    if (sc.imageObjectKey) {
       assetRecordsToInsert.push({
         userUid: input.userUid,
         projectId: project.id,
         sceneId: sc.id,
-        title: `${input.title} — Keyframe ${String(sc.sceneNumber).padStart(2, '0')}`,
+        title: `${input.title} — Keyframe ${scenePad}`,
         assetType: 'image',
         storageProvider: 'cloudflare_r2',
-        objectKey: `projects/${project.id}/scenes/scene_${String(sc.sceneNumber).padStart(2, '0')}_keyframe.jpg`,
+        objectKey: sc.imageObjectKey,
+        mediaUrl: '',
+        mimeType: media?.imageMimeType || 'image/png',
+        aspectRatio: input.aspectRatio,
+        sizeBytes: media?.imageSizeBytes || 384200,
+        promptUsed: sc.imagePrompt,
+        providerName: media?.imageProvider || 'pexels',
+      });
+    } else if (sc.imageUrl?.startsWith('http')) {
+      assetRecordsToInsert.push({
+        userUid: input.userUid,
+        projectId: project.id,
+        sceneId: sc.id,
+        title: `${input.title} — Keyframe ${scenePad}`,
+        assetType: 'image',
+        storageProvider: 'external_provider',
+        objectKey: `external/projects/${project.id}/scenes/scene_${scenePad}_keyframe.jpg`,
         mediaUrl: sc.imageUrl,
         mimeType: 'image/jpeg',
         aspectRatio: input.aspectRatio,
@@ -410,10 +493,14 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         userUid: input.userUid,
         projectId: project.id,
         sceneId: sc.id,
-        title: `${input.title} — HD Motion Clip ${String(sc.sceneNumber).padStart(2, '0')}`,
+        title: `${input.title} — HD Motion Clip ${scenePad}`,
         assetType: 'video',
-        storageProvider: 'cloudflare_r2',
-        objectKey: `projects/${project.id}/clips/scene_${String(sc.sceneNumber).padStart(2, '0')}_clip.mp4`,
+        storageProvider: sc.videoClipUrl.startsWith('http')
+          ? 'external_provider'
+          : 'cloudflare_r2',
+        objectKey:
+          sc.videoObjectKey ||
+          `external/projects/${project.id}/clips/scene_${scenePad}_clip.mp4`,
         mediaUrl: sc.videoClipUrl,
         mimeType: 'video/mp4',
         aspectRatio: input.aspectRatio,
@@ -423,17 +510,34 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         providerName: media?.videoProvider || 'pexels_video',
       });
     }
-    if (sc.audioClipUrl) {
+    if (sc.audioObjectKey) {
       assetRecordsToInsert.push({
         userUid: input.userUid,
         projectId: project.id,
         sceneId: sc.id,
-        title: `${input.title} — Scene ${String(sc.sceneNumber).padStart(2, '0')} Voiceover (${input.voiceName || 'Rachel'})`,
+        title: `${input.title} — Scene ${scenePad} Voiceover (${input.voiceName || 'Rachel'})`,
         assetType: 'audio',
         storageProvider: 'cloudflare_r2',
-        objectKey: `projects/${project.id}/audio/scene_${String(sc.sceneNumber).padStart(2, '0')}_narration.mp3`,
+        objectKey: sc.audioObjectKey,
+        mediaUrl: '',
+        mimeType: media?.audioMimeType || 'audio/wav',
+        aspectRatio: input.aspectRatio,
+        durationSec: sc.durationSec,
+        sizeBytes: media?.audioSizeBytes || 192000,
+        promptUsed: sc.narrationText,
+        providerName: media?.voiceProvider || 'elevenlabs',
+      });
+    } else if (sc.audioClipUrl?.startsWith('http')) {
+      assetRecordsToInsert.push({
+        userUid: input.userUid,
+        projectId: project.id,
+        sceneId: sc.id,
+        title: `${input.title} — Scene ${scenePad} Voiceover (${input.voiceName || 'Rachel'})`,
+        assetType: 'audio',
+        storageProvider: 'external_provider',
+        objectKey: `external/projects/${project.id}/audio/scene_${scenePad}_narration.wav`,
         mediaUrl: sc.audioClipUrl,
-        mimeType: sc.audioClipUrl.startsWith('data:audio/mpeg') ? 'audio/mpeg' : 'audio/wav',
+        mimeType: 'audio/wav',
         aspectRatio: input.aspectRatio,
         durationSec: sc.durationSec,
         sizeBytes: 192000,
@@ -605,8 +709,8 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       providerName: orchestration.providerUsed,
       modelName: orchestration.modelUsed,
       retryCount: 0,
-      estimatedCostUsd: Number((plan.estimatedCostUsd / stages.length).toFixed(3)),
-      actualCostUsd: Number((plan.estimatedCostUsd / stages.length).toFixed(3)),
+      estimatedCostUsd: Number((persistedCostUsd / stages.length).toFixed(3)),
+      actualCostUsd: Number((persistedCostUsd / stages.length).toFixed(3)),
       durationMs: 450 + idx * 120,
       checkpointJson: { stageIndex: idx + 1, verified: true, timestamp: new Date().toISOString() },
     }))
@@ -642,6 +746,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       tags: viralMetadata.platforms[0]?.tags || ['StoryFrameAI'],
       subtitles_srt_preview: subtitlesSrt.slice(0, 500),
     },
+    subtitlesSrt,
     privacyStatus: 'private',
     status: 'ready_for_export',
   });
@@ -663,7 +768,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     taskType: 'multi_agent_production',
     modelName: orchestration.modelUsed,
     unitsConsumed: insertedScenes.length,
-    costUsd: plan.estimatedCostUsd,
+    costUsd: persistedCostUsd,
     latencyMs: orchestration.latencyMs,
     success: true,
   });
@@ -679,7 +784,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         viralPlan,
         viralMetadata,
       },
-      actualCostUsd: plan.estimatedCostUsd,
+      actualCostUsd: persistedCostUsd,
       thumbnailUrl: leadSceneImageUrl,
       updatedAt: new Date(),
     })
@@ -693,4 +798,13 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     viralPlan,
     viralMetadata,
   };
+  } catch (pipelineError) {
+    // Never leave a project stuck in 'planning' when a provider or DB write fails.
+    await db
+      .update(projects)
+      .set({ status: 'failed', progress: 100, updatedAt: new Date() })
+      .where(eq(projects.id, project.id))
+      .catch(() => {});
+    throw pipelineError;
+  }
 }

@@ -15,6 +15,31 @@ export interface ScenePlanAllocation {
   }>;
 }
 
+/**
+ * Maximum number of interactive scenes persisted to PostgreSQL per project.
+ * Long-form durations are distributed across this many scenes so the stored
+ * timeline always matches the requested video length.
+ */
+export const MAX_PERSISTED_SCENES = 25;
+
+/**
+ * Splits a total duration across a fixed number of scenes so the sum is exact.
+ */
+export function allocatePersistedSceneDurations(
+  totalDurationSec: number,
+  sceneCount: number
+): number[] {
+  const count = Math.max(1, Math.round(sceneCount));
+  const total = Math.max(1, Math.round(totalDurationSec));
+  const base = Math.floor(total / count);
+  let remainder = total - base * count;
+  return Array.from({ length: count }, () => {
+    const extra = remainder > 0 ? 1 : 0;
+    if (remainder > 0) remainder -= 1;
+    return base + extra;
+  });
+}
+
 export interface WordCaptionCue {
   index: number;
   text: string;

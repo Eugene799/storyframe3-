@@ -13,8 +13,11 @@ import {
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
 import { scenes, agentRuns, projectVersions, projects } from '@/src/db/schema.ts';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
+
+const MAX_SCENE_DURATION_SEC = 120;
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
+import { persistDataUriMedia, signMediaObjectKey } from '@/src/lib/crypto-and-storage.ts';
 import {
   generateSceneImageAsset,
   generateSceneVideoClip,
@@ -59,21 +62,33 @@ export async function PATCH(req: NextRequest) {
       const halfDur = Math.max(3, Math.floor(existingScene.durationSec / 2));
       const remDur = Math.max(3, existingScene.durationSec - halfDur);
 
-      const [updatedFirst] = await db
-        .update(scenes)
-        .set({
-          durationSec: halfDur,
-          trimEndSec: halfDur,
-          title: `${existingScene.title} (Part A)`,
-          captionCuesJson: buildCaptionCues(existingScene.narrationText, halfDur),
-          updatedAt: new Date(),
-        })
-        .where(eq(scenes.id, sceneId))
-        .returning();
+      const { updatedFirst, createdSecond } = await db.transaction(async (tx) => {
+        // Shift every later scene down one slot so scene numbers stay unique and ordered.
+        await tx
+          .update(scenes)
+          .set({ sceneNumber: sql`${scenes.sceneNumber} + 1`, updatedAt: new Date() })
+          .where(
+            and(
+              eq(scenes.projectId, existingScene.projectId),
+              gt(scenes.sceneNumber, existingScene.sceneNumber)
+            )
+          );
 
-      const [createdSecond] = await db
-        .insert(scenes)
-        .values({
+        const [first] = await tx
+          .update(scenes)
+          .set({
+            durationSec: halfDur,
+            trimEndSec: halfDur,
+            title: `${existingScene.title} (Part A)`,
+            captionCuesJson: buildCaptionCues(existingScene.narrationText, halfDur),
+            updatedAt: new Date(),
+          })
+          .where(eq(scenes.id, sceneId))
+          .returning();
+
+        const [second] = await tx
+          .insert(scenes)
+          .values({
           projectId: existingScene.projectId,
           storyboardId: existingScene.storyboardId,
           sceneNumber: existingScene.sceneNumber + 1,
@@ -92,11 +107,19 @@ export async function PATCH(req: NextRequest) {
           textOverlay: existingScene.textOverlay,
           captionCuesJson: buildCaptionCues(existingScene.narrationText, remDur),
           imageUrl: existingScene.imageUrl,
+          imageObjectKey: existingScene.imageObjectKey,
+          videoClipUrl: existingScene.videoClipUrl,
+          videoObjectKey: existingScene.videoObjectKey,
+          audioClipUrl: existingScene.audioClipUrl,
+          audioObjectKey: existingScene.audioObjectKey,
           voiceName: existingScene.voiceName,
           status: 'completed',
           qaScore: 96,
-        })
-        .returning();
+          })
+          .returning();
+
+        return { updatedFirst: first, createdSecond: second };
+      });
 
       return NextResponse.json({ updatedFirst, createdSecond });
     }
@@ -151,12 +174,34 @@ export async function PATCH(req: NextRequest) {
             : Promise.resolve(null),
         ]);
 
+        const imagePersisted = imgRes.imageUrl.startsWith('data:')
+          ? await persistDataUriMedia({
+              dataUri: imgRes.imageUrl,
+              objectKey: `vault/${decoded.uid}/images/scene_${sceneId}_regen_${Date.now()}.png`,
+            })
+          : null;
+        const voicePersisted = voiceRes.audioDataUrl?.startsWith('data:')
+          ? await persistDataUriMedia({
+              dataUri: voiceRes.audioDataUrl,
+              objectKey: `vault/${decoded.uid}/audio/scene_${sceneId}_regen_${Date.now()}.wav`,
+            })
+          : null;
+        const freshImageUrl = imagePersisted
+          ? (await signMediaObjectKey(imagePersisted.objectKey, 'image/png')) || imagePersisted.mediaUrl
+          : imgRes.imageUrl;
+        const freshAudioUrl = voicePersisted
+          ? (await signMediaObjectKey(voicePersisted.objectKey, 'audio/wav')) || voicePersisted.mediaUrl
+          : voiceRes.audioDataUrl;
+
         const [regenerated] = await db
           .update(scenes)
           .set({
-            imageUrl: imgRes.imageUrl,
-            audioClipUrl: voiceRes.audioDataUrl,
+            imageUrl: imagePersisted ? '' : imgRes.imageUrl,
+            imageObjectKey: imagePersisted?.objectKey || null,
+            audioClipUrl: voicePersisted ? null : voiceRes.audioDataUrl,
+            audioObjectKey: voicePersisted?.objectKey || null,
             videoClipUrl: videoRes?.videoUrl || existingScene.videoClipUrl,
+            videoObjectKey: videoRes?.videoUrl ? null : existingScene.videoObjectKey,
             imagePrompt: body.imagePrompt || existingScene.imagePrompt,
             narrationText: body.narrationText || existingScene.narrationText,
             captionCuesJson: buildCaptionCues(
@@ -187,7 +232,7 @@ export async function PATCH(req: NextRequest) {
         });
 
         return NextResponse.json({
-          scene: regenerated,
+          scene: { ...regenerated, imageUrl: freshImageUrl, audioClipUrl: freshAudioUrl },
           creditsDeducted: ledger.creditsDeducted,
           creditsRemaining: ledger.balanceAfter,
         });
@@ -204,10 +249,23 @@ export async function PATCH(req: NextRequest) {
     }
 
     // Standard scene property update
-    const nextDuration =
-      body.durationSec !== undefined ? Math.max(2, Math.min(30, Number(body.durationSec))) : existingScene.durationSec;
+    const rawDuration = body.durationSec !== undefined ? Number(body.durationSec) : existingScene.durationSec;
+    if (!Number.isFinite(rawDuration)) {
+      return NextResponse.json(
+        { error: 'durationSec must be a finite number of seconds.' },
+        { status: 400 }
+      );
+    }
+    const nextDuration = Math.max(2, Math.min(MAX_SCENE_DURATION_SEC, Math.round(rawDuration)));
     const nextNarration =
       body.narrationText !== undefined ? String(body.narrationText) : existingScene.narrationText;
+    const parseTrim = (value: unknown, fallback: number): number => {
+      if (value === undefined || value === null || value === '') return fallback;
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? Math.max(0, Math.min(nextDuration, parsed)) : fallback;
+    };
+    const nextTrimStart = parseTrim(body.trimStartSec, existingScene.trimStartSec);
+    const nextTrimEnd = Math.max(nextTrimStart, parseTrim(body.trimEndSec, nextDuration));
 
     const [updated] = await db
       .update(scenes)
@@ -217,13 +275,15 @@ export async function PATCH(req: NextRequest) {
         imagePrompt: body.imagePrompt ?? existingScene.imagePrompt,
         videoPrompt: body.videoPrompt ?? existingScene.videoPrompt,
         durationSec: nextDuration,
-        trimStartSec: body.trimStartSec ?? existingScene.trimStartSec,
-        trimEndSec: body.trimEndSec ?? nextDuration,
+        trimStartSec: nextTrimStart,
+        trimEndSec: nextTrimEnd,
         textOverlay: body.textOverlay ?? existingScene.textOverlay,
         transitionType: body.transitionType ?? existingScene.transitionType,
         cameraMovement: body.cameraMovement ?? existingScene.cameraMovement,
         voiceName: body.voiceName ?? existingScene.voiceName,
-        imageUrl: body.imageUrl ?? existingScene.imageUrl,
+        ...(body.imageUrl !== undefined
+          ? { imageUrl: String(body.imageUrl), imageObjectKey: null }
+          : {}),
         captionCuesJson: buildCaptionCues(nextNarration, nextDuration),
         updatedAt: new Date(),
       })

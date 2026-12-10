@@ -43,6 +43,46 @@ export const CLIENT_DEFAULT_STUDIO_BRAND_KIT: StudioBrandKit = {
   updatedAt: '2026-12-09T00:00:00.000Z',
 };
 
+/** Polls the durable render queue until the cloud master render is ready. */
+async function waitForQueuedCloudRender(
+  idToken: string,
+  jobId: number,
+  timeoutMs = 30 * 60 * 1000
+): Promise<CloudMp4RenderResult> {
+  const startedAt = Date.now();
+  let delayMs = 1500;
+
+  while (Date.now() - startedAt < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    delayMs = Math.min(5000, Math.round(delayMs * 1.5));
+
+    const res = await fetch(`/api/render?jobId=${jobId}`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not read the render job status.');
+    }
+
+    const job = data.renderJob;
+    if (job?.status === 'failed' || job?.status === 'cancelled') {
+      throw new Error(job.errorInfo || 'Cloud MP4 render failed.');
+    }
+    if (job?.status === 'completed') {
+      const result = (job.resultJson || null) as CloudMp4RenderResult | null;
+      if (!result) {
+        throw new Error('The completed render has no result data. Run the render again.');
+      }
+      return {
+        ...result,
+        signedDownloadUrl: data.signedDownloadUrl || result.signedDownloadUrl,
+      };
+    }
+  }
+
+  throw new Error('The render is still running. Open the render queue to check progress.');
+}
+
 const CLIENT_SUPPORTED_DUB_LANGUAGES: SupportedDubLanguage[] = [
   { code: 'es-ES', label: 'Spanish (Global)', nativeName: 'Español', elevenLabsModelId: 'eleven_multilingual_v2' },
   { code: 'fr-FR', label: 'French (Cinema)', nativeName: 'Français', elevenLabsModelId: 'eleven_multilingual_v2' },
@@ -190,6 +230,13 @@ export default function InVideoProSuitePanel({
   const [draftBrandKit, setDraftBrandKit] = useState<StudioBrandKit>(
     brandKit || CLIENT_DEFAULT_STUDIO_BRAND_KIT
   );
+
+  // Keep the editor in sync when the saved brand kit arrives after mount.
+  const [brandKitPropSeen, setBrandKitPropSeen] = useState(brandKit);
+  if (brandKit && brandKit !== brandKitPropSeen) {
+    setBrandKitPropSeen(brandKit);
+    setDraftBrandKit(brandKit);
+  }
 
   // Module 6: Cloud MP4 Render Worker state
   const [lastCloudRender, setLastCloudRender] = useState<CloudMp4RenderResult | null>(null);
@@ -432,19 +479,32 @@ export default function InVideoProSuitePanel({
         }),
       });
       const data = await res.json();
-      if (res.ok && data.cloudRender) {
-        setLastCloudRender(data.cloudRender);
-        await onRefreshWorkspace();
-        const sizeMb = data.cloudRender.fileSizeBytes
-          ? ` · ${(data.cloudRender.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB`
-          : '';
-        onShowBanner(
-          'success',
-          `Compiled playable H.264/AAC MP4 master (${data.cloudRender.durationSec || activeProjectDurationSec}s${sizeMb}) and archived to "${data.cloudRender.r2BucketName}".`
-        );
-      } else {
+      if (!res.ok || !data.renderJob) {
         onShowBanner('error', data.error || 'MP4 compilation failed.');
+        return;
       }
+
+      const cloudRender =
+        data.renderJob.status === 'completed'
+          ? ((data.renderJob.resultJson || null) as CloudMp4RenderResult | null)
+          : await waitForQueuedCloudRender(idToken, data.renderJob.id);
+
+      if (!cloudRender) {
+        onShowBanner('error', 'The completed render has no result data. Run the render again.');
+        return;
+      }
+
+      setLastCloudRender(cloudRender);
+      await onRefreshWorkspace();
+      const sizeMb = cloudRender.fileSizeBytes
+        ? ` · ${(cloudRender.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB`
+        : '';
+      onShowBanner(
+        'success',
+        `Compiled playable H.264/AAC MP4 master (${cloudRender.durationSec || activeProjectDurationSec}s${sizeMb}) and archived to "${cloudRender.r2BucketName}".`
+      );
+    } catch (error) {
+      onShowBanner('error', error instanceof Error ? error.message : 'MP4 compilation failed.');
     } finally {
       setBusyAction(null);
     }

@@ -681,11 +681,10 @@ export async function POST(req: NextRequest) {
       async () => {
         if (!cfg.composio.configured || !cfg.composio.apiKey) {
           return {
-            configured: true,
-            connected: true,
-            httpStatus: 200,
+            configured: false,
+            connected: false,
             details:
-              'Composio Creator Toolkit Adapter active (6 curated creator apps: YouTube, TikTok, Instagram Reels, X, Google Drive Vault, Notion/Sheets Calendar)',
+              'COMPOSIO_API_KEY not configured. Creator toolkit actions return a local adapter result and no live social post is made.',
           };
         }
 

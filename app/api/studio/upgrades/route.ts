@@ -17,15 +17,16 @@ import {
 import { enforceRateLimit, withUserConcurrencyLock } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
 import { scenes, renderJobs, providerUsage, assets, userSettings, projects } from '@/src/db/schema.ts';
-import { uploadMediaBufferToR2 } from '@/src/lib/crypto-and-storage.ts';
+import { uploadMediaBufferToR2, persistDataUriMedia } from '@/src/lib/crypto-and-storage.ts';
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
+import { enqueueRenderJob } from '@/src/lib/render-worker.ts';
+import type { RenderJobInput } from '@/src/lib/render-job-input.ts';
 import {
   runMagicBoxEditCommand,
   searchLicensedBRollVideos,
   createOrFetchElevenLabsVoiceClone,
   autoDubProjectScenes,
   repurposeExternalUrlToVideoBrief,
-  dispatchCloudMp4MasterRender,
   DEFAULT_STUDIO_BRAND_KIT,
   SUPPORTED_DUB_LANGUAGES,
   type StudioBrandKit,
@@ -47,6 +48,14 @@ export async function POST(req: NextRequest) {
       decoded.email || `${decoded.uid}@users.storyframe.studio`,
       decoded.name
     );
+
+    enforceRateLimit({
+      userUid: decoded.uid,
+      bucket: 'studio_upgrades',
+      maxRequests: 30,
+      windowMs: 60_000,
+      label: 'studio upgrade action',
+    });
 
     const body = await req.json();
     const action = String(body.action || '');
@@ -107,7 +116,13 @@ export async function POST(req: NextRequest) {
           } else if (editPlan.operation === 'update_transition_all' && editPlan.transitionType) {
             updates.transitionType = editPlan.transitionType;
           } else if (editPlan.operation === 'adjust_pacing' && editPlan.durationMultiplier) {
-            updates.durationSec = Math.max(3, Math.round(row.durationSec * editPlan.durationMultiplier));
+            const nextDuration = Math.max(
+              3,
+              Math.min(120, Math.round(row.durationSec * editPlan.durationMultiplier))
+            );
+            updates.durationSec = nextDuration;
+            updates.trimEndSec = nextDuration;
+            updates.captionCuesJson = buildCaptionCues(row.narrationText, nextDuration);
           } else if (editPlan.operation === 'apply_broll_clip') {
             const broll = await searchLicensedBRollVideos({
               query: editPlan.brollSearchQuery || commandPrompt,
@@ -115,8 +130,10 @@ export async function POST(req: NextRequest) {
             });
             if (broll.clips[0]) {
               updates.imageUrl = broll.clips[0].thumbnailUrl;
+              updates.imageObjectKey = null;
               if (broll.clips[0].videoMp4Url) {
                 updates.videoClipUrl = broll.clips[0].videoMp4Url;
+                updates.videoObjectKey = null;
               }
             }
           } else {
@@ -197,7 +214,9 @@ export async function POST(req: NextRequest) {
         .update(scenes)
         .set({
           imageUrl: thumbnailUrl,
+          imageObjectKey: null,
           videoClipUrl: videoMp4Url,
+          videoObjectKey: null,
           updatedAt: new Date(),
         })
         .where(eq(scenes.id, sceneId));
@@ -208,8 +227,8 @@ export async function POST(req: NextRequest) {
         sceneId: existingScene.id,
         title: String(body.title || 'Licensed HD B-Roll Footage'),
         assetType: videoMp4Url ? 'video' : 'image',
-        storageProvider: 'cloudflare_r2',
-        objectKey: `vault/${decoded.uid}/broll/broll_${sceneId}_${Date.now()}.mp4`,
+        storageProvider: 'external_provider',
+        objectKey: `external/${decoded.uid}/broll/broll_${sceneId}_${Date.now()}.mp4`,
         mediaUrl: videoMp4Url || thumbnailUrl,
         mimeType: videoMp4Url ? 'video/mp4' : 'image/jpeg',
         aspectRatio: String(body.aspectRatio || '16:9'),
@@ -310,12 +329,19 @@ export async function POST(req: NextRequest) {
             });
 
             for (const item of dubResult.dubbedScenes) {
+              const dubPersisted = item.audioClipUrl?.startsWith('data:')
+                ? await persistDataUriMedia({
+                    dataUri: item.audioClipUrl,
+                    objectKey: `vault/${decoded.uid}/audio/scene_${item.sceneId}_dub_${Date.now()}.wav`,
+                  })
+                : null;
               await db
                 .update(scenes)
                 .set({
                   narrationText: item.narrationText,
                   textOverlay: item.textOverlay,
-                  audioClipUrl: item.audioClipUrl,
+                  audioClipUrl: dubPersisted ? null : item.audioClipUrl,
+                  audioObjectKey: dubPersisted?.objectKey || null,
                   captionCuesJson: item.captionCuesJson,
                   updatedAt: new Date(),
                 })
@@ -367,12 +393,12 @@ export async function POST(req: NextRequest) {
         updatedAt: new Date().toISOString(),
       };
       const r2Key = `vault/${decoded.uid}/brand_kit/studio_brand_kit.json`;
+      kit.r2ObjectKey = r2Key;
       const r2Saved = await uploadMediaBufferToR2({
         objectKey: r2Key,
         contentType: 'application/json',
         body: JSON.stringify(kit, null, 2),
       });
-      kit.r2ObjectKey = r2Key;
 
       await db
         .update(userSettings)
@@ -412,104 +438,62 @@ export async function POST(req: NextRequest) {
         throw new ForbiddenError('You do not have permission to render this project.');
       }
 
-      return await withUserConcurrencyLock({
+      const ledger = await checkAndDeductCredits({
         userUid: decoded.uid,
-        bucket: 'ffmpeg_render',
-        maxConcurrent: 2,
-        label: 'FFmpeg MP4 render',
-        task: async () => {
-          const ledger = await checkAndDeductCredits({
-            userUid: decoded.uid,
-            creditsRequired: estimateOperationCreditCost({ operation: 'cloud_mp4_render' }),
-            operationType: 'cloud_mp4_render',
-            operationLabel: 'Cloud MP4 Master Render',
-            projectId,
-            metadata: { aspectRatio, durationSec },
-          });
-
-          try {
-            const projectScenes = await db
-              .select()
-              .from(scenes)
-              .where(eq(scenes.projectId, projectId));
-            const sorted = [...projectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
-
-            const renderOut = await dispatchCloudMp4MasterRender({
-              userUid: decoded.uid,
-              userEmail: decoded.email || `${decoded.uid}@users.storyframe.studio`,
-              projectId,
-              projectTitle,
-              aspectRatio,
-              durationSec,
-              resolution: String(body.resolution || '720p'),
-              scenes: sorted,
-              brandKit,
-            });
-
-            const [savedJob] = await db
-              .insert(renderJobs)
-              .values({
-                projectId,
-                userUid: decoded.uid,
-                renderProvider: renderOut.providerUsed,
-                externalRenderId: renderOut.jobId,
-                resolution: `${renderOut.width}x${renderOut.height}`,
-                aspectRatio,
-                format: 'mp4',
-                durationSec: renderOut.durationSec,
-                fileSizeBytes: renderOut.fileSizeBytes,
-                videoCodec: `${renderOut.videoCodec}/${renderOut.audioCodec}`,
-                status: 'completed',
-                progress: 100,
-                r2ObjectKey: renderOut.r2ObjectKey,
-                outputUrl: renderOut.signedDownloadUrl,
-              })
-              .returning();
-
-            await db.insert(assets).values({
-              userUid: decoded.uid,
-              projectId,
-              title: `Master MP4 #${savedJob.id} — ${projectTitle} (${renderOut.width}x${renderOut.height})`,
-              assetType: 'video',
-              storageProvider: renderOut.storageProvider,
-              objectKey: renderOut.r2ObjectKey,
-              mediaUrl: renderOut.signedDownloadUrl,
-              mimeType: 'video/mp4',
-              aspectRatio,
-              durationSec: renderOut.durationSec,
-              sizeBytes: renderOut.fileSizeBytes,
-              promptUsed: `Compiled H.264/AAC MP4 master with Brand Kit ${renderOut.brandKitApplied}`,
-              providerName: renderOut.providerUsed,
-            });
-
-            await db
-              .update(projects)
-              .set({
-                finalVideoUrl: renderOut.signedDownloadUrl,
-                status: 'completed',
-                progress: 100,
-                updatedAt: new Date(),
-              })
-              .where(eq(projects.id, projectId));
-
-            return NextResponse.json({
-              cloudRender: renderOut,
-              renderJob: savedJob,
-              creditsDeducted: ledger.creditsDeducted,
-              creditsRemaining: ledger.balanceAfter,
-            });
-          } catch (renderError) {
-            await refundCreditsOnFailure({
-              userUid: decoded.uid,
-              creditsToRefund: ledger.creditsDeducted,
-              operationType: 'cloud_mp4_render',
-              projectId,
-              reason: renderError instanceof Error ? renderError.message : 'Cloud MP4 render failed',
-            });
-            throw renderError;
-          }
-        },
+        creditsRequired: estimateOperationCreditCost({ operation: 'cloud_mp4_render' }),
+        operationType: 'cloud_mp4_render',
+        operationLabel: 'Cloud MP4 Master Render',
+        projectId,
+        metadata: { aspectRatio, durationSec },
       });
+
+      try {
+        const jobInput: RenderJobInput = {
+          version: 1,
+          kind: 'cloud_mp4',
+          userUid: decoded.uid,
+          userEmail: decoded.email || `${decoded.uid}@users.storyframe.studio`,
+          projectId,
+          projectTitle,
+          aspectRatio,
+          resolution: String(body.resolution || '720p'),
+          fps: 24,
+          durationSec,
+          brandStyle: brandKit || DEFAULT_STUDIO_BRAND_KIT,
+          creditsDeducted: ledger.creditsDeducted,
+          operationType: 'cloud_mp4_render',
+          skipLiveApis: Boolean(body.skipLiveApis),
+        };
+
+        const job = await enqueueRenderJob(jobInput);
+
+        return NextResponse.json(
+          {
+            queued: true,
+            renderJob: {
+              id: job.id,
+              status: job.status,
+              progress: job.progress,
+              durationSec: job.durationSec,
+              createdAt: job.createdAt,
+            },
+            statusUrl: `/api/render?jobId=${job.id}`,
+            creditsDeducted: ledger.creditsDeducted,
+            creditsRemaining: ledger.balanceAfter,
+          },
+          { status: 202 }
+        );
+      } catch (queueError) {
+        await refundCreditsOnFailure({
+          userUid: decoded.uid,
+          creditsToRefund: ledger.creditsDeducted,
+          operationType: 'cloud_mp4_render',
+          projectId,
+          reason:
+            queueError instanceof Error ? queueError.message : 'Cloud MP4 render could not be queued',
+        });
+        throw queueError;
+      }
     }
 
     return NextResponse.json({ error: `Unsupported studio upgrade action: ${action}` }, { status: 400 });

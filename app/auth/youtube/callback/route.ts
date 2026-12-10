@@ -10,7 +10,10 @@ import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 
 function resolveCallbackOrigin(req: NextRequest): string {
   const forwardedHost = req.headers.get('x-forwarded-host') || req.headers.get('host');
-  const forwardedProto = req.headers.get('x-forwarded-proto') || 'https';
+  const isLocal =
+    forwardedHost?.startsWith('localhost') || forwardedHost?.startsWith('127.0.0.1');
+  const forwardedProto =
+    req.headers.get('x-forwarded-proto') || (isLocal ? 'http' : 'https');
   if (forwardedHost) {
     return `${forwardedProto}://${forwardedHost}`;
   }

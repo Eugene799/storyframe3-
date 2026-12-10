@@ -74,17 +74,34 @@ export async function checkAndDeductCredits(params: {
     return { creditsDeducted: 0, balanceAfter: existing?.creditsRemaining ?? 0 };
   }
 
-  const [updated] = await db
-    .update(profiles)
-    .set({
-      creditsRemaining: sql`${profiles.creditsRemaining} - ${cost}`,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(profiles.uid, params.userUid), gte(profiles.creditsRemaining, cost)))
-    .returning({
-      uid: profiles.uid,
-      creditsRemaining: profiles.creditsRemaining,
+  // Balance update and audit row commit together, so credits can never vanish
+  // without a matching ledger entry.
+  const updated = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(profiles)
+      .set({
+        creditsRemaining: sql`${profiles.creditsRemaining} - ${cost}`,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(profiles.uid, params.userUid), gte(profiles.creditsRemaining, cost)))
+      .returning({
+        uid: profiles.uid,
+        creditsRemaining: profiles.creditsRemaining,
+      });
+
+    if (!row) return null;
+
+    await tx.insert(creditTransactions).values({
+      userUid: params.userUid,
+      operationType: params.operationType,
+      creditsDelta: -cost,
+      balanceAfter: row.creditsRemaining,
+      projectId: params.projectId ?? null,
+      metadataJson: params.metadata ?? null,
     });
+
+    return row;
+  });
 
   if (!updated) {
     const [existing] = await db
@@ -97,15 +114,6 @@ export async function checkAndDeductCredits(params: {
       params.operationLabel || params.operationType
     );
   }
-
-  await db.insert(creditTransactions).values({
-    userUid: params.userUid,
-    operationType: params.operationType,
-    creditsDelta: -cost,
-    balanceAfter: updated.creditsRemaining,
-    projectId: params.projectId ?? null,
-    metadataJson: params.metadata ?? null,
-  });
 
   return {
     creditsDeducted: cost,
@@ -197,13 +205,17 @@ export async function processVerifiedStripeWebhookEvent(params: {
     };
   }
 
-  const shouldCredit =
+  // Credits are granted ONLY for a paid invoice. Stripe also fires
+  // checkout.session.completed and customer.subscription.created for the same
+  // purchase, so granting on those events would credit the account 2-3 times.
+  const shouldAddCredits = params.eventType === 'invoice.paid';
+  const shouldActivatePlan =
+    shouldAddCredits ||
     params.eventType === 'checkout.session.completed' ||
-    params.eventType === 'invoice.paid' ||
     params.eventType === 'customer.subscription.created' ||
     params.eventType === 'customer.subscription.updated';
 
-  const creditsDelta = shouldCredit ? planSpec.credits : 0;
+  const creditsDelta = shouldAddCredits ? planSpec.credits : 0;
 
   // Atomic idempotency claim via UNIQUE(event_id)
   const inserted = await db
@@ -229,12 +241,14 @@ export async function processVerifiedStripeWebhookEvent(params: {
     };
   }
 
-  if (shouldCredit) {
+  if (shouldActivatePlan) {
     const [updatedProfile] = await db
       .update(profiles)
       .set({
         planTier: planSpec.id,
-        creditsRemaining: sql`${profiles.creditsRemaining} + ${creditsDelta}`,
+        ...(creditsDelta > 0
+          ? { creditsRemaining: sql`${profiles.creditsRemaining} + ${creditsDelta}` }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(profiles.uid, params.targetUid))
@@ -248,7 +262,7 @@ export async function processVerifiedStripeWebhookEvent(params: {
       })
       .where(eq(userSettings.userUid, params.targetUid));
 
-    if (updatedProfile) {
+    if (updatedProfile && creditsDelta > 0) {
       await db.insert(creditTransactions).values({
         userUid: params.targetUid,
         operationType: `stripe_${params.eventType}`,

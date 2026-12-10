@@ -11,16 +11,9 @@ import {
   processVerifiedStripeWebhookEvent,
   refundCreditsOnFailure,
 } from '@/src/lib/credit-ledger.ts';
-import { enforceRateLimit, withUserConcurrencyLock } from '@/src/lib/rate-limit.ts';
+import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
-import {
-  renderJobs,
-  publishingJobs,
-  userSettings,
-  projects,
-  assets,
-  scenes,
-} from '@/src/db/schema.ts';
+import { renderJobs, publishingJobs, userSettings, projects } from '@/src/db/schema.ts';
 import { and, eq } from 'drizzle-orm';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import {
@@ -30,10 +23,29 @@ import {
   generateSignedMediaUrl,
   verifyStripeWebhookSignature,
 } from '@/src/lib/crypto-and-storage.ts';
-import { compileRealMp4MasterFromScenes } from '@/src/lib/media-compiler.ts';
 import { pollJson2VideoRenderStatus } from '@/src/lib/invideo-upgrade-suite.ts';
+import { enqueueRenderJob } from '@/src/lib/render-worker.ts';
+import type { RenderJobInput } from '@/src/lib/render-job-input.ts';
 import { getPlanById } from '@/src/lib/pricing-plans.ts';
-import { getCachedStripePriceIdForPlan } from '@/src/lib/stripe-catalog.ts';
+import { resolveStripePriceIdForPlan } from '@/src/lib/stripe-catalog.ts';
+
+export const maxDuration = 3600;
+
+const ALLOWED_PUBLISH_PLATFORMS = [
+  'YouTube',
+  'YouTube Shorts',
+  'TikTok',
+  'Instagram Reels',
+  'X',
+  'Farcaster',
+];
+
+/** Removes internal queue data (email, credit amount) from API responses. */
+function toPublicRenderJob<T extends { inputJson?: unknown }>(job: T): Omit<T, 'inputJson'> {
+  const { inputJson, ...publicJob } = job;
+  void inputJson;
+  return publicJob;
+}
 
 /**
  * GET /api/render?jobId=123
@@ -62,6 +74,7 @@ export async function GET(req: NextRequest) {
     let cloudStatus: { status: string; videoUrl: string | null; message?: string } | null = null;
     if (
       job.externalRenderId &&
+      !job.inputJson &&
       !job.externalRenderId.startsWith('mp4_h264_') &&
       !job.externalRenderId.startsWith('mp4_worker_')
     ) {
@@ -93,7 +106,7 @@ export async function GET(req: NextRequest) {
                 .where(eq(renderJobs.id, job.id))
                 .returning();
               return NextResponse.json({
-                renderJob: updated,
+                renderJob: toPublicRenderJob(updated),
                 signedDownloadUrl: uploaded.signedUrl,
                 cloudStatus,
               });
@@ -115,7 +128,7 @@ export async function GET(req: NextRequest) {
     }
 
     return NextResponse.json({
-      renderJob: job,
+      renderJob: toPublicRenderJob(job),
       signedDownloadUrl: freshSignedUrl,
       cloudStatus,
     });
@@ -201,10 +214,12 @@ export async function POST(req: NextRequest) {
       });
 
       if (!result.userFound) {
-        return NextResponse.json(
-          { error: `Unknown user profile for Stripe webhook UID "${targetUid}".` },
-          { status: 404 }
-        );
+        // Acknowledge unknown profiles so Stripe stops retrying the same event forever.
+        return NextResponse.json({
+          received: true,
+          ignored: true,
+          reason: `No user profile matches Stripe webhook UID "${targetUid}".`,
+        });
       }
 
       return NextResponse.json({
@@ -249,125 +264,79 @@ export async function POST(req: NextRequest) {
         throw new ForbiddenError('You do not have permission to render this project.');
       }
 
-      return await withUserConcurrencyLock({
+      const aspectRatio = String(body.aspectRatio || '16:9');
+      const resolution = String(body.resolution || '720p');
+      const [projectRows, brandSettings] = await Promise.all([
+        db
+          .select({ title: projects.title, targetDurationSec: projects.targetDurationSec })
+          .from(projects)
+          .where(eq(projects.id, projectId))
+          .limit(1),
+        db
+          .select({ brandKitJson: userSettings.brandKitJson })
+          .from(userSettings)
+          .where(eq(userSettings.userUid, decoded.uid))
+          .limit(1),
+      ]);
+      const savedBrand = (brandSettings[0]?.brandKitJson || {}) as {
+        captionPreset?: string;
+        primaryAccentHex?: string;
+        secondaryAccentHex?: string;
+      };
+
+      const creditsRequired = estimateOperationCreditCost({ operation: 'render_master' });
+      const ledger = await checkAndDeductCredits({
         userUid: decoded.uid,
-        bucket: 'ffmpeg_render',
-        maxConcurrent: 2,
-        label: 'FFmpeg MP4 render',
-        task: async () => {
-          const creditsRequired = estimateOperationCreditCost({ operation: 'render_master' });
-          const ledger = await checkAndDeductCredits({
-            userUid: decoded.uid,
-            creditsRequired,
-            operationType: 'render_master',
-            operationLabel: 'Master MP4 Render Export',
-            projectId,
-            metadata: { resolution: body.resolution || '720p', aspectRatio: body.aspectRatio || '9:16' },
-          });
-
-          try {
-            const projectScenes = await db
-              .select()
-              .from(scenes)
-              .where(eq(scenes.projectId, projectId));
-            const sortedScenes = [...projectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
-
-            // Compile a genuine, ffprobe-verified H.264/AAC MP4 master video binary
-            const compiled = await compileRealMp4MasterFromScenes({
-              scenes: sortedScenes.map((s) => ({
-                sceneNumber: s.sceneNumber,
-                title: s.title,
-                durationSec: s.durationSec,
-                cameraMovement: s.cameraMovement,
-                transitionType: s.transitionType,
-                textOverlay: s.textOverlay,
-                imageUrl: s.imageUrl,
-                videoClipUrl: s.videoClipUrl,
-                audioClipUrl: s.audioClipUrl,
-              })),
-              aspectRatio: String(body.aspectRatio || '16:9'),
-              resolution: String(body.resolution || '720p'),
-              fps: 24,
-            });
-
-            const renderProvider = 'ffmpeg_h264_master_compiler';
-            const r2ObjectKey = `projects/${projectId}/exports/render_${Date.now()}.mp4`;
-
-            const r2Upload = await uploadMediaBufferToR2({
-              objectKey: r2ObjectKey,
-              body: compiled.mp4Buffer,
-              contentType: 'video/mp4',
-            });
-
-            const [job] = await db
-              .insert(renderJobs)
-              .values({
-                userUid: decoded.uid,
-                projectId,
-                renderProvider,
-                resolution: `${compiled.width}x${compiled.height}`,
-                aspectRatio: String(body.aspectRatio || '16:9'),
-                format: 'mp4',
-                status: 'completed',
-                progress: 100,
-                outputUrl: r2Upload.signedUrl,
-                r2ObjectKey,
-                durationSec: compiled.durationSec,
-                fileSizeBytes: compiled.fileSizeBytes,
-                videoCodec: `${compiled.videoCodec}/${compiled.audioCodec}`,
-              })
-              .returning();
-
-            await db.insert(assets).values({
-              userUid: decoded.uid,
-              projectId,
-              title: `Compiled Master MP4 #RND-${job.id} (${compiled.width}x${compiled.height} · ${compiled.videoCodec.toUpperCase()})`,
-              assetType: 'video',
-              storageProvider: r2Upload.storageProvider,
-              objectKey: r2ObjectKey,
-              mediaUrl: r2Upload.signedUrl,
-              mimeType: 'video/mp4',
-              aspectRatio: String(body.aspectRatio || '16:9'),
-              durationSec: compiled.durationSec,
-              sizeBytes: compiled.fileSizeBytes,
-              promptUsed: `FFmpeg H.264/AAC Master Render (${compiled.sceneCount} scenes, ${compiled.durationSec}s)`,
-              providerName: renderProvider,
-            });
-
-            await db
-              .update(projects)
-              .set({
-                finalVideoUrl: r2Upload.signedUrl,
-                status: 'completed',
-                progress: 100,
-                updatedAt: new Date(),
-              })
-              .where(eq(projects.id, projectId));
-
-            return NextResponse.json({
-              renderJob: job,
-              signedDownloadUrl: r2Upload.signedUrl,
-              uploadedToR2: r2Upload.uploadedToR2,
-              storageProvider: r2Upload.storageProvider,
-              r2BucketName: r2Upload.bucketName,
-              fileSizeBytes: compiled.fileSizeBytes,
-              videoCodec: `${compiled.videoCodec}/${compiled.audioCodec}`,
-              durationSec: compiled.durationSec,
-              creditsDeducted: ledger.creditsDeducted,
-              creditsRemaining: ledger.balanceAfter,
-            });
-          } catch (renderError) {
-            await refundCreditsOnFailure({
-              userUid: decoded.uid,
-              creditsToRefund: ledger.creditsDeducted,
-              operationType: 'render_master',
-              projectId,
-              reason: renderError instanceof Error ? renderError.message : 'Master MP4 render failed',
-            });
-            throw renderError;
-          }
-        },
+        creditsRequired,
+        operationType: 'render_master',
+        operationLabel: 'Master MP4 Render Export',
+        projectId,
+        metadata: { resolution, aspectRatio },
       });
+
+      try {
+        const jobInput: RenderJobInput = {
+          version: 1,
+          kind: 'master',
+          userUid: decoded.uid,
+          userEmail: decoded.email || `${decoded.uid}@users.storyframe.studio`,
+          projectId,
+          projectTitle: String(
+            body.projectTitle || projectRows[0]?.title || `Project #${projectId}`
+          ),
+          aspectRatio,
+          resolution,
+          fps: 24,
+          durationSec: Number(body.durationSec || projectRows[0]?.targetDurationSec || 60),
+          brandStyle: savedBrand,
+          creditsDeducted: ledger.creditsDeducted,
+          operationType: 'render_master',
+          skipLiveApis: true,
+        };
+
+        const job = await enqueueRenderJob(jobInput);
+
+        return NextResponse.json(
+          {
+            queued: true,
+            renderJob: toPublicRenderJob(job),
+            statusUrl: `/api/render?jobId=${job.id}`,
+            creditsDeducted: ledger.creditsDeducted,
+            creditsRemaining: ledger.balanceAfter,
+          },
+          { status: 202 }
+        );
+      } catch (queueError) {
+        await refundCreditsOnFailure({
+          userUid: decoded.uid,
+          creditsToRefund: ledger.creditsDeducted,
+          operationType: 'render_master',
+          projectId,
+          reason:
+            queueError instanceof Error ? queueError.message : 'Master render could not be queued',
+        });
+        throw queueError;
+      }
     }
 
     if (action === 'create_publish_job') {
@@ -382,8 +351,14 @@ export async function POST(req: NextRequest) {
         .where(eq(userSettings.userUid, decoded.uid));
 
       const hasSavedOAuthToken = Boolean(currentSettings?.encryptedYoutubeToken);
-      const isYoutubeReady = cfg.youtube.configured && hasSavedOAuthToken;
-      const platform = String(body.platform || 'YouTube');
+      // Upload only needs the OAuth client + a saved token; GOOGLE_YOUTUBE_API_KEY is for read/analytics.
+      const isYoutubeReady = Boolean(
+        cfg.youtube.clientId && cfg.youtube.clientSecret && hasSavedOAuthToken
+      );
+      const requestedPlatform = String(body.platform || 'YouTube');
+      const platform = ALLOWED_PUBLISH_PLATFORMS.includes(requestedPlatform)
+        ? requestedPlatform
+        : 'YouTube';
       const status = isYoutubeReady ? 'ready_for_upload' : 'blocked_oauth';
       const errorMessage = isYoutubeReady
         ? null
@@ -398,6 +373,7 @@ export async function POST(req: NextRequest) {
           title: String(body.title || 'StoryFrame Production Export'),
           description: String(body.description || ''),
           tagsJson: body.tags || ['StoryFrameAI', 'AutonomousStudio'],
+          subtitlesSrt: String(body.subtitlesSrt || ''),
           privacyStatus: body.privacyStatus || 'private',
           status,
           publishedUrl: null,
@@ -425,21 +401,49 @@ export async function POST(req: NextRequest) {
         ? encryptOAuthToken(String(body.youtubeOAuthToken))
         : undefined;
 
+      const patch: Partial<typeof userSettings.$inferInsert> = { updatedAt: new Date() };
+      if (typeof body.defaultQualityTier === 'string') {
+        if (!['fast_preview', 'standard', 'high_quality'].includes(body.defaultQualityTier)) {
+          return NextResponse.json({ error: 'Invalid defaultQualityTier.' }, { status: 400 });
+        }
+        patch.defaultQualityTier = body.defaultQualityTier;
+      }
+      if (typeof body.defaultAspectRatio === 'string') {
+        if (!['9:16', '1:1', '16:9'].includes(body.defaultAspectRatio)) {
+          return NextResponse.json({ error: 'Invalid defaultAspectRatio.' }, { status: 400 });
+        }
+        patch.defaultAspectRatio = body.defaultAspectRatio;
+      }
+      if (body.maxBudgetPerProjectUsd !== undefined) {
+        const budget = Number(body.maxBudgetPerProjectUsd);
+        if (!Number.isFinite(budget) || budget < 0 || budget > 10000) {
+          return NextResponse.json({ error: 'Invalid maxBudgetPerProjectUsd.' }, { status: 400 });
+        }
+        patch.maxBudgetPerProjectUsd = budget;
+      }
+      if (body.maxConcurrency !== undefined) {
+        const concurrency = Number(body.maxConcurrency);
+        if (!Number.isFinite(concurrency) || concurrency < 1 || concurrency > 16) {
+          return NextResponse.json({ error: 'maxConcurrency must be between 1 and 16.' }, { status: 400 });
+        }
+        patch.maxConcurrency = Math.round(concurrency);
+      }
+      for (const key of [
+        'preferredTextProvider',
+        'preferredImageProvider',
+        'preferredVideoProvider',
+        'preferredVoiceProvider',
+      ] as const) {
+        if (typeof body[key] === 'string') patch[key] = body[key];
+      }
+      if (typeof body.emailNotifications === 'boolean') {
+        patch.emailNotifications = body.emailNotifications;
+      }
+      if (encryptedToken) patch.encryptedYoutubeToken = encryptedToken;
+
       const [updated] = await db
         .update(userSettings)
-        .set({
-          defaultQualityTier: body.defaultQualityTier || 'fast_preview',
-          defaultAspectRatio: body.defaultAspectRatio || '16:9',
-          maxBudgetPerProjectUsd: Number(body.maxBudgetPerProjectUsd ?? 15.0),
-          maxConcurrency: Number(body.maxConcurrency ?? 4),
-          preferredTextProvider: body.preferredTextProvider || 'auto',
-          preferredImageProvider: body.preferredImageProvider || 'auto',
-          preferredVideoProvider: body.preferredVideoProvider || 'auto',
-          preferredVoiceProvider: body.preferredVoiceProvider || 'auto',
-          emailNotifications: Boolean(body.emailNotifications ?? true),
-          ...(encryptedToken ? { encryptedYoutubeToken: encryptedToken } : {}),
-          updatedAt: new Date(),
-        })
+        .set(patch)
         .where(eq(userSettings.userUid, decoded.uid))
         .returning();
 
@@ -468,7 +472,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const syncedPriceId = getCachedStripePriceIdForPlan(selectedPlan.id);
+      const syncedPriceId = await resolveStripePriceIdForPlan(selectedPlan.id);
       const params = new URLSearchParams();
       params.append('mode', 'subscription');
       params.append('client_reference_id', decoded.uid);

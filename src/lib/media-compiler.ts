@@ -1,9 +1,13 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { validateSafeExternalUrl } from './crypto-and-storage.ts';
+import {
+  validateSafeExternalUrl,
+  readObjectFromR2OrLocalVault,
+} from './crypto-and-storage.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -14,9 +18,37 @@ export interface CompilerSceneInput {
   cameraMovement: string;
   transitionType?: string;
   textOverlay?: string;
+  captionCues?: Array<{ text: string; startSec: number; endSec: number }> | null;
   imageUrl?: string | null;
   videoClipUrl?: string | null;
   audioClipUrl?: string | null;
+  imageObjectKey?: string | null;
+  videoObjectKey?: string | null;
+  audioObjectKey?: string | null;
+}
+
+export interface CompilerBrandStyle {
+  captionPreset?: string | null;
+  primaryAccentHex?: string | null;
+  secondaryAccentHex?: string | null;
+}
+
+export interface CompilerSceneCache {
+  /** Copies a cached segment into `destPath`. Returns false on a miss. */
+  lookup(cacheKey: string, destPath: string): Promise<boolean>;
+  /** Stores a freshly rendered segment for later renders. */
+  store(
+    cacheKey: string,
+    segmentPath: string,
+    meta: { sceneNumber: number; durationSec: number; width: number; height: number; fps: number }
+  ): Promise<void>;
+}
+
+export interface SceneRenderProgress {
+  completedScenes: number;
+  totalScenes: number;
+  sceneNumber: number;
+  cacheHit: boolean;
 }
 
 export interface CompiledMp4Master {
@@ -29,10 +61,18 @@ export interface CompiledMp4Master {
   height: number;
   sceneCount: number;
   hasRealAudioTracks: boolean;
+  sceneCacheHits: number;
+  sceneCacheMisses: number;
 }
+
+/** Bump this when the scene render filter chain changes, so old segments are not reused. */
+const SCENE_RENDER_CACHE_VERSION = 'scene-render-v1';
 
 const MAX_REMOTE_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB safety limit per remote clip
 const PUBLIC_ASSETS_ROOT = path.resolve(process.cwd(), 'public');
+const BUNDLED_FONT_DIR = path.join(PUBLIC_ASSETS_ROOT, 'fonts');
+const BUNDLED_FONT_FILE = path.join(BUNDLED_FONT_DIR, 'NotoSans-Bold.ttf');
+const ASS_FONT_NAME = 'Noto Sans';
 const DEFAULT_FALLBACK_IMAGE = path.resolve(
   PUBLIC_ASSETS_ROOT,
   'assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'
@@ -69,6 +109,26 @@ async function resolveLocalPublicAsset(urlPath: string): Promise<string | null> 
   } catch {
     return null;
   }
+}
+
+function extensionForObjectKey(objectKey: string, fallback: string): string {
+  const match = objectKey.split('?')[0].toLowerCase().match(/\.([a-z0-9]{1,5})$/);
+  return match ? match[1] : fallback;
+}
+
+/**
+ * Reads real bytes for a stored object key (R2 or the confined local vault)
+ * and writes them to a temporary file for FFmpeg. This keeps rendering working
+ * without any expiring signed URL in the database.
+ */
+async function writeStoredObjectToFile(
+  objectKey: string,
+  destPath: string
+): Promise<string | null> {
+  const stored = await readObjectFromR2OrLocalVault(objectKey);
+  if (!stored || stored.buffer.byteLength === 0) return null;
+  await fs.writeFile(destPath, stored.buffer);
+  return destPath;
 }
 
 /**
@@ -164,6 +224,191 @@ function buildCameraMotionFilter(
   return `${scaleBase},zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=${totalFrames}:s=${width}x${height}:fps=${fps},fade=t=in:st=0:d=0.3,fade=t=out:st=${fadeOutStart}:d=0.3,format=yuv420p,setsar=1`;
 }
 
+type CaptionPresetConfig = {
+  captionScale: number;
+  hookScale: number;
+  uppercaseCaptions: boolean;
+  captionColor: 'white' | 'primary' | 'secondary';
+  outline: number;
+  shadow: number;
+  bold: boolean;
+};
+
+const CAPTION_PRESETS: Record<string, CaptionPresetConfig> = {
+  hormozi_pop: {
+    captionScale: 0.056,
+    hookScale: 0.084,
+    uppercaseCaptions: true,
+    captionColor: 'white',
+    outline: 4,
+    shadow: 2,
+    bold: true,
+  },
+  leica_editorial: {
+    captionScale: 0.044,
+    hookScale: 0.072,
+    uppercaseCaptions: false,
+    captionColor: 'white',
+    outline: 2,
+    shadow: 1,
+    bold: false,
+  },
+  cyber_kinetic: {
+    captionScale: 0.052,
+    hookScale: 0.08,
+    uppercaseCaptions: true,
+    captionColor: 'secondary',
+    outline: 3,
+    shadow: 0,
+    bold: true,
+  },
+  minimal_cinema: {
+    captionScale: 0.041,
+    hookScale: 0.068,
+    uppercaseCaptions: false,
+    captionColor: 'white',
+    outline: 2,
+    shadow: 0,
+    bold: false,
+  },
+};
+
+function normalizeHexColor(value: string | null | undefined, fallback: string): string {
+  return /^#[0-9a-f]{6}$/i.test(value || '') ? (value as string) : fallback;
+}
+
+/** Converts #RRGGBB to ASS &HAABBGGRR. */
+function assColor(value: string | null | undefined, fallback: string): string {
+  const hex = normalizeHexColor(value, fallback).slice(1);
+  const red = hex.slice(0, 2);
+  const green = hex.slice(2, 4);
+  const blue = hex.slice(4, 6);
+  return `&H00${blue}${green}${red}`.toUpperCase();
+}
+
+function assTimestamp(seconds: number): string {
+  const centis = Math.max(0, Math.round(seconds * 100));
+  const hours = Math.floor(centis / 360000);
+  const minutes = Math.floor((centis % 360000) / 6000);
+  const secs = Math.floor((centis % 6000) / 100);
+  const fraction = centis % 100;
+  return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(fraction).padStart(2, '0')}`;
+}
+
+function assText(value: string, uppercase: boolean): string {
+  const cleaned = value
+    .replace(/[{}]/g, '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return uppercase ? cleaned.toUpperCase() : cleaned;
+}
+
+function escapeFilterPath(value: string): string {
+  return value.replace(/\\/g, '/').replace(/:/g, '\\:');
+}
+
+/**
+ * Builds a content hash for one rendered scene. Any change to the source media,
+ * timing, camera move, output format, or burned text produces a new key.
+ */
+export function buildSceneRenderCacheKey(params: {
+  scene: CompilerSceneInput;
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  assSubtitles: string;
+}): string {
+  const sc = params.scene;
+  const parts = [
+    SCENE_RENDER_CACHE_VERSION,
+    sc.imageObjectKey || sc.imageUrl || '',
+    sc.videoObjectKey || sc.videoClipUrl || '',
+    sc.audioObjectKey || sc.audioClipUrl || '',
+    String(params.durationSec),
+    sc.cameraMovement || '',
+    `${params.width}x${params.height}@${params.fps}`,
+    params.assSubtitles,
+  ];
+  return createHash('sha256').update(parts.join('\n')).digest('hex');
+}
+
+/**
+ * Builds an ASS subtitle file for one scene. The scene hook sits at the top;
+ * timed caption cues sit at the bottom. Styling comes from the brand kit.
+ */
+export function buildAssSubtitles(params: {
+  textOverlay?: string | null;
+  captionCues?: Array<{ text: string; startSec: number; endSec: number }> | null;
+  durationSec: number;
+  width: number;
+  height: number;
+  brandStyle?: CompilerBrandStyle;
+}): string {
+  const duration = Math.max(0.1, params.durationSec);
+  const preset =
+    CAPTION_PRESETS[String(params.brandStyle?.captionPreset || 'hormozi_pop')] ||
+    CAPTION_PRESETS.hormozi_pop;
+  const primary = normalizeHexColor(params.brandStyle?.primaryAccentHex, '#f59e0b');
+  const secondary = normalizeHexColor(params.brandStyle?.secondaryAccentHex, '#38bdf8');
+  const captionColor =
+    preset.captionColor === 'primary'
+      ? primary
+      : preset.captionColor === 'secondary'
+      ? secondary
+      : '#ffffff';
+
+  const hookText = assText(params.textOverlay || '', true);
+  const cues = (params.captionCues || [])
+    .map((cue) => ({
+      text: assText(cue.text || '', preset.uppercaseCaptions),
+      start: Math.max(0, Math.min(duration, Number(cue.startSec) || 0)),
+      end: Math.max(0, Math.min(duration, Number(cue.endSec) || 0)),
+    }))
+    .filter((cue) => cue.text && cue.end > cue.start);
+
+  if (!hookText && cues.length === 0) return '';
+
+  const hookSize = Math.max(18, Math.round(params.height * preset.hookScale));
+  const captionSize = Math.max(14, Math.round(params.height * preset.captionScale));
+  const hookMargin = Math.round(params.height * 0.07);
+  const captionMargin = Math.round(params.height * 0.12);
+  const marginH = Math.round(params.width * 0.06);
+
+  const lines = [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    `PlayResX: ${params.width}`,
+    `PlayResY: ${params.height}`,
+    'WrapStyle: 2',
+    'ScaledBorderAndShadow: yes',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: Hook,${ASS_FONT_NAME},${hookSize},${assColor(primary, '#f59e0b')},&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,8,${marginH},${marginH},${hookMargin},1`,
+    `Style: Caption,${ASS_FONT_NAME},${captionSize},${assColor(captionColor, '#ffffff')},&H000000FF,&H00000000,&H64000000,${preset.bold ? '-1' : '0'},0,0,0,100,100,0,0,1,${preset.outline},${preset.shadow},2,${marginH},${marginH},${captionMargin},1`,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ];
+
+  if (hookText) {
+    const hookStart = duration > 0.8 ? 0.25 : 0;
+    const hookEnd = duration > 0.8 ? duration - 0.25 : duration;
+    lines.push(
+      `Dialogue: 0,${assTimestamp(hookStart)},${assTimestamp(hookEnd)},Hook,,0,0,0,,{\\fad(180,180)}${hookText}`
+    );
+  }
+  for (const cue of cues) {
+    lines.push(
+      `Dialogue: 0,${assTimestamp(cue.start)},${assTimestamp(cue.end)},Caption,,0,0,0,,{\\fad(60,60)}${cue.text}`
+    );
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
 /**
  * Runs ffprobe on a compiled MP4 file to verify real video & audio streams and exact duration.
  */
@@ -210,11 +455,14 @@ export async function compileRealMp4MasterFromScenes(params: {
   resolution?: string;
   fps?: number;
   maxDurationPerSceneSec?: number;
+  brandStyle?: CompilerBrandStyle;
+  sceneCache?: CompilerSceneCache;
+  onSceneProgress?: (progress: SceneRenderProgress) => void | Promise<void>;
 }): Promise<CompiledMp4Master> {
   const fps = params.fps ?? 24;
   const inputScenes =
     params.scenes.length > 0
-      ? params.scenes.slice(0, 15)
+      ? params.scenes.slice(0, 60)
       : [
           {
             sceneNumber: 1,
@@ -232,7 +480,13 @@ export async function compileRealMp4MasterFromScenes(params: {
   );
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-mp4-'));
+  const fontsDir = await fs
+    .access(BUNDLED_FONT_FILE)
+    .then(() => BUNDLED_FONT_DIR)
+    .catch(() => null);
   let hasRealAudioTracks = false;
+  let sceneCacheHits = 0;
+  let sceneCacheMisses = 0;
 
   try {
     const segmentPaths: string[] = [];
@@ -240,28 +494,46 @@ export async function compileRealMp4MasterFromScenes(params: {
     for (let i = 0; i < inputScenes.length; i++) {
       const sc = inputScenes[i];
       const rawDur = Number(sc.durationSec || 4);
-      const maxPerScene = params.maxDurationPerSceneSec ?? 8;
+      const maxPerScene = params.maxDurationPerSceneSec ?? 60;
       const dur = Math.max(1, Math.min(maxPerScene, rawDur));
 
-      // 1. Resolve visual input (real MP4 video clip OR animated still keyframe)
+      // 1. Resolve visual input (stored object key, real MP4 clip, or animated still)
       let videoFilePath: string | null = null;
-      if (sc.videoClipUrl && sc.videoClipUrl.startsWith('http')) {
+      if (sc.videoObjectKey) {
+        videoFilePath = await writeStoredObjectToFile(
+          sc.videoObjectKey,
+          path.join(tmpDir, `scene_${i}_clip.${extensionForObjectKey(sc.videoObjectKey, 'mp4')}`)
+        );
+      }
+      if (!videoFilePath && sc.videoClipUrl?.startsWith('http')) {
         const candidate = path.join(tmpDir, `scene_${i}_clip.mp4`);
         const ok = await downloadSafeRemoteFile(sc.videoClipUrl, candidate, 9000);
         if (ok) {
           videoFilePath = candidate;
         }
-      } else if (sc.videoClipUrl && sc.videoClipUrl.startsWith('data:video/')) {
+      }
+      if (!videoFilePath && sc.videoClipUrl?.startsWith('data:video/')) {
         videoFilePath = await writeDataUriToFile(sc.videoClipUrl, tmpDir, `scene_${i}_clip`);
       }
 
       let imageFilePath: string | null = null;
       if (!videoFilePath) {
-        if (sc.imageUrl?.startsWith('data:image/')) {
+        if (sc.imageObjectKey) {
+          imageFilePath = await writeStoredObjectToFile(
+            sc.imageObjectKey,
+            path.join(tmpDir, `scene_${i}_img.${extensionForObjectKey(sc.imageObjectKey, 'png')}`)
+          );
+          if (!imageFilePath) {
+            throw new Error(
+              `Scene ${sc.sceneNumber}: stored image key "${sc.imageObjectKey}" could not be read. Regenerate the scene image or restore the object.`
+            );
+          }
+        }
+        if (!imageFilePath && sc.imageUrl?.startsWith('data:image/')) {
           imageFilePath = await writeDataUriToFile(sc.imageUrl, tmpDir, `scene_${i}_img`);
-        } else if (sc.imageUrl?.startsWith('/')) {
+        } else if (!imageFilePath && sc.imageUrl?.startsWith('/')) {
           imageFilePath = await resolveLocalPublicAsset(sc.imageUrl);
-        } else if (sc.imageUrl?.startsWith('http')) {
+        } else if (!imageFilePath && sc.imageUrl?.startsWith('http')) {
           const candidate = path.join(tmpDir, `scene_${i}_img.jpg`);
           const ok = await downloadSafeRemoteFile(sc.imageUrl, candidate, 7000);
           if (ok) imageFilePath = candidate;
@@ -271,11 +543,22 @@ export async function compileRealMp4MasterFromScenes(params: {
         }
       }
 
-      // 2. Resolve audio input (real voiceover narration OR clean silent stereo AAC bed)
+      // 2. Resolve audio input (stored key, real voiceover, or a silent stereo AAC bed)
       let audioFilePath: string | null = null;
-      if (sc.audioClipUrl?.startsWith('data:audio/')) {
+      if (sc.audioObjectKey) {
+        audioFilePath = await writeStoredObjectToFile(
+          sc.audioObjectKey,
+          path.join(tmpDir, `scene_${i}_audio.${extensionForObjectKey(sc.audioObjectKey, 'wav')}`)
+        );
+        if (!audioFilePath) {
+          throw new Error(
+            `Scene ${sc.sceneNumber}: stored audio key "${sc.audioObjectKey}" could not be read. Regenerate the scene voiceover or restore the object.`
+          );
+        }
+      }
+      if (!audioFilePath && sc.audioClipUrl?.startsWith('data:audio/')) {
         audioFilePath = await writeDataUriToFile(sc.audioClipUrl, tmpDir, `scene_${i}_audio`);
-      } else if (sc.audioClipUrl?.startsWith('http')) {
+      } else if (!audioFilePath && sc.audioClipUrl?.startsWith('http')) {
         const candidate = path.join(tmpDir, `scene_${i}_audio.mp3`);
         const ok = await downloadSafeRemoteFile(sc.audioClipUrl, candidate, 7000);
         if (ok) audioFilePath = candidate;
@@ -302,9 +585,43 @@ export async function compileRealMp4MasterFromScenes(params: {
       }
 
       const fadeOutStart = Math.max(0, Number((dur - 0.35).toFixed(2)));
-      const videoFilter = videoFilePath
+      let videoFilter = videoFilePath
         ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},fade=t=in:st=0:d=0.25,fade=t=out:st=${fadeOutStart}:d=0.25,format=yuv420p,setsar=1`
         : buildCameraMotionFilter(sc.cameraMovement, width, height, fps, dur);
+
+      const assSubtitles = buildAssSubtitles({
+        textOverlay: sc.textOverlay,
+        captionCues: sc.captionCues,
+        durationSec: dur,
+        width,
+        height,
+        brandStyle: params.brandStyle,
+      });
+
+      const sceneCacheKey = params.sceneCache
+        ? buildSceneRenderCacheKey({ scene: sc, durationSec: dur, width, height, fps, assSubtitles })
+        : '';
+      if (params.sceneCache && (await params.sceneCache.lookup(sceneCacheKey, segmentOut))) {
+        sceneCacheHits += 1;
+        segmentPaths.push(segmentOut);
+        await params.onSceneProgress?.({
+          completedScenes: i + 1,
+          totalScenes: inputScenes.length,
+          sceneNumber: sc.sceneNumber,
+          cacheHit: true,
+        });
+        continue;
+      }
+      if (params.sceneCache) {
+        sceneCacheMisses += 1;
+      }
+
+      if (assSubtitles) {
+        const subtitlePath = path.join(tmpDir, `scene_${String(i).padStart(3, '0')}.ass`);
+        await fs.writeFile(subtitlePath, assSubtitles, 'utf8');
+        const fontsOption = fontsDir ? `:fontsdir='${escapeFilterPath(fontsDir)}'` : '';
+        videoFilter += `,ass=filename='${escapeFilterPath(subtitlePath)}'${fontsOption}`;
+      }
 
       const audioFilter = `aresample=44100,aformat=channel_layouts=stereo,apad=whole_dur=${dur},atrim=0:${dur}`;
 
@@ -342,8 +659,31 @@ export async function compileRealMp4MasterFromScenes(params: {
         segmentOut
       );
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 30000 });
+      await execFileAsync('ffmpeg', ffmpegArgs, {
+        timeout: Math.max(30000, Math.ceil(dur) * 4000),
+        maxBuffer: 8 * 1024 * 1024,
+      });
+
+      if (params.sceneCache) {
+        try {
+          await params.sceneCache.store(sceneCacheKey, segmentOut, {
+            sceneNumber: sc.sceneNumber,
+            durationSec: dur,
+            width,
+            height,
+            fps,
+          });
+        } catch (cacheError) {
+          console.warn(`Scene ${sc.sceneNumber}: scene cache store failed; continuing render.`, cacheError);
+        }
+      }
       segmentPaths.push(segmentOut);
+      await params.onSceneProgress?.({
+        completedScenes: i + 1,
+        totalScenes: inputScenes.length,
+        sceneNumber: sc.sceneNumber,
+        cacheHit: false,
+      });
     }
 
     const masterPath = path.join(tmpDir, 'master_compiled.mp4');
@@ -376,7 +716,7 @@ export async function compileRealMp4MasterFromScenes(params: {
           '+faststart',
           masterPath,
         ],
-        { timeout: 30000 }
+        { timeout: 120000, maxBuffer: 8 * 1024 * 1024 }
       );
     }
 
@@ -396,6 +736,8 @@ export async function compileRealMp4MasterFromScenes(params: {
       height: probed.height || height,
       sceneCount: segmentPaths.length,
       hasRealAudioTracks,
+      sceneCacheHits,
+      sceneCacheMisses,
     };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
