@@ -1,0 +1,152 @@
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  verifyBearerToken,
+  toApiErrorResponse,
+  ForbiddenError,
+} from '@/src/lib/firebase-admin.ts';
+import { ensureDirectorProfileAndSeed, verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
+import { executeMultiAgentProductionPipeline } from '@/src/lib/multi-agent-engine.ts';
+import { calculateScenePlan } from '@/src/lib/scene-planner.ts';
+import {
+  checkAndDeductCredits,
+  estimateOperationCreditCost,
+  refundCreditsOnFailure,
+} from '@/src/lib/credit-ledger.ts';
+import { enforceRateLimit, withUserConcurrencyLock } from '@/src/lib/rate-limit.ts';
+import { db } from '@/src/db/index.ts';
+import { projects } from '@/src/db/schema.ts';
+import { eq, and } from 'drizzle-orm';
+
+export async function POST(req: NextRequest) {
+  try {
+    const decoded = await verifyBearerToken(req.headers.get('authorization'));
+    enforceRateLimit({
+      userUid: decoded.uid,
+      bucket: 'create_project',
+      maxRequests: 6,
+      windowMs: 60_000,
+      label: 'project creation',
+    });
+
+    await ensureDirectorProfileAndSeed(
+      decoded.uid,
+      decoded.email || `${decoded.uid}@users.storyframe.studio`,
+      decoded.name
+    );
+
+    const body = await req.json();
+    const title = String(body.title || '').trim();
+    const prompt = String(body.prompt || '').trim();
+
+    if (!title || !prompt) {
+      return NextResponse.json(
+        { error: 'Both a Project Title and Creative Prompt or Script are required.' },
+        { status: 400 }
+      );
+    }
+
+    const formatType = body.formatType === 'long_form' ? 'long_form' : 'short_form';
+    const targetDurationSec = Number(body.targetDurationSec) || (formatType === 'long_form' ? 300 : 60);
+
+    if (formatType === 'short_form' && (targetDurationSec < 60 || targetDurationSec > 180)) {
+      return NextResponse.json(
+        { error: 'Short-form videos must be between 60 seconds and 180 seconds (3 minutes).' },
+        { status: 400 }
+      );
+    }
+    if (formatType === 'long_form' && (targetDurationSec < 300 || targetDurationSec > 900)) {
+      return NextResponse.json(
+        { error: 'Long-form videos must be between 300 seconds (5 minutes) and 900 seconds (15 minutes).' },
+        { status: 400 }
+      );
+    }
+
+    const qualityTier =
+      body.qualityTier === 'high_quality'
+        ? 'high_quality'
+        : body.qualityTier === 'standard'
+        ? 'standard'
+        : 'fast_preview';
+
+    const previewPlan = calculateScenePlan({
+      targetDurationSec,
+      formatType,
+      qualityTier,
+    });
+
+    const creditsRequired = estimateOperationCreditCost({
+      operation: 'create_project',
+      qualityTier,
+      sceneCount: previewPlan.sceneCount,
+    });
+
+    return await withUserConcurrencyLock({
+      userUid: decoded.uid,
+      bucket: 'create_project',
+      maxConcurrent: 2,
+      label: 'video production',
+      task: async () => {
+        const ledger = await checkAndDeductCredits({
+          userUid: decoded.uid,
+          creditsRequired,
+          operationType: 'create_project',
+          operationLabel: `New ${formatType.replace('_', '-')} Production (${previewPlan.sceneCount} scenes)`,
+          metadata: { title: title.slice(0, 80), qualityTier, sceneCount: previewPlan.sceneCount },
+        });
+
+        try {
+          const result = await executeMultiAgentProductionPipeline({
+            userUid: decoded.uid,
+            title,
+            prompt,
+            formatType,
+            generationMode: body.generationMode || 'text_to_video',
+            targetDurationSec,
+            aspectRatio: body.aspectRatio || '16:9',
+            visualStyle: body.visualStyle || 'Cinematic Documentary',
+            qualityTier,
+            targetPlatform: body.targetPlatform || (formatType === 'short_form' ? 'YouTube Shorts' : 'YouTube'),
+            voiceName: body.voiceName || 'Kore',
+            generateLiveAssets: Boolean(body.generateLiveAssets ?? true),
+          });
+
+          return NextResponse.json({
+            ...result,
+            creditsDeducted: ledger.creditsDeducted,
+            creditsRemaining: ledger.balanceAfter,
+          });
+        } catch (pipelineError) {
+          await refundCreditsOnFailure({
+            userUid: decoded.uid,
+            creditsToRefund: ledger.creditsDeducted,
+            operationType: 'create_project',
+            reason: pipelineError instanceof Error ? pipelineError.message : 'Multi-agent pipeline failed',
+          });
+          throw pipelineError;
+        }
+      },
+    });
+  } catch (error: unknown) {
+    return toApiErrorResponse(error, 'Failed to execute multi-agent pipeline');
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const decoded = await verifyBearerToken(req.headers.get('authorization'));
+    const { searchParams } = new URL(req.url);
+    const projectId = Number(searchParams.get('id'));
+    if (!projectId) {
+      return NextResponse.json({ error: 'Project ID required' }, { status: 400 });
+    }
+    const isOwner = await verifyProjectOwnership(projectId, decoded.uid);
+    if (!isOwner) {
+      throw new ForbiddenError('You do not have permission to delete this project.');
+    }
+
+    await db.delete(projects).where(and(eq(projects.id, projectId), eq(projects.userUid, decoded.uid)));
+    return NextResponse.json({ deleted: true, projectId });
+  } catch (error: unknown) {
+    return toApiErrorResponse(error, 'Failed to delete project');
+  }
+}

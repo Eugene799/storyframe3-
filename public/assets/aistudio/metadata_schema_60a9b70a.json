@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ViralMetadata",
+  "type": "object",
+  "required": ["titles", "platforms", "check"],
+  "properties": {
+    "titles": {
+      "type": "object",
+      "required": ["primary", "ab_test_title", "candidates"],
+      "properties": {
+        "primary": { "type": "string", "maxLength": 100 },
+        "ab_test_title": { "type": "string", "maxLength": 100 },
+        "thumbnail_text": { "type": "string", "maxLength": 30 },
+        "candidates": {
+          "type": "array",
+          "minItems": 8,
+          "items": {
+            "type": "object",
+            "required": ["text", "pattern", "scores"],
+            "properties": {
+              "text": { "type": "string", "maxLength": 100 },
+              "pattern": {
+                "enum": ["result_first", "open_loop", "bold_claim", "number_list", "wrong_way", "secret_reveal", "direct_challenge", "emotional_stake"]
+              },
+              "scores": {
+                "type": "object",
+                "properties": {
+                  "curiosity": { "type": "number" },
+                  "clarity": { "type": "number" },
+                  "relevance": { "type": "number" },
+                  "honesty": { "type": "number" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "platforms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["platform", "title", "description"],
+        "properties": {
+          "platform": {
+            "enum": ["youtube", "youtube_shorts", "tiktok", "instagram_reels", "x", "farcaster"]
+          },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "hashtags": { "type": "array", "items": { "type": "string" } },
+          "chapters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": { "type": "string" },
+                "label": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "subtitles": {
+      "type": ["object", "null"],
+      "properties": {
+        "language": { "type": "string" },
+        "cues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["start", "end", "text"],
+            "properties": {
+              "start": { "type": "number" },
+              "end": { "type": "number" },
+              "text": { "type": "string" },
+              "emphasis_word": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["scores", "rewrites_made"],
+      "properties": {
+        "scores": {
+          "type": "object",
+          "properties": {
+            "click_appeal": { "type": "number", "minimum": 0, "maximum": 10 },
+            "honesty": { "type": "number", "minimum": 0, "maximum": 10 },
+            "relevance": { "type": "number", "minimum": 0, "maximum": 10 },
+            "platform_fit": { "type": "number", "minimum": 0, "maximum": 10 }
+          }
+        },
+        "rewrites_made": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

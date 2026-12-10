@@ -1,0 +1,198 @@
+import { NextRequest } from 'next/server';
+import { db } from '@/src/db/index.ts';
+import { userSettings } from '@/src/db/schema.ts';
+import { eq } from 'drizzle-orm';
+import {
+  encryptOAuthToken,
+  verifySignedOAuthState,
+} from '@/src/lib/crypto-and-storage.ts';
+import { getServerEnvConfig } from '@/src/lib/env-config.ts';
+
+function resolveCallbackOrigin(req: NextRequest): string {
+  const forwardedHost = req.headers.get('x-forwarded-host') || req.headers.get('host');
+  const forwardedProto = req.headers.get('x-forwarded-proto') || 'https';
+  if (forwardedHost) {
+    return `${forwardedProto}://${forwardedHost}`;
+  }
+  return getServerEnvConfig().appUrl.replace(/\/+$/, '');
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderOAuthErrorResponse(
+  message: string,
+  targetOrigin: string | null,
+  status = 400
+): Response {
+  const safeMsg = escapeHtml(message);
+  const postMsgScript = targetOrigin
+    ? `if (window.opener) { window.opener.postMessage({ type: 'OAUTH_AUTH_ERROR', provider: 'youtube', error: ${JSON.stringify(
+        message
+      )} }, ${JSON.stringify(targetOrigin)}); }`
+    : '';
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>StoryFrame AI — YouTube OAuth Error</title>
+  </head>
+  <body style="background:#090A0F;color:#F8FAFC;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+    <div style="text-align:center;padding:24px;border:1px solid rgba(244,63,94,0.35);border-radius:12px;background:#11131C;max-width:440px;">
+      <p style="font-size:15px;font-weight:600;color:#fda4af;margin:0 0 8px;">YouTube OAuth Verification Failed</p>
+      <p style="font-size:12px;color:#cbd5e1;margin:0;">${safeMsg}</p>
+    </div>
+    <script>${postMsgScript}</script>
+  </body>
+</html>`;
+
+  return new Response(html, {
+    status,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+}
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  const code = (searchParams.get('code') || '').trim();
+  const stateParam = searchParams.get('state');
+  const oauthError = searchParams.get('error');
+
+  // 1. Verify HMAC-signed OAuth state token (prevents forged callbacks and binds exact targetOrigin)
+  const stateCheck = verifySignedOAuthState(stateParam, 'youtube');
+  if (!stateCheck.valid) {
+    return renderOAuthErrorResponse(stateCheck.reason, null, 400);
+  }
+
+  const { uid, origin: verifiedOrigin } = stateCheck.payload;
+
+  if (oauthError) {
+    return renderOAuthErrorResponse(`Google OAuth declined: ${oauthError}`, verifiedOrigin, 400);
+  }
+
+  if (!code) {
+    return renderOAuthErrorResponse('Missing authorization code from Google OAuth.', verifiedOrigin, 400);
+  }
+
+  const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID || '';
+  const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET || '';
+  if (!clientId || !clientSecret) {
+    return renderOAuthErrorResponse(
+      'Server Google OAuth credentials are not configured.',
+      verifiedOrigin,
+      503
+    );
+  }
+
+  const origin = resolveCallbackOrigin(req);
+  const redirectUri = `${origin}/auth/youtube/callback`;
+
+  // 2. Strictly require Google OAuth token exchange to succeed before marking channel connected
+  let tokenData: {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    scope?: string;
+    error_description?: string;
+    error?: string;
+  };
+  try {
+    const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }),
+    });
+    tokenData = await tokenResponse.json().catch(() => ({}));
+    if (!tokenResponse.ok || !tokenData.access_token) {
+      return renderOAuthErrorResponse(
+        tokenData.error_description ||
+          tokenData.error ||
+          'Google OAuth token exchange failed. Please retry.',
+        verifiedOrigin,
+        400
+      );
+    }
+  } catch {
+    return renderOAuthErrorResponse(
+      'Unable to reach Google OAuth token endpoint. Please try again.',
+      verifiedOrigin,
+      502
+    );
+  }
+
+  const encryptedToken = encryptOAuthToken(
+    JSON.stringify({
+      access_token: tokenData.access_token,
+      refresh_token: tokenData.refresh_token || null,
+      expires_in: tokenData.expires_in || 3600,
+      scope: tokenData.scope || 'youtube.upload youtube.readonly',
+      connectedAt: new Date().toISOString(),
+    })
+  );
+
+  const [existing] = await db
+    .select()
+    .from(userSettings)
+    .where(eq(userSettings.userUid, uid));
+
+  if (existing) {
+    await db
+      .update(userSettings)
+      .set({
+        encryptedYoutubeToken: encryptedToken,
+        youtubeChannelTitle: 'Connected YouTube Channel',
+        updatedAt: new Date(),
+      })
+      .where(eq(userSettings.userUid, uid));
+  } else {
+    await db.insert(userSettings).values({
+      userUid: uid,
+      defaultQualityTier: 'fast_preview',
+      defaultAspectRatio: '9:16',
+      encryptedYoutubeToken: encryptedToken,
+      youtubeChannelTitle: 'Connected YouTube Channel',
+    });
+  }
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>StoryFrame AI — YouTube OAuth Connected</title>
+  </head>
+  <body style="background:#090A0F;color:#F8FAFC;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+    <div style="text-align:center;padding:24px;border:1px solid rgba(255,255,255,0.1);border-radius:12px;background:#11131C;">
+      <p style="font-size:15px;font-weight:600;margin:0 0 8px;">YouTube Channel Connected</p>
+      <p style="font-size:12px;color:#94A3B8;margin:0;">This window will close automatically...</p>
+    </div>
+    <script>
+      if (window.opener) {
+        window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', provider: 'youtube' }, ${JSON.stringify(
+          verifiedOrigin
+        )});
+        window.close();
+      } else {
+        window.location.href = '/';
+      }
+    </script>
+  </body>
+</html>`;
+
+  return new Response(html, {
+    status: 200,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+}

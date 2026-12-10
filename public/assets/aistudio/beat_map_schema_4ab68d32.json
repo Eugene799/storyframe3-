@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ViralPlan",
+  "type": "object",
+  "required": ["intent_lock", "amplifier", "format", "beats", "critic"],
+  "properties": {
+    "intent_lock": {
+      "type": "object",
+      "required": ["subject", "goal", "must_keep"],
+      "properties": {
+        "subject": { "type": "string" },
+        "goal": { "type": "string" },
+        "must_keep": { "type": "array", "items": { "type": "string" } },
+        "constraints": { "type": "array", "items": { "type": "string" } },
+        "inferred": { "type": "boolean" }
+      }
+    },
+    "amplifier": {
+      "type": "object",
+      "required": ["angle", "core_truth", "why_better"],
+      "properties": {
+        "angle": {
+          "enum": ["transformation", "secret_reveal", "extreme_scale", "countdown", "pov", "wrong_way_then_right", "impossible_visual", "before_after_split"]
+        },
+        "core_truth": { "type": "string" },
+        "why_better": { "type": "string" }
+      }
+    },
+    "format": {
+      "type": "object",
+      "required": ["type", "duration_s", "aspect_ratio"],
+      "properties": {
+        "type": { "enum": ["short", "long", "image"] },
+        "duration_s": { "type": "number" },
+        "aspect_ratio": { "enum": ["9:16", "16:9", "1:1", "4:5"] },
+        "platform": { "type": "string" }
+      }
+    },
+    "style": {
+      "type": "object",
+      "properties": {
+        "pacing_curve": { "type": "string" },
+        "shot_grammar": { "type": "string" },
+        "palette": { "type": "string" },
+        "transition_style": { "type": "string" },
+        "sound_design": { "type": "string" }
+      }
+    },
+    "master_loop": {
+      "type": ["object", "null"],
+      "description": "Long form only. Opens in first 10s, resolves in final chapter.",
+      "properties": {
+        "opens_at_s": { "type": "number" },
+        "question": { "type": "string" },
+        "resolves_in_chapter": { "type": "integer" }
+      }
+    },
+    "chapters": {
+      "type": "array",
+      "description": "Long form only. 30-60s each.",
+      "items": {
+        "type": "object",
+        "required": ["index", "start", "end", "title", "beat_ids"],
+        "properties": {
+          "index": { "type": "integer" },
+          "start": { "type": "number" },
+          "end": { "type": "number" },
+          "title": { "type": "string" },
+          "boundary_interrupt": { "type": "string" },
+          "beat_ids": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "beats": {
+      "type": "array",
+      "minItems": 3,
+      "items": { "$ref": "#/$defs/beat" }
+    },
+    "loop_link": {
+      "type": "string",
+      "description": "How the final frame flows into frame 1."
+    },
+    "image_variants": {
+      "type": "array",
+      "maxItems": 3,
+      "description": "Image format only.",
+      "items": {
+        "type": "object",
+        "required": ["angle", "focal_point", "curiosity_gap", "generation_prompt"],
+        "properties": {
+          "angle": { "type": "string" },
+          "focal_point": { "type": "string" },
+          "curiosity_gap": { "type": "string" },
+          "text": { "type": ["string", "null"], "maxLength": 40 },
+          "generation_prompt": { "type": "string" }
+        }
+      }
+    },
+    "critic": {
+      "type": "object",
+      "required": ["scores", "rewrites_made"],
+      "properties": {
+        "scores": {
+          "type": "object",
+          "required": ["hook_strength", "beat_density", "novelty", "relevance", "payoff"],
+          "properties": {
+            "hook_strength": { "type": "number", "minimum": 0, "maximum": 10 },
+            "beat_density": { "type": "number", "minimum": 0, "maximum": 10 },
+            "novelty": { "type": "number", "minimum": 0, "maximum": 10 },
+            "relevance": { "type": "number", "minimum": 0, "maximum": 10 },
+            "payoff": { "type": "number", "minimum": 0, "maximum": 10 }
+          }
+        },
+        "rewrites_made": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "safety_note": { "type": ["string", "null"] }
+  },
+  "$defs": {
+    "beat": {
+      "type": "object",
+      "required": ["id", "role", "start", "end", "purpose", "visual", "motion", "audio", "open_question", "generation_prompt"],
+      "properties": {
+        "id": { "type": "string" },
+        "role": { "enum": ["hook", "bridge", "rehook", "chapter_hook", "interrupt", "payoff"] },
+        "start": { "type": "number" },
+        "end": { "type": "number" },
+        "purpose": { "type": "string" },
+        "hook_type": {
+          "enum": ["result_first", "impossible_visual", "bold_claim", "open_loop", "pattern_interrupt", null]
+        },
+        "rehook_tool": {
+          "enum": ["surprise_reveal", "scale_shift", "contrast_cut", "twist", "escalation", "camera_break", "sound_drop", "expectation_reversal", null]
+        },
+        "visual": { "type": "string", "description": "Subject, framing, camera move, lighting." },
+        "motion": { "type": "string" },
+        "audio": { "type": "string" },
+        "on_screen_text": { "type": ["string", "null"], "maxLength": 40 },
+        "text_appears_at_s": { "type": ["number", "null"] },
+        "open_question": { "type": "string" },
+        "transition_out": { "type": "string" },
+        "generation_prompt": {
+          "type": "string",
+          "description": "Self-contained prompt for the image/video model, includes locked subject and style."
+        }
+      }
+    }
+  }
+}
