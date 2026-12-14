@@ -281,6 +281,10 @@ export default function StoryFrameStudio() {
     },
   ]);
   const [activeProjectId, setActiveProjectId] = useState<number>(100);
+  const [productionBlockers, setProductionBlockers] = useState<{
+    projectId: number;
+    blockers: string[];
+  } | null>(null);
   const [scenes, setScenes] = useState<SceneItem[]>(() => buildStoryFrame60sFallbackScenes(100));
   const [scripts, setScripts] = useState<
     Array<{
@@ -976,6 +980,8 @@ export default function StoryFrameStudio() {
           resolution: '720p',
           aspectRatio: '16:9',
           durationSec: 60,
+          // The 60s showcase is an explicit preview with bundled demo media.
+          preview: true,
         }),
       });
       const queuedRender = await renderRes.json();
@@ -1020,6 +1026,8 @@ export default function StoryFrameStudio() {
           aiDisclosureEnabled: true,
           manualReviewMode: false,
           skipLiveApis: true,
+          // The 60s showcase uses bundled demo media; keep it out of production checks.
+          preview: true,
         }),
       });
       const pubData = await pubRes.json();
@@ -1278,9 +1286,16 @@ export default function StoryFrameStudio() {
         setActiveProjectId(data.project.id);
         setCreateTitle('');
         setCreatePrompt('');
+        const readiness = data.readiness as
+          | { ready?: boolean; blockers?: string[] }
+          | undefined;
         setActionBanner({
-          type: 'success',
-          message: `Completed 12-Agent Production for "${data.project.title}" (${data.scenes.length} scenes persisted to Cloud SQL).`,
+          type: readiness?.ready ? 'success' : 'error',
+          message: readiness?.ready
+            ? `Assets ready for "${data.project.title}" (${data.scenes.length} scenes). Render the master MP4 next.`
+            : `Assets generated, but the production render is blocked: ${
+                readiness?.blockers?.[0] || 'some scenes need attention.'
+              }`,
         });
         setActiveTab('storyboard_studio');
       }
@@ -3049,6 +3064,11 @@ export default function StoryFrameStudio() {
             <VideoEditorCanvas
               project={activeProject}
               scenes={activeProjectScenes}
+              productionBlockers={
+                productionBlockers?.projectId === activeProject.id
+                  ? productionBlockers.blockers
+                  : []
+              }
               onUpdateScene={async (sceneId, updates) => {
                 await fetch('/api/scenes', {
                   method: 'PATCH',
@@ -3125,10 +3145,15 @@ export default function StoryFrameStudio() {
                 });
                 const queued = await res.json().catch(() => ({}));
                 if (!res.ok || !queued.renderJob) {
+                  const blockers = Array.isArray(queued.readiness?.blockers)
+                    ? (queued.readiness.blockers as string[])
+                    : [];
+                  setProductionBlockers({ projectId: activeProject.id, blockers });
                   const message = queued.error || 'Master MP4 render failed.';
                   setActionBanner({ type: 'error', message });
                   throw new Error(message);
                 }
+                setProductionBlockers(null);
                 const data =
                   queued.renderJob.status === 'completed'
                     ? queued

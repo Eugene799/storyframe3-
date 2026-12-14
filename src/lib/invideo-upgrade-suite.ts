@@ -986,6 +986,7 @@ export async function dispatchCloudMp4MasterRender(params: {
   scenes: EditableSceneRecord[];
   brandKit?: StudioBrandKit;
   skipLiveApis?: boolean;
+  requireSceneMedia?: boolean;
   sceneCache?: CompilerSceneCache;
   onSceneProgress?: (progress: SceneRenderProgress) => void | Promise<void>;
 }): Promise<CloudMp4RenderResult> {
@@ -1015,6 +1016,7 @@ export async function dispatchCloudMp4MasterRender(params: {
     resolution: params.resolution || '720p',
     fps: 24,
     brandStyle: brand,
+    requireSceneMedia: params.requireSceneMedia,
     sceneCache: params.sceneCache,
     onSceneProgress: params.onSceneProgress,
   });

@@ -392,7 +392,12 @@ export async function getStudioBootstrapData(uid: string) {
     const signedProjects = userProjects.map((project) => ({
       ...project,
       thumbnailUrl: sceneImageByProject.get(project.id) || project.thumbnailUrl,
-      finalVideoUrl: videoByProject.get(project.id) || project.finalVideoUrl,
+      // A project that was edited is back in the pre-render state. Do not show
+      // the old MP4 as the current final video until a new render completes.
+      finalVideoUrl:
+        project.status === 'completed'
+          ? videoByProject.get(project.id) || project.finalVideoUrl
+          : null,
     }));
 
     return {

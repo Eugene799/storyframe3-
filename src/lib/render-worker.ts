@@ -1,7 +1,16 @@
 import fs from 'node:fs/promises';
-import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { assets, projects, renderJobs, sceneRenderCache, scenes } from '../db/schema.ts';
+import {
+  agentRuns,
+  assets,
+  generationJobs,
+  projects,
+  publishingJobs,
+  renderJobs,
+  sceneRenderCache,
+  scenes,
+} from '../db/schema.ts';
 import { refundCreditsOnFailure } from './credit-ledger.ts';
 import { readObjectFromR2OrLocalVault, uploadMediaBufferToR2 } from './crypto-and-storage.ts';
 import {
@@ -235,6 +244,53 @@ async function failRenderJob(
     .catch(logWorkerError);
 
   await refundJobCredits(job, input, message);
+  await syncPipelineAfterRender(input, false, message).catch(logWorkerError);
+}
+
+/**
+ * Keeps the 12-agent pipeline stages honest after the master render. QA and
+ * export are only complete when a verified MP4 exists. A production render
+ * also unlocks the publishing job that was waiting for the video.
+ */
+export async function syncPipelineAfterRender(
+  input: RenderJobInput,
+  success: boolean,
+  detail: string
+): Promise<void> {
+  await db
+    .update(generationJobs)
+    .set({
+      status: success ? 'completed' : 'failed',
+      progress: success ? 100 : 0,
+      outputMetaJson: success ? { verifiedAt: new Date().toISOString(), detail } : null,
+      errorInfo: success ? null : detail,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(generationJobs.projectId, input.projectId),
+        inArray(generationJobs.stage, ['quality_assurance', 'final_rendering', 'export'])
+      )
+    );
+
+  await db
+    .update(agentRuns)
+    .set({
+      status: success ? 'completed' : 'failed',
+      outputSummary: success
+        ? `Master MP4 verified: ${detail}`
+        : `Master MP4 verification failed: ${detail}`,
+    })
+    .where(and(eq(agentRuns.projectId, input.projectId), eq(agentRuns.agentNumber, 9)));
+
+  if (success && !input.allowPlaceholderMedia) {
+    await db
+      .update(publishingJobs)
+      .set({ status: 'ready_for_export', errorMessage: null, updatedAt: new Date() })
+      .where(
+        and(eq(publishingJobs.projectId, input.projectId), eq(publishingJobs.status, 'blocked_render'))
+      );
+  }
 }
 
 async function processRenderJob(job: typeof renderJobs.$inferSelect): Promise<void> {
@@ -313,6 +369,7 @@ async function processRenderJob(job: typeof renderJobs.$inferSelect): Promise<vo
         scenes: sortedScenes,
         brandKit: input.brandStyle as StudioBrandKit,
         skipLiveApis: input.skipLiveApis,
+        requireSceneMedia: !input.allowPlaceholderMedia,
         sceneCache,
         onSceneProgress,
       });
@@ -341,6 +398,7 @@ async function processRenderJob(job: typeof renderJobs.$inferSelect): Promise<vo
         resolution: input.resolution,
         fps: input.fps,
         brandStyle: input.brandStyle,
+        requireSceneMedia: !input.allowPlaceholderMedia,
         sceneCache,
         onSceneProgress,
       });
@@ -441,6 +499,12 @@ async function processRenderJob(job: typeof renderJobs.$inferSelect): Promise<vo
         updatedAt: new Date(),
       })
       .where(eq(projects.id, input.projectId));
+
+    await syncPipelineAfterRender(
+      input,
+      true,
+      `${outcome.width}x${outcome.height}, ${outcome.durationSec}s, ${outcome.videoCodec}/${outcome.audioCodec}`
+    ).catch(logWorkerError);
   } catch (error) {
     await failRenderJob(job, input, error);
   } finally {

@@ -21,4 +21,9 @@ export interface RenderJobInput {
   creditsDeducted: number;
   operationType: 'render_master' | 'cloud_mp4_render';
   skipLiveApis: boolean;
+  /**
+   * Explicit preview renders may use bundled images and silent/synthetic
+   * audio. Production renders require generated visual and voice media.
+   */
+  allowPlaceholderMedia?: boolean;
 }

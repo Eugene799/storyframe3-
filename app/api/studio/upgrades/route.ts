@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   verifyBearerToken,
   toApiErrorResponse,
@@ -21,6 +21,7 @@ import { uploadMediaBufferToR2, persistDataUriMedia } from '@/src/lib/crypto-and
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
 import { enqueueRenderJob } from '@/src/lib/render-worker.ts';
 import type { RenderJobInput } from '@/src/lib/render-job-input.ts';
+import { inspectProjectProductionReadiness } from '@/src/lib/production-readiness.ts';
 import {
   runMagicBoxEditCommand,
   searchLicensedBRollVideos,
@@ -438,6 +439,39 @@ export async function POST(req: NextRequest) {
         throw new ForbiddenError('You do not have permission to render this project.');
       }
 
+      const [activeRender] = await db
+        .select({ id: renderJobs.id })
+        .from(renderJobs)
+        .where(
+          and(
+            eq(renderJobs.projectId, projectId),
+            inArray(renderJobs.status, ['queued', 'rendering'])
+          )
+        )
+        .limit(1);
+      if (activeRender) {
+        return NextResponse.json(
+          {
+            error: `Render #RND-${activeRender.id} is already queued or running for this project.`,
+          },
+          { status: 409 }
+        );
+      }
+
+      const preview = body.preview === true;
+      if (!preview) {
+        const readiness = await inspectProjectProductionReadiness(projectId);
+        if (!readiness.ready) {
+          return NextResponse.json(
+            {
+              error: `Production render blocked. ${readiness.blockers.slice(0, 4).join(' ')}`,
+              readiness,
+            },
+            { status: 409 }
+          );
+        }
+      }
+
       const ledger = await checkAndDeductCredits({
         userUid: decoded.uid,
         creditsRequired: estimateOperationCreditCost({ operation: 'cloud_mp4_render' }),
@@ -463,6 +497,7 @@ export async function POST(req: NextRequest) {
           creditsDeducted: ledger.creditsDeducted,
           operationType: 'cloud_mp4_render',
           skipLiveApis: Boolean(body.skipLiveApis),
+          allowPlaceholderMedia: preview,
         };
 
         const job = await enqueueRenderJob(jobInput);

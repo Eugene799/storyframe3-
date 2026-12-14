@@ -14,7 +14,7 @@ import {
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
 import { renderJobs, publishingJobs, userSettings, projects } from '@/src/db/schema.ts';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import {
   encryptOAuthToken,
@@ -28,6 +28,10 @@ import { enqueueRenderJob } from '@/src/lib/render-worker.ts';
 import type { RenderJobInput } from '@/src/lib/render-job-input.ts';
 import { getPlanById } from '@/src/lib/pricing-plans.ts';
 import { resolveStripePriceIdForPlan } from '@/src/lib/stripe-catalog.ts';
+import {
+  findCompletedProductionRender,
+  inspectProjectProductionReadiness,
+} from '@/src/lib/production-readiness.ts';
 
 export const maxDuration = 3600;
 
@@ -264,6 +268,44 @@ export async function POST(req: NextRequest) {
         throw new ForbiddenError('You do not have permission to render this project.');
       }
 
+      const preview = body.preview === true;
+      if (!preview) {
+        const readiness = await inspectProjectProductionReadiness(projectId);
+        if (!readiness.ready) {
+          const firstBlockers = readiness.blockers.slice(0, 4).join(' ');
+          const extra =
+            readiness.blockers.length > 4
+              ? ` ${readiness.blockers.length - 4} more scene(s) need attention.`
+              : '';
+          return NextResponse.json(
+            {
+              error: `Production render blocked. ${firstBlockers}${extra}`,
+              readiness,
+            },
+            { status: 409 }
+          );
+        }
+      }
+
+      const [activeRender] = await db
+        .select({ id: renderJobs.id })
+        .from(renderJobs)
+        .where(
+          and(
+            eq(renderJobs.projectId, projectId),
+            inArray(renderJobs.status, ['queued', 'rendering'])
+          )
+        )
+        .limit(1);
+      if (activeRender) {
+        return NextResponse.json(
+          {
+            error: `Render #RND-${activeRender.id} is already queued or running for this project.`,
+          },
+          { status: 409 }
+        );
+      }
+
       const aspectRatio = String(body.aspectRatio || '16:9');
       const resolution = String(body.resolution || '720p');
       const [projectRows, brandSettings] = await Promise.all([
@@ -312,6 +354,7 @@ export async function POST(req: NextRequest) {
           creditsDeducted: ledger.creditsDeducted,
           operationType: 'render_master',
           skipLiveApis: true,
+          allowPlaceholderMedia: preview,
         };
 
         const job = await enqueueRenderJob(jobInput);
@@ -343,6 +386,40 @@ export async function POST(req: NextRequest) {
       const projectId = Number(body.projectId);
       if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
         throw new ForbiddenError('You do not have permission to publish this project.');
+      }
+
+      const [readiness, completedRender] = await Promise.all([
+        inspectProjectProductionReadiness(projectId),
+        findCompletedProductionRender(projectId),
+      ]);
+      if (!readiness.ready) {
+        return NextResponse.json(
+          {
+            error: `Publishing blocked. ${readiness.blockers.slice(0, 4).join(' ')}`,
+            readiness,
+          },
+          { status: 409 }
+        );
+      }
+      if (!completedRender) {
+        return NextResponse.json(
+          { error: 'Publishing blocked. Render the master MP4 first.' },
+          { status: 409 }
+        );
+      }
+      const [currentProject] = await db
+        .select({ status: projects.status })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .limit(1);
+      if (currentProject?.status !== 'completed') {
+        return NextResponse.json(
+          {
+            error:
+              'Publishing blocked. The scenes changed after the last render. Render the current master MP4 first.',
+          },
+          { status: 409 }
+        );
       }
 
       const [currentSettings] = await db

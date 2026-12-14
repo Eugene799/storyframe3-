@@ -8,7 +8,6 @@ import {
   generationJobs,
   agentRuns,
   providerUsage,
-  renderJobs,
   publishingJobs,
   projectVersions,
 } from '../db/schema.ts';
@@ -30,6 +29,11 @@ import {
 import { buildDeterministicViralMetadata, cuesToSrt } from './viral-metadata.ts';
 import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
 import { persistDataUriMedia } from './crypto-and-storage.ts';
+import {
+  assessSceneMedia,
+  summarizeSceneAssessments,
+  type SceneMediaAssessment,
+} from './production-readiness.ts';
 
 export interface ProductionRunInput {
   userUid: string;
@@ -413,12 +417,27 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
   const leadSceneImageUrl =
     enrichedMedia[0]?.imageUrl || getStudioReferenceImage(0, input.aspectRatio);
 
+  const draftAssessments = new Map<number, SceneMediaAssessment>();
   const sceneRowsToInsert = sceneDrafts.map((draft) => {
     const media = enrichedMedia[draft.idx];
+    const mediaFields = {
+      sceneNumber: draft.sceneNumber,
+      imageUrl: media ? media.imageUrl : draft.defaultImageUrl,
+      imageObjectKey: media?.imageObjectKey || null,
+      videoClipUrl: media?.videoClipUrl || null,
+      videoObjectKey: null,
+      audioClipUrl: media?.audioClipUrl || null,
+      audioObjectKey: media?.audioObjectKey || null,
+    };
+    const assessment = assessSceneMedia(mediaFields, {
+      imageProviders: media ? [media.imageProvider] : [],
+      audioProviders: media ? [media.voiceProvider] : [],
+    });
+    draftAssessments.set(draft.idx, assessment);
+
     return {
       projectId: project.id,
       storyboardId: savedStoryboard.id,
-      sceneNumber: draft.sceneNumber,
       chapterTitle: draft.chapterTitle,
       title: draft.title,
       narrationText: draft.narrationText,
@@ -433,22 +452,23 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       trimEndSec: draft.durationSec,
       textOverlay: draft.textOverlay,
       captionCuesJson: buildCaptionCues(draft.narrationText, draft.durationSec),
-      imageUrl: media ? media.imageUrl : draft.defaultImageUrl,
-      imageObjectKey: media?.imageObjectKey || null,
-      videoClipUrl: media?.videoClipUrl || null,
-      videoObjectKey: null,
-      audioClipUrl: media?.audioClipUrl || null,
-      audioObjectKey: media?.audioObjectKey || null,
+      ...mediaFields,
       voiceName: input.voiceName || 'Rachel',
-      status: 'completed',
-      qaScore: draft.qaScore,
-      qaNotes: draft.qaNotes,
+      status: assessment.productionReady ? 'completed' : 'needs_attention',
+      qaScore: assessment.productionReady ? draft.qaScore : 50,
+      qaNotes: assessment.productionReady ? draft.qaNotes : assessment.blockers.join(' '),
       retryCount: 0,
-      providerUsed: orchestration.providerUsed,
+      providerUsed: media
+        ? `${media.imageProvider} / ${media.voiceProvider}`
+        : orchestration.providerUsed,
+      errorMessage: assessment.productionReady ? null : assessment.blockers.join(' '),
     };
   });
 
   const insertedScenes = await db.insert(scenes).values(sceneRowsToInsert).returning();
+  const productionReadiness = summarizeSceneAssessments(
+    sceneDrafts.map((draft) => draftAssessments.get(draft.idx) as SceneMediaAssessment)
+  );
 
   // Register generated image, video, and audio assets across all scenes in the assets table
   const assetRecordsToInsert: Array<typeof assets.$inferInsert> = [];
@@ -626,13 +646,19 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       agentNumber: 9,
       agentName: 'Agent 9 — Quality Assurance Agent',
       responsibility: 'Audits visual continuity, narration sync, black frames, and target duration.',
-      status: 'completed',
+      status: 'pending',
       providerUsed: orchestration.providerUsed,
       modelUsed: orchestration.modelUsed,
       latencyMs: 530,
-      inputSummary: `Auditing ${insertedScenes.length} scenes against continuity rules`,
-      outputSummary: 'QA Score 97/100: Zero black frames, 100% audio-caption alignment verified.',
-      structuredOutputJson: { qaScore: 97, issuesFound: 0 },
+      inputSummary: `Queued quality audit for ${insertedScenes.length} scenes`,
+      outputSummary: productionReadiness.ready
+        ? 'QA queued. Frame, audio, duration, and stream checks run on the rendered master MP4.'
+        : `QA queued with ${productionReadiness.blockers.length} media blocker(s). Fix the scenes before the production render.`,
+      structuredOutputJson: {
+        qaScore: null,
+        issuesFound: productionReadiness.blockers.length,
+        blockers: productionReadiness.blockers,
+      },
     },
     {
       projectId: project.id,
@@ -694,9 +720,9 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     { stage: 'clip_generation', status: 'completed', progress: 100 },
     { stage: 'timeline_assembly', status: 'completed', progress: 100 },
     { stage: 'captions_audio', status: 'completed', progress: 100 },
-    { stage: 'quality_assurance', status: 'completed', progress: 100 },
-    { stage: 'final_rendering', status: 'completed', progress: 100 },
-    { stage: 'export', status: 'completed', progress: 100 },
+    { stage: 'quality_assurance', status: 'queued', progress: 0 },
+    { stage: 'final_rendering', status: 'queued', progress: 0 },
+    { stage: 'export', status: 'queued', progress: 0 },
   ];
 
   await db.insert(generationJobs).values(
@@ -710,27 +736,19 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       modelName: orchestration.modelUsed,
       retryCount: 0,
       estimatedCostUsd: Number((persistedCostUsd / stages.length).toFixed(3)),
-      actualCostUsd: Number((persistedCostUsd / stages.length).toFixed(3)),
-      durationMs: 450 + idx * 120,
-      checkpointJson: { stageIndex: idx + 1, verified: true, timestamp: new Date().toISOString() },
+      actualCostUsd:
+        s.status === 'completed' ? Number((persistedCostUsd / stages.length).toFixed(3)) : 0,
+      durationMs: s.status === 'completed' ? 450 + idx * 120 : 0,
+      checkpointJson: {
+        stageIndex: idx + 1,
+        verified: s.status === 'completed',
+        timestamp: new Date().toISOString(),
+        ...(s.status === 'queued' ? { blockers: productionReadiness.blockers } : {}),
+      },
     }))
   );
 
-  // Record initial render job placeholder (awaiting real MP4 compilation) & publishing job & version snapshot
-  await db.insert(renderJobs).values({
-    userUid: input.userUid,
-    projectId: project.id,
-    renderProvider: 'ffmpeg_h264_master_compiler',
-    resolution: input.qualityTier === 'high_quality' ? '1080p' : '720p',
-    aspectRatio: input.aspectRatio,
-    format: 'mp4',
-    status: 'ready_to_render',
-    progress: 0,
-    outputUrl: null,
-    r2ObjectKey: null,
-    durationSec: plan.validatedDurationSec,
-  });
-
+  // Publishing waits for a real master render. The render worker unlocks this job.
   await db.insert(publishingJobs).values({
     userUid: input.userUid,
     projectId: project.id,
@@ -748,7 +766,8 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     },
     subtitlesSrt,
     privacyStatus: 'private',
-    status: 'ready_for_export',
+    status: 'blocked_render',
+    errorMessage: 'Master MP4 render is required before publishing.',
   });
 
   await db.insert(projectVersions).values({
@@ -777,12 +796,13 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
   const [finalProject] = await db
     .update(projects)
     .set({
-      status: 'completed',
-      progress: 100,
+      status: productionReadiness.ready ? 'ready_to_render' : 'needs_attention',
+      progress: 95,
       creativeBriefJson: {
         ...payload.creativeBrief,
         viralPlan,
         viralMetadata,
+        productionReadiness,
       },
       actualCostUsd: persistedCostUsd,
       thumbnailUrl: leadSceneImageUrl,
@@ -797,6 +817,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     plan,
     viralPlan,
     viralMetadata,
+    readiness: productionReadiness,
   };
   } catch (pipelineError) {
     // Never leave a project stuck in 'planning' when a provider or DB write fails.

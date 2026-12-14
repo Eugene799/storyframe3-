@@ -62,6 +62,7 @@ interface VideoEditorProps {
   onRegenerateScene: (sceneId: number) => Promise<void>;
   onReorderScenes: (orderedIds: number[]) => Promise<void>;
   onExportRender: () => Promise<{ downloadUrl?: string; objectKey?: string } | void>;
+  productionBlockers?: string[];
 }
 
 export default function VideoEditorCanvas({
@@ -72,6 +73,7 @@ export default function VideoEditorCanvas({
   onRegenerateScene,
   onReorderScenes,
   onExportRender,
+  productionBlockers = [],
 }: VideoEditorProps) {
   const sortedScenes = React.useMemo(
     () => [...scenes].sort((a, b) => a.sceneNumber - b.sceneNumber),
@@ -708,6 +710,38 @@ export default function VideoEditorCanvas({
           </button>
         </div>
       </div>
+
+      {productionBlockers.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-800/70 bg-rose-950/40 p-4 text-xs text-rose-100"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-rose-200">
+              Production render blocked · {productionBlockers.length} issue
+              {productionBlockers.length === 1 ? '' : 's'}
+            </span>
+            <span className="text-rose-300">Fix these scenes, then render again.</span>
+          </div>
+          <ul className="mt-3 space-y-2">
+            {productionBlockers.map((blocker, index) => {
+              const match = blocker.match(/^Scene\s+(\d+)\s*[:.\-]?\s*(.*)$/i);
+              return (
+                <li key={`${index}-${blocker}`} className="flex items-start gap-2">
+                  {match ? (
+                    <span className="shrink-0 rounded border border-rose-700/70 bg-rose-900/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-200">
+                      Scene {match[1]}
+                    </span>
+                  ) : (
+                    <span className="shrink-0 text-rose-400">•</span>
+                  )}
+                  <span className="leading-relaxed">{match ? match[2] : blocker}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {statusMessage && (
         <div className="flex items-center justify-between px-4 py-2.5 rounded-md border border-emerald-800/60 bg-emerald-950/40 text-xs text-emerald-200">

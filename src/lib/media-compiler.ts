@@ -409,6 +409,22 @@ export function buildAssSubtitles(params: {
   return `${lines.join('\n')}\n`;
 }
 
+/** Reads the duration of a narration file so production renders do not cut speech. */
+async function probeMediaDurationSec(filePath: string): Promise<number | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      ['-v', 'quiet', '-print_format', 'json', '-show_format', filePath],
+      { timeout: 10000 }
+    );
+    const parsed = JSON.parse(stdout || '{}');
+    const duration = Number(parsed.format?.duration || 0);
+    return duration > 0 ? duration : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Runs ffprobe on a compiled MP4 file to verify real video & audio streams and exact duration.
  */
@@ -458,6 +474,11 @@ export async function compileRealMp4MasterFromScenes(params: {
   brandStyle?: CompilerBrandStyle;
   sceneCache?: CompilerSceneCache;
   onSceneProgress?: (progress: SceneRenderProgress) => void | Promise<void>;
+  /**
+   * Production mode. When true, a bundled placeholder image or a missing
+   * voiceover stops the render instead of being replaced with silent media.
+   */
+  requireSceneMedia?: boolean;
 }): Promise<CompiledMp4Master> {
   const fps = params.fps ?? 24;
   const inputScenes =
@@ -517,6 +538,7 @@ export async function compileRealMp4MasterFromScenes(params: {
       }
 
       let imageFilePath: string | null = null;
+      let imageIsBundledPlaceholder = false;
       if (!videoFilePath) {
         if (sc.imageObjectKey) {
           imageFilePath = await writeStoredObjectToFile(
@@ -533,13 +555,25 @@ export async function compileRealMp4MasterFromScenes(params: {
           imageFilePath = await writeDataUriToFile(sc.imageUrl, tmpDir, `scene_${i}_img`);
         } else if (!imageFilePath && sc.imageUrl?.startsWith('/')) {
           imageFilePath = await resolveLocalPublicAsset(sc.imageUrl);
+          imageIsBundledPlaceholder = Boolean(imageFilePath);
         } else if (!imageFilePath && sc.imageUrl?.startsWith('http')) {
           const candidate = path.join(tmpDir, `scene_${i}_img.jpg`);
           const ok = await downloadSafeRemoteFile(sc.imageUrl, candidate, 7000);
           if (ok) imageFilePath = candidate;
         }
         if (!imageFilePath) {
+          if (params.requireSceneMedia) {
+            throw new Error(
+              `Scene ${sc.sceneNumber}: no production keyframe is available. Generate a scene image before the master render.`
+            );
+          }
           imageFilePath = DEFAULT_FALLBACK_IMAGE;
+          imageIsBundledPlaceholder = true;
+        }
+        if (params.requireSceneMedia && imageIsBundledPlaceholder) {
+          throw new Error(
+            `Scene ${sc.sceneNumber}: the keyframe is a bundled placeholder. Generate a scene image before the master render.`
+          );
         }
       }
 
@@ -562,6 +596,19 @@ export async function compileRealMp4MasterFromScenes(params: {
         const candidate = path.join(tmpDir, `scene_${i}_audio.mp3`);
         const ok = await downloadSafeRemoteFile(sc.audioClipUrl, candidate, 7000);
         if (ok) audioFilePath = candidate;
+      }
+      if (!audioFilePath && params.requireSceneMedia) {
+        throw new Error(
+          `Scene ${sc.sceneNumber}: no narration audio is available. Generate the voiceover before the master render.`
+        );
+      }
+      if (params.requireSceneMedia && audioFilePath) {
+        const audioDurationSec = await probeMediaDurationSec(audioFilePath);
+        if (audioDurationSec && audioDurationSec > dur + 0.75) {
+          throw new Error(
+            `Scene ${sc.sceneNumber}: narration is ${audioDurationSec.toFixed(1)}s but the scene is ${dur}s. Shorten the narration or extend the scene before the master render.`
+          );
+        }
       }
       if (audioFilePath) {
         hasRealAudioTracks = true;

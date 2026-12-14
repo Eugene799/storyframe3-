@@ -18,6 +18,10 @@ import {
   executeAutoPublishPipeline,
   dispatchDueScheduledPublishingJobs,
 } from '@/src/lib/auto-publisher.ts';
+import {
+  findCompletedProductionRender,
+  inspectProjectProductionReadiness,
+} from '@/src/lib/production-readiness.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 
 export async function POST(req: NextRequest) {
@@ -100,6 +104,31 @@ export async function POST(req: NextRequest) {
       const projectId = Number(body.projectId || 0);
       if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
         throw new ForbiddenError('You do not have permission to auto-publish this project.');
+      }
+
+      // Placeholder media can only skip the production gate in a simulated
+      // preview run. It can never create a real public post.
+      const preview = body.preview === true && Boolean(body.skipLiveApis);
+      if (!preview) {
+        const [readiness, completedRender] = await Promise.all([
+          inspectProjectProductionReadiness(projectId),
+          findCompletedProductionRender(projectId),
+        ]);
+        if (!readiness.ready) {
+          return NextResponse.json(
+            {
+              error: `Publishing blocked. ${readiness.blockers.slice(0, 4).join(' ')}`,
+              readiness,
+            },
+            { status: 409 }
+          );
+        }
+        if (!completedRender) {
+          return NextResponse.json(
+            { error: 'Publishing blocked. Render the current master MP4 first.' },
+            { status: 409 }
+          );
+        }
       }
 
       const manualReviewMode =

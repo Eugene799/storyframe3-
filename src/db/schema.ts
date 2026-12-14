@@ -65,7 +65,7 @@ export const projects = pgTable('projects', {
   visualStyle: text('visual_style').default('Cinematic Documentary').notNull(),
   qualityTier: text('quality_tier').default('standard').notNull(), // fast_preview | standard | high_quality
   targetPlatform: text('target_platform').default('YouTube Shorts').notNull(),
-  status: text('status').default('completed').notNull(), // queued | planning | generating_assets | generating_video | generating_audio | assembling | rendering | quality_check | completed | failed | cancelled
+  status: text('status').default('completed').notNull(), // queued | planning | generating_assets | generating_video | generating_audio | assembling | ready_to_render | needs_attention | rendering | quality_check | completed | failed | cancelled
   progress: integer('progress').default(100).notNull(),
   creativeBriefJson: jsonb('creative_brief_json'),
   timelineStateJson: jsonb('timeline_state_json'),
@@ -158,7 +158,7 @@ export const scenes = pgTable('scenes', {
   videoObjectKey: text('video_object_key'),
   audioObjectKey: text('audio_object_key'),
   voiceName: text('voice_name').default('Kore').notNull(),
-  status: text('status').default('completed').notNull(), // queued | generating | completed | failed
+  status: text('status').default('completed').notNull(), // queued | generating | completed | needs_attention | failed
   qaScore: integer('qa_score').default(96).notNull(),
   qaNotes: text('qa_notes').default('Visual continuity and sync verified.').notNull(),
   retryCount: integer('retry_count').default(0).notNull(),
@@ -341,7 +341,7 @@ export const publishingJobs = pgTable('publishing_jobs', {
   privacyStatus: text('privacy_status').default('private').notNull(), // public | unlisted | private
   scheduledAt: timestamp('scheduled_at'),
   publishedUrl: text('published_url'),
-  status: text('status').default('ready_for_export').notNull(), // draft | uploading | scheduled | published | blocked_oauth | failed
+  status: text('status').default('ready_for_export').notNull(), // draft | blocked_render | ready_for_export | uploading | scheduled | published | blocked_oauth | failed
   idempotencyKey: text('idempotency_key'),
   errorMessage: text('error_message'),
   viewsCount: integer('views_count').default(0).notNull(),

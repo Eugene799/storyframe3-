@@ -12,8 +12,23 @@ import {
 } from '@/src/lib/credit-ledger.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
-import { scenes, agentRuns, projectVersions, projects } from '@/src/db/schema.ts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { assets, scenes, agentRuns, projectVersions, projects, renderJobs } from '@/src/db/schema.ts';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { refreshProjectProductionStatus } from '@/src/lib/production-readiness.ts';
+
+async function projectHasActiveRender(projectId: number): Promise<boolean> {
+  const [row] = await db
+    .select({ id: renderJobs.id })
+    .from(renderJobs)
+    .where(
+      and(
+        eq(renderJobs.projectId, projectId),
+        inArray(renderJobs.status, ['queued', 'rendering'])
+      )
+    )
+    .limit(1);
+  return Boolean(row);
+}
 
 const MAX_SCENE_DURATION_SEC = 120;
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
@@ -36,6 +51,12 @@ export async function PATCH(req: NextRequest) {
       if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
         throw new ForbiddenError('You do not have permission to reorder scenes in this project.');
       }
+      if (await projectHasActiveRender(projectId)) {
+        return NextResponse.json(
+          { error: 'Wait for the active render to finish before editing scenes.' },
+          { status: 409 }
+        );
+      }
       for (let i = 0; i < orderedIds.length; i++) {
         // Confine update strictly to scenes belonging to the owned projectId
         await db
@@ -43,7 +64,8 @@ export async function PATCH(req: NextRequest) {
           .set({ sceneNumber: i + 1, updatedAt: new Date() })
           .where(and(eq(scenes.id, Number(orderedIds[i])), eq(scenes.projectId, projectId)));
       }
-      return NextResponse.json({ reordered: true });
+      const readiness = await refreshProjectProductionStatus(projectId);
+      return NextResponse.json({ reordered: true, readiness });
     }
 
     const sceneId = Number(body.sceneId);
@@ -57,10 +79,22 @@ export async function PATCH(req: NextRequest) {
     if (!(await verifyProjectOwnership(existingScene.projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to modify this scene.');
     }
+    if (await projectHasActiveRender(existingScene.projectId)) {
+      return NextResponse.json(
+        { error: 'Wait for the active render to finish before editing scenes.' },
+        { status: 409 }
+      );
+    }
 
     if (action === 'split_scene') {
       const halfDur = Math.max(3, Math.floor(existingScene.durationSec / 2));
       const remDur = Math.max(3, existingScene.durationSec - halfDur);
+      // Split the script too. Both halves previously repeated the full narration,
+      // which produced duplicate voiceover and captions after a split.
+      const narrationWords = existingScene.narrationText.trim().split(/\s+/).filter(Boolean);
+      const midpoint = Math.ceil(narrationWords.length / 2);
+      const firstNarration = narrationWords.slice(0, midpoint).join(' ');
+      const secondNarration = narrationWords.slice(midpoint).join(' ');
 
       const { updatedFirst, createdSecond } = await db.transaction(async (tx) => {
         // Shift every later scene down one slot so scene numbers stay unique and ordered.
@@ -80,7 +114,10 @@ export async function PATCH(req: NextRequest) {
             durationSec: halfDur,
             trimEndSec: halfDur,
             title: `${existingScene.title} (Part A)`,
-            captionCuesJson: buildCaptionCues(existingScene.narrationText, halfDur),
+            narrationText: firstNarration,
+            captionCuesJson: buildCaptionCues(firstNarration, halfDur),
+            audioClipUrl: null,
+            audioObjectKey: null,
             updatedAt: new Date(),
           })
           .where(eq(scenes.id, sceneId))
@@ -94,7 +131,7 @@ export async function PATCH(req: NextRequest) {
           sceneNumber: existingScene.sceneNumber + 1,
           chapterTitle: existingScene.chapterTitle,
           title: `${existingScene.title} (Part B)`,
-          narrationText: existingScene.narrationText,
+          narrationText: secondNarration,
           visualDescription: existingScene.visualDescription,
           imagePrompt: existingScene.imagePrompt,
           videoPrompt: existingScene.videoPrompt,
@@ -105,13 +142,13 @@ export async function PATCH(req: NextRequest) {
           trimStartSec: 0,
           trimEndSec: remDur,
           textOverlay: existingScene.textOverlay,
-          captionCuesJson: buildCaptionCues(existingScene.narrationText, remDur),
+          captionCuesJson: buildCaptionCues(secondNarration, remDur),
           imageUrl: existingScene.imageUrl,
           imageObjectKey: existingScene.imageObjectKey,
           videoClipUrl: existingScene.videoClipUrl,
           videoObjectKey: existingScene.videoObjectKey,
-          audioClipUrl: existingScene.audioClipUrl,
-          audioObjectKey: existingScene.audioObjectKey,
+          audioClipUrl: null,
+          audioObjectKey: null,
           voiceName: existingScene.voiceName,
           status: 'completed',
           qaScore: 96,
@@ -121,7 +158,8 @@ export async function PATCH(req: NextRequest) {
         return { updatedFirst: first, createdSecond: second };
       });
 
-      return NextResponse.json({ updatedFirst, createdSecond });
+      const readiness = await refreshProjectProductionStatus(existingScene.projectId);
+      return NextResponse.json({ updatedFirst, createdSecond, readiness });
     }
 
     if (action === 'regenerate_scene') {
@@ -228,11 +266,75 @@ export async function PATCH(req: NextRequest) {
           modelUsed: imgRes.modelUsed,
           latencyMs: imgRes.latencyMs + voiceRes.latencyMs,
           inputSummary: `Targeted regeneration for Scene #${existingScene.sceneNumber}`,
-          outputSummary: `Scene #${existingScene.sceneNumber} regenerated and verified (QA 98/100).`,
+          outputSummary: `Scene #${existingScene.sceneNumber} regenerated with ${imgRes.providerUsed} and ${voiceRes.providerUsed}.`,
         });
 
+        // Record the newest media provenance so the readiness check can tell a
+        // real voiceover from the synthetic placeholder fallback.
+        const provenanceRows: Array<typeof assets.$inferInsert> = [];
+        if (imgRes.imageUrl) {
+          provenanceRows.push({
+            userUid: decoded.uid,
+            projectId: existingScene.projectId,
+            sceneId,
+            title: `Scene ${existingScene.sceneNumber} keyframe (regenerated)`,
+            assetType: 'image',
+            storageProvider: imagePersisted ? 'cloudflare_r2' : 'external_provider',
+            objectKey:
+              imagePersisted?.objectKey ||
+              `external/${decoded.uid}/images/scene_${sceneId}_regen_${Date.now()}.png`,
+            mediaUrl: imagePersisted ? '' : imgRes.imageUrl,
+            mimeType: 'image/png',
+            aspectRatio,
+            sizeBytes: imagePersisted?.sizeBytes ?? 0,
+            promptUsed: body.imagePrompt || existingScene.imagePrompt,
+            providerName: imgRes.providerUsed,
+          });
+        }
+        provenanceRows.push({
+          userUid: decoded.uid,
+          projectId: existingScene.projectId,
+          sceneId,
+          title: `Scene ${existingScene.sceneNumber} narration (regenerated)`,
+          assetType: 'audio',
+          storageProvider: voicePersisted ? 'cloudflare_r2' : 'external_provider',
+          objectKey:
+            voicePersisted?.objectKey ||
+            `external/${decoded.uid}/audio/scene_${sceneId}_regen_${Date.now()}.wav`,
+          mediaUrl: voicePersisted ? '' : voiceRes.audioDataUrl,
+          mimeType: 'audio/wav',
+          aspectRatio,
+          durationSec: existingScene.durationSec,
+          sizeBytes: voicePersisted?.sizeBytes ?? 0,
+          promptUsed: body.narrationText || existingScene.narrationText,
+          providerName: voiceRes.providerUsed,
+        });
+        if (videoRes?.videoUrl) {
+          provenanceRows.push({
+            userUid: decoded.uid,
+            projectId: existingScene.projectId,
+            sceneId,
+            title: `Scene ${existingScene.sceneNumber} motion clip (regenerated)`,
+            assetType: 'video',
+            storageProvider: 'external_provider',
+            objectKey: `external/${decoded.uid}/videos/scene_${sceneId}_regen_${Date.now()}.mp4`,
+            mediaUrl: videoRes.videoUrl,
+            mimeType: 'video/mp4',
+            aspectRatio,
+            durationSec: existingScene.durationSec,
+            sizeBytes: 0,
+            promptUsed: body.videoPrompt || existingScene.videoPrompt,
+            providerName: videoRes.providerUsed,
+          });
+        }
+        if (provenanceRows.length > 0) {
+          await db.insert(assets).values(provenanceRows);
+        }
+
+        const readiness = await refreshProjectProductionStatus(existingScene.projectId);
         return NextResponse.json({
           scene: { ...regenerated, imageUrl: freshImageUrl, audioClipUrl: freshAudioUrl },
+          readiness,
           creditsDeducted: ledger.creditsDeducted,
           creditsRemaining: ledger.balanceAfter,
         });
@@ -266,6 +368,10 @@ export async function PATCH(req: NextRequest) {
     };
     const nextTrimStart = parseTrim(body.trimStartSec, existingScene.trimStartSec);
     const nextTrimEnd = Math.max(nextTrimStart, parseTrim(body.trimEndSec, nextDuration));
+    const voiceChanged =
+      nextNarration !== existingScene.narrationText ||
+      (body.voiceName !== undefined && body.voiceName !== existingScene.voiceName) ||
+      nextDuration !== existingScene.durationSec;
 
     const [updated] = await db
       .update(scenes)
@@ -284,6 +390,10 @@ export async function PATCH(req: NextRequest) {
         ...(body.imageUrl !== undefined
           ? { imageUrl: String(body.imageUrl), imageObjectKey: null }
           : {}),
+        // New narration, a different voice, or a new duration makes the old
+        // audio wrong. Clear it so the production readiness gate asks for a
+        // fresh voiceover instead of rendering mismatched speech.
+        ...(voiceChanged ? { audioClipUrl: null, audioObjectKey: null } : {}),
         captionCuesJson: buildCaptionCues(nextNarration, nextDuration),
         updatedAt: new Date(),
       })
@@ -299,7 +409,8 @@ export async function PATCH(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({ scene: updated });
+    const readiness = await refreshProjectProductionStatus(existingScene.projectId);
+    return NextResponse.json({ scene: updated, readiness });
   } catch (error: unknown) {
     return toApiErrorResponse(error, 'Failed to update scene');
   }
