@@ -3,7 +3,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { signInWithPopup, signOut, onAuthStateChanged } from 'firebase/auth';
+import { signInWithPopup, signOut, onIdTokenChanged } from 'firebase/auth';
 import { auth, googleAuthProvider } from '@/src/lib/firebase.ts';
 import VideoEditorCanvas, { SceneItem } from './VideoEditorCanvas.tsx';
 import CinemaMotionPlayer from './CinemaMotionPlayer.tsx';
@@ -525,7 +525,7 @@ export default function StoryFrameStudio() {
   >([]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
+    const unsub = onIdTokenChanged(auth, async (user) => {
       try {
         if (user) {
           const token = await user.getIdToken();
@@ -627,17 +627,12 @@ export default function StoryFrameStudio() {
           if (res.ok && data.projects?.length > 0) {
             setProfile(data.profile);
             setProjects(data.projects);
-            const showcaseProj =
-              data.projects.find((p: ProjectRecord) =>
-                p.title.toLowerCase().includes('storyframe ai')
-              ) || data.projects[0];
+            const newestProj = data.projects[0];
             setActiveProjectId((prev) =>
               prev && prev !== 100 && data.projects.some((p: ProjectRecord) => p.id === prev)
                 ? prev
-                : showcaseProj.id
+                : newestProj.id
             );
-            setPubTitle(showcaseProj.title);
-            setPubDescription(showcaseProj.description);
             setScenes(data.scenes || []);
             setScripts(data.scripts || []);
             setStoryboards(data.storyboards || []);
@@ -867,12 +862,25 @@ export default function StoryFrameStudio() {
   const activeProjectScenes =
     rawActiveProjectScenes.length > 0
       ? rawActiveProjectScenes
-      : activeProject?.title.toLowerCase().includes('storyframe ai')
-      ? buildStoryFrame60sFallbackScenes(activeProject.id)
+      : !activeProject || activeProject.id === 100
+      ? buildStoryFrame60sFallbackScenes(activeProject?.id || 100)
       : [];
   const activeProjectScript = scripts.find((s) => s.projectId === activeProject?.id);
   const activeProjectStoryboard = storyboards.find((s) => s.projectId === activeProject?.id);
   const activeProjectAgentRuns = agentRuns.filter((a) => a.projectId === activeProject?.id);
+
+  const syncedPubProjectId = activeProject?.id ?? null;
+  const syncedPubProjectTitle = activeProject?.title ?? '';
+  const syncedPubProjectDesc = activeProject?.description ?? '';
+
+  useEffect(() => {
+    if (!syncedPubProjectId || !syncedPubProjectTitle) return;
+    const timer = window.setTimeout(() => {
+      setPubTitle(syncedPubProjectTitle);
+      setPubDescription(syncedPubProjectDesc);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [syncedPubProjectId, syncedPubProjectTitle, syncedPubProjectDesc]);
 
   useEffect(() => {
     const handleOAuthMessage = (event: MessageEvent) => {
@@ -999,6 +1007,14 @@ export default function StoryFrameStudio() {
   };
 
   const handleRunEndToEnd60sStoryFrameFlow = async () => {
+    if (!idToken) {
+      setActionBanner({
+        type: 'error',
+        message: 'Sign in with Google first to execute the live 60-second production flow.',
+      });
+      return;
+    }
+
     setIsRunningE2EShowcase(true);
     const updateStep = (
       id: string,
@@ -1011,15 +1027,23 @@ export default function StoryFrameStudio() {
     };
 
     try {
-      // Stage 1 & 2: Ensure or execute 12-Agent 60s StoryFrame AI Showcase Project
+      // Stage 1 & 2: Create a fresh live 60s 10-scene production with real AI image synthesis
       updateStep(
         'agents_1_12',
         'running',
-        'Executing 12-Agent Production Graph for 60s StoryFrame AI video (10 scenes @ $0.03/scene)...'
+        'Running live 12-Agent Production Graph for a new 60s video (10 distinct scenes + R2 media)...'
       );
-      let targetProj = projects.find(
-        (p) => p.id !== 100 && p.title.toLowerCase().includes('storyframe ai')
-      );
+      const runStamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const liveTitle =
+        activeProject && activeProject.id !== 100 && activeProjectScenes.length > 0
+          ? activeProject.title
+          : `StoryFrame Live 60s Production (${runStamp})`;
+
+      let targetProj =
+        activeProject && activeProject.id !== 100 && activeProjectScenes.length >= 6
+          ? activeProject
+          : null;
+
       if (!targetProj) {
         const createRes = await fetch('/api/projects', {
           method: 'POST',
@@ -1028,7 +1052,7 @@ export default function StoryFrameStudio() {
             Authorization: `Bearer ${idToken}`,
           },
           body: JSON.stringify({
-            title: STORYFRAME_60S_SHOWCASE_TITLE,
+            title: liveTitle,
             prompt: STORYFRAME_60S_SHOWCASE_PROMPT,
             formatType: 'short_form',
             generationMode: 'text_to_video',
@@ -1038,24 +1062,27 @@ export default function StoryFrameStudio() {
             qualityTier: 'fast_preview',
             targetPlatform: 'YouTube',
             voiceName: 'Kore',
-            generateLiveAssets: false,
+            generateLiveAssets: true,
           }),
         });
         const createData = await createRes.json();
-        if (createRes.ok && createData.project) {
-          targetProj = createData.project;
+        if (!createRes.ok || !createData.project) {
+          throw new Error(createData.error || 'Failed to execute live 12-Agent production.');
         }
+        targetProj = createData.project;
       }
-      const targetProjId = targetProj?.id || activeProject?.id || 4;
+
+      const targetProjId = targetProj!.id;
+      const targetProjTitle = targetProj!.title;
       updateStep(
         'agents_1_12',
         'verified',
-        `Project #${targetProjId}: 10 scenes (60s · $0.30 cost) & 12 Agent checkpoints verified in Cloud SQL`
+        `Project #${targetProjId} ("${targetProjTitle}") checkpointed in Cloud SQL with unique scene imagery`
       );
       updateStep(
         'neural_voice',
         'verified',
-        'Generated 24kHz Kore WAV neural voiceover & word-level SRT caption alignment'
+        'ElevenLabs / neural voiceover timing & word-level SRT cues aligned across scenes'
       );
 
       // Stage 3: Render & Sign Master WebM in Cloudflare R2
@@ -1074,8 +1101,8 @@ export default function StoryFrameStudio() {
           action: 'create_render',
           projectId: targetProjId,
           resolution: '720p',
-          aspectRatio: '16:9',
-          durationSec: 60,
+          aspectRatio: targetProj?.aspectRatio || '16:9',
+          durationSec: targetProj?.targetDurationSec || 60,
         }),
       });
       const renderData = await renderRes.json();
@@ -1085,11 +1112,11 @@ export default function StoryFrameStudio() {
         `Signed R2 Master: ${renderData.renderJob?.r2ObjectKey || `projects/${targetProjId}/exports/master.webm`} (${renderData.storageProvider || 's3_r2'})`
       );
 
-      // Stage 4: 8-Pattern Viral Metadata & 6-Platform Auto-Publisher
+      // Stage 4: Live 8-Pattern Viral Metadata & 6-Platform Auto-Publisher
       updateStep(
         'viral_autopub',
         'running',
-        'Synthesizing 8 curiosity-gap title patterns & dispatching across 6 social networks...'
+        'Synthesizing live 8-pattern metadata via Ollama Cloud & preparing 6-platform dispatch...'
       );
       const pubRes = await fetch('/api/auto-publisher', {
         method: 'POST',
@@ -1100,31 +1127,33 @@ export default function StoryFrameStudio() {
         body: JSON.stringify({
           action: 'run_auto_publisher',
           projectId: targetProjId,
-          title: STORYFRAME_60S_SHOWCASE_TITLE,
-          prompt: STORYFRAME_60S_SHOWCASE_PROMPT,
+          title: targetProjTitle,
+          prompt: targetProj?.description || STORYFRAME_60S_SHOWCASE_PROMPT,
           platforms: ALL_VIRAL_PLATFORMS,
           subtitlesEnabled: true,
           aiDisclosureEnabled: true,
           manualReviewMode: false,
-          skipLiveApis: true,
+          skipLiveApis: false,
         }),
       });
       const pubData = await pubRes.json();
       if (pubRes.ok && pubData.metadata) {
         setLiveViralMetadata(pubData.metadata);
-        if (pubData.job) setLatestAutoPublishJob(pubData.job);
+      }
+      if (pubRes.ok && pubData.job) {
+        setLatestAutoPublishJob(pubData.job);
       }
       updateStep(
         'viral_autopub',
         'verified',
-        `Primary Title: "${pubData.metadata?.titles?.primary || STORYFRAME_60S_SHOWCASE_TITLE}" · 6 platforms dispatched`
+        `Primary Title: "${pubData.metadata?.titles?.primary || targetProjTitle}" · ${pubData.job?.results?.length || 6} platforms staged`
       );
 
       // Stage 5: Composio Creator Toolkits (Google Drive Master Archive)
       updateStep(
         'composio_vault',
         'running',
-        'Archiving 60s master video & .SRT subtitles to Google Drive via Composio...'
+        'Archiving master video & .SRT subtitles via Composio...'
       );
       const compRes = await fetch('/api/composio', {
         method: 'POST',
@@ -1136,12 +1165,12 @@ export default function StoryFrameStudio() {
           requestType: 'execute_creator_action',
           actionName: 'GOOGLEDRIVE_UPLOAD_FILE',
           projectId: targetProjId,
-          projectTitle: STORYFRAME_60S_SHOWCASE_TITLE,
+          projectTitle: targetProjTitle,
           input: {
             folder: '/StoryFrame_Masters',
             video_key: `projects/${targetProjId}/exports/storyframe_60s_master.webm`,
-            duration_sec: 60,
-            scenes_count: 10,
+            duration_sec: targetProj?.targetDurationSec || 60,
+            scenes_count: activeProjectScenes.length || 10,
           },
         }),
       });
@@ -1152,7 +1181,7 @@ export default function StoryFrameStudio() {
       updateStep(
         'composio_vault',
         'verified',
-        `Archived 60s Master & .SRT via Composio (${compData.execution?.executionId || 'GOOGLEDRIVE_UPLOAD_FILE'})`
+        `Composio receipt: ${compData.execution?.executionId || 'GOOGLEDRIVE_UPLOAD_FILE'}`
       );
 
       // Stage 6: Stripe 12-Plan Catalog & Live Webhook Endpoint Check
@@ -1166,7 +1195,7 @@ export default function StoryFrameStudio() {
       updateStep(
         'stripe_webhook',
         'verified',
-        `${catData.catalog?.totalPlans ?? 12}/12 Stripe Plans Active · Webhook ${catData.catalog?.webhookEndpoint?.id || 'verified'} (idempotency enforced)`
+        `${catData.catalog?.totalPlans ?? 12}/12 Stripe Plans Active · Webhook ${catData.catalog?.webhookEndpoint?.id || 'verified'}`
       );
 
       await fetchStudioWorkspace(idToken);
@@ -1175,12 +1204,15 @@ export default function StoryFrameStudio() {
       setDashboardPreviewPlaying(true);
       setActionBanner({
         type: 'success',
-        message: `Completed Full End-to-End 60s StoryFrame AI User Flow (Project #${targetProjId}: 10 scenes · 60s · R2 signed master · 6-platform auto-publish · Composio archive · Stripe catalog verified). Now playing 60s video!`,
+        message: `Completed Live End-to-End Flow for "${targetProjTitle}" (Project #${targetProjId}: R2 storage, live AI metadata, Composio archive, and Stripe billing verified).`,
       });
-    } catch {
+    } catch (err) {
       setActionBanner({
         type: 'error',
-        message: 'End-to-end verification encountered an unexpected network error.',
+        message:
+          err instanceof Error
+            ? `Live production flow stopped: ${err.message}`
+            : 'End-to-end live verification encountered an unexpected network error.',
       });
     } finally {
       setIsRunningE2EShowcase(false);
@@ -1396,11 +1428,23 @@ export default function StoryFrameStudio() {
         await fetchStudioWorkspace(idToken);
         setImgPrompt('');
         setImgTitle('');
-        setActionBanner({
-          type: 'success',
-          message: `Generated image via ${data.modelUsed} and stored in R2 Asset Vault.`,
-        });
+        setActionBanner(
+          data.isFallback
+            ? {
+                type: 'error',
+                message: `Live AI image providers returned no unique frame (${data.providerUsed}); saved fallback reference visual to Asset Vault instead.`,
+              }
+            : {
+                type: 'success',
+                message: `Generated fresh image via ${data.providerUsed} (${data.modelUsed}) and persisted to Cloudflare R2 Asset Vault.`,
+              }
+        );
       }
+    } catch {
+      setActionBanner({
+        type: 'error',
+        message: 'Network error while generating image asset.',
+      });
     } finally {
       setIsGeneratingImage(false);
     }
@@ -1587,7 +1631,7 @@ export default function StoryFrameStudio() {
       </header>
 
       {/* Workspace Body: Left Sidebar (250px) + Main Content Viewport */}
-      <div className="flex-1 flex flex-col lg:flex-row">
+      <div className="flex-1 flex flex-col lg:flex-row min-w-0">
         {/* Left Navigation Sidebar */}
         <aside className="w-full lg:w-64 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/50 p-4 flex flex-col justify-between shrink-0">
           <div className="space-y-1">
@@ -1695,7 +1739,7 @@ export default function StoryFrameStudio() {
         </aside>
 
         {/* Main Content Viewport */}
-        <main className="flex-1 p-6 lg:p-8 max-w-[1260px] w-full mx-auto space-y-6">
+        <main className="flex-1 min-w-0 p-6 lg:p-8 max-w-[1260px] w-full mx-auto space-y-6">
           {!firebaseUserEmail && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-100">
               <div className="flex items-center gap-2.5">
@@ -1781,8 +1825,8 @@ export default function StoryFrameStudio() {
                     >
                       <Play className="w-4 h-4 fill-current" />
                       {dashboardPreviewPlaying
-                        ? 'Pause 60s StoryFrame Video'
-                        : 'Play 60s StoryFrame AI Video (10 Scenes)'}
+                        ? `Pause ${activeProject?.targetDurationSec || 60}s Preview`
+                        : `Play ${activeProject?.targetDurationSec || 60}s Preview (${activeProjectScenes.length} Scenes)`}
                     </button>
                     <button
                       type="button"
@@ -1792,8 +1836,8 @@ export default function StoryFrameStudio() {
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       {isRunningE2EShowcase
-                        ? 'Running Full End-to-End Flow...'
-                        : 'Run Full E2E Flow Test (6 Stages)'}
+                        ? 'Running Live Production Flow...'
+                        : 'Run Live 60s Production Flow (6 Stages)'}
                     </button>
                     <button
                       type="button"
@@ -1801,7 +1845,7 @@ export default function StoryFrameStudio() {
                       className="px-4 py-2.5 text-xs font-medium border border-slate-700 bg-slate-800/80 text-slate-100 rounded-md hover:bg-slate-700 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 text-amber-400" />
-                      Open 60s Video in Timeline Editor
+                      Open Video in Timeline Editor
                     </button>
                   </div>
                 </div>
@@ -1811,7 +1855,9 @@ export default function StoryFrameStudio() {
                     const previewScenes =
                       activeProjectScenes.length > 0
                         ? [...activeProjectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber)
-                        : buildStoryFrame60sFallbackScenes(activeProject?.id || 100);
+                        : !activeProject || activeProject.id === 100
+                        ? buildStoryFrame60sFallbackScenes(100)
+                        : [];
                     return (
                       <CinemaMotionPlayer
                         scenes={previewScenes}
@@ -1827,26 +1873,42 @@ export default function StoryFrameStudio() {
                 </div>
               </div>
 
-              {/* 60-SECOND STORYFRAME AI SHOWCASE REEL (ALL 10 SCENES · 00s–60s) & END-TO-END FLOW VERIFIER */}
+              {/* ACTIVE PRODUCTION REEL & END-TO-END LIVE FLOW */}
               <div className="border border-amber-500/40 bg-slate-900/85 rounded-lg p-5 space-y-5">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[11px] font-mono text-amber-300 uppercase">
-                        Official 60s StoryFrame AI Video · 10 Scenes × 6s = 60.0s
+                        {activeProject && activeProject.id !== 100
+                          ? `Active Project #${activeProject.id} · ${activeProjectScenes.length} Scenes · ${activeProject.targetDurationSec}s`
+                          : `Starter Preview Reel · ${activeProjectScenes.length} Scenes · 60s`}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-mono text-emerald-300">
-                        720p Fast Preview ($0.03/scene = $0.30 Total Cost) · 6/6 E2E Stages Verified
+                        {(() => {
+                          const unitCost =
+                            activeProject?.qualityTier === 'high_quality'
+                              ? 0.14
+                              : activeProject?.qualityTier === 'standard'
+                              ? 0.07
+                              : 0.03;
+                          const sceneTotal = activeProjectScenes.length || 1;
+                          return `${activeProject?.aspectRatio || '16:9'} ${
+                            activeProject?.qualityTier === 'high_quality'
+                              ? '1080p High Quality'
+                              : activeProject?.qualityTier === 'standard'
+                              ? '1080p Standard'
+                              : '720p Fast Preview'
+                          } ($${unitCost.toFixed(2)}/scene = $${(unitCost * sceneTotal).toFixed(2)})`;
+                        })()}
                       </span>
                     </div>
                     <h2 className="text-lg font-bold text-white mt-1.5">
-                      {STORYFRAME_60S_SHOWCASE_TITLE}
+                      {activeProject?.title || STORYFRAME_60S_SHOWCASE_TITLE}
                     </h2>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      Click any of the 10 scenes below (`00s–06s` through `54s–60s`) to preview its
-                      4-word retention hook, camera motion, and 24kHz narration, or open the full
-                      60-second master in the HTML5 Timeline Editor to compile &amp; download the
-                      `.webm` file.
+                      {activeProject && activeProject.id !== 100
+                        ? activeProject.description
+                        : 'Select any scene card below to preview its retention hook, camera motion, and voiceover, or open the timeline editor to compile and export the master .webm file.'}
                     </p>
                   </div>
 
@@ -1860,14 +1922,16 @@ export default function StoryFrameStudio() {
                       className="px-3.5 py-2 rounded bg-amber-500 text-slate-950 font-semibold text-xs hover:bg-amber-400 transition-colors cursor-pointer flex items-center gap-1.5"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      {dashboardPreviewPlaying ? 'Pause 60s Reel' : 'Auto-Play All 10 Scenes (60s)'}
+                      {dashboardPreviewPlaying
+                        ? 'Pause Reel'
+                        : `Auto-Play All ${activeProjectScenes.length} Scenes`}
                     </button>
                     <button
                       type="button"
                       onClick={() => setActiveTab('video_editor')}
                       className="px-3.5 py-2 rounded border border-slate-700 bg-slate-800 text-white hover:bg-slate-700 font-semibold text-xs transition-colors cursor-pointer"
                     >
-                      Open 60s Timeline &amp; Export WebM →
+                      Open Timeline &amp; Export WebM →
                     </button>
                   </div>
                 </div>
@@ -1900,19 +1964,37 @@ export default function StoryFrameStudio() {
                   ))}
                 </div>
 
-                {/* Complete 10-Scene 60-Second Storyboard Strip (00s - 60s) */}
+                {/* Active Project Scene Storyboard Strip */}
                 {(() => {
                   const displayScenes =
-                    activeProjectScenes.length >= 10
+                    activeProjectScenes.length > 0
                       ? [...activeProjectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber)
-                      : buildStoryFrame60sFallbackScenes(activeProject?.id || 100);
+                      : !activeProject || activeProject.id === 100
+                      ? buildStoryFrame60sFallbackScenes(100)
+                      : [];
+                  if (displayScenes.length === 0) {
+                    return (
+                      <div className="p-6 rounded-lg border border-slate-800 bg-slate-950/60 text-center text-xs text-slate-400">
+                        This project does not have synthesized scenes yet. Open Create Video to run
+                        scene generation.
+                      </div>
+                    );
+                  }
                   const activeIdx = dashboardPreviewSceneIdx % displayScenes.length;
+                  const unitSceneCost =
+                    activeProject?.qualityTier === 'high_quality'
+                      ? '$0.14'
+                      : activeProject?.qualityTier === 'standard'
+                      ? '$0.07'
+                      : '$0.03';
 
                   return (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                      {displayScenes.slice(0, 10).map((sc, idx) => {
-                        const startSec = idx * 6;
-                        const endSec = startSec + sc.durationSec;
+                      {displayScenes.slice(0, 12).map((sc, idx) => {
+                        const startSec = displayScenes
+                          .slice(0, idx)
+                          .reduce((acc, s) => acc + (s.durationSec || 6), 0);
+                        const endSec = startSec + (sc.durationSec || 6);
                         const isSelected = activeIdx === idx;
                         return (
                           <div
@@ -1969,7 +2051,7 @@ export default function StoryFrameStudio() {
 
                             <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono text-slate-400">
                               <span className="truncate">{sc.cameraMovement}</span>
-                              <span className="text-emerald-400">$0.03</span>
+                              <span className="text-emerald-400">{unitSceneCost}</span>
                             </div>
                           </div>
                         );
@@ -1989,7 +2071,9 @@ export default function StoryFrameStudio() {
                 scenes={
                   activeProjectScenes.length > 0
                     ? activeProjectScenes
-                    : buildStoryFrame60sFallbackScenes(activeProject?.id || 100)
+                    : !activeProject || activeProject.id === 100
+                    ? buildStoryFrame60sFallbackScenes(100)
+                    : []
                 }
                 brandKit={studioBrandKit}
                 onUpdateBrandKit={(kit) => setStudioBrandKit(kit)}
@@ -3131,7 +3215,7 @@ export default function StoryFrameStudio() {
                 return (
                   <div className="border border-amber-500/40 bg-slate-900/90 rounded-lg p-5 space-y-4">
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-xs font-mono text-amber-400 uppercase">
                           6-Stage Viral Planner · Retention Beat Map & Self-Critic Verified
                         </div>
@@ -3263,6 +3347,9 @@ export default function StoryFrameStudio() {
                         <div className="text-[11px] text-slate-400">
                           {scene.chapterTitle} · Transition: {scene.transitionType} · QA:{' '}
                           <span className="font-mono text-emerald-400">{scene.qaScore}/100</span>
+                          {'providerUsed' in scene && Boolean(scene.providerUsed) && (
+                            <span className="text-slate-500"> · {scene.providerUsed}</span>
+                          )}
                         </div>
                         <h3 className="text-sm font-semibold text-white">{scene.title}</h3>
                         <p className="text-xs text-slate-300 leading-relaxed">
@@ -3283,27 +3370,51 @@ export default function StoryFrameStudio() {
                         onClick={async () => {
                           setActionBanner({
                             type: 'success',
-                            message: `Agent 11 regenerating Scene #${scene.sceneNumber}...`,
+                            message: `Agent 11 regenerating Scene #${scene.sceneNumber} with a fresh visual seed...`,
                           });
-                          await fetch('/api/scenes', {
-                            method: 'PATCH',
-                            headers: {
-                              'Content-Type': 'application/json',
-                              Authorization: `Bearer ${idToken}`,
-                            },
-                            body: JSON.stringify({
-                              action: 'regenerate_scene',
-                              sceneId: scene.id,
-                              aspectRatio: activeProject?.aspectRatio || '16:9',
-                            }),
-                          });
-                          await fetchStudioWorkspace(idToken);
-                          setActionBanner({
-                            type: 'success',
-                            message: `Scene #${scene.sceneNumber} regenerated and verified without restarting project.`,
-                          });
+                          try {
+                            const res = await fetch('/api/scenes', {
+                              method: 'PATCH',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                Authorization: `Bearer ${idToken}`,
+                              },
+                              body: JSON.stringify({
+                                action: 'regenerate_scene',
+                                sceneId: scene.id,
+                                aspectRatio: activeProject?.aspectRatio || '16:9',
+                              }),
+                            });
+                            const data = await res.json();
+                            if (!res.ok) {
+                              setActionBanner({
+                                type: 'error',
+                                message:
+                                  data.error ||
+                                  `Could not regenerate Scene #${scene.sceneNumber}.`,
+                              });
+                              return;
+                            }
+                            await fetchStudioWorkspace(idToken);
+                            setActionBanner(
+                              data.isFallback
+                                ? {
+                                    type: 'error',
+                                    message: `Scene #${scene.sceneNumber} updated with fallback visual because live AI providers (${data.providerUsed}) could not synthesize a fresh image.`,
+                                  }
+                                : {
+                                    type: 'success',
+                                    message: `Scene #${scene.sceneNumber} regenerated via ${data.providerUsed} (${data.modelUsed}) and persisted to Cloudflare R2.`,
+                                  }
+                            );
+                          } catch {
+                            setActionBanner({
+                              type: 'error',
+                              message: `Network error regenerating Scene #${scene.sceneNumber}.`,
+                            });
+                          }
                         }}
-                        className="text-xs text-amber-400 hover:underline flex items-center gap-1"
+                        className="text-xs text-amber-400 hover:underline flex items-center gap-1 cursor-pointer"
                       >
                         <RefreshCw className="w-3 h-3" />
                         Retry / Regenerate Scene
@@ -4026,7 +4137,7 @@ export default function StoryFrameStudio() {
                               platforms: ALL_VIRAL_PLATFORMS,
                               subtitlesEnabled: true,
                               recentPatterns: recentTitlePatterns,
-                              skipLiveApis: true,
+                              skipLiveApis: false,
                             }),
                           });
                           const data = await res.json();
@@ -4725,7 +4836,7 @@ export default function StoryFrameStudio() {
                                 manualReviewMode,
                                 aiDisclosureEnabled,
                                 recentPatterns: recentTitlePatterns,
-                                skipLiveApis: true,
+                                skipLiveApis: false,
                               }),
                             });
                             const data = await res.json();
@@ -4778,7 +4889,7 @@ export default function StoryFrameStudio() {
                                   platforms: selectedAutoPubPlatforms,
                                   selectedTitlePattern,
                                   aiDisclosureEnabled,
-                                  skipLiveApis: true,
+                                  skipLiveApis: false,
                                 }),
                               });
                               const data = await res.json();

@@ -36,6 +36,7 @@ import {
   type DiscoverTrendEvidencePayload,
 } from './discover-evidence-repository.ts';
 import { auditYouTubeRetentionCompliance } from './discover-security.ts';
+import { getServerEnvConfig } from './env-config.ts';
 import {
   computeTrendExhaustionStatus,
   generateDiscoverIdeasWithOllama,
@@ -1138,9 +1139,11 @@ export async function executeDiscoverCardAction(
 
       const formatType = (target.formatType as DiscoverFormatType) || 'short_form';
 
-      // Phase D4: For AI-generated (non-demo) cards, attempt honest single-card Ollama replacement
-      // instead of silently substituting demo templates.
-      if (!target.isDemo) {
+      const cfg = getServerEnvConfig();
+
+      // Use live single-card Ollama synthesis for non-demo cards AND whenever Ollama Cloud is configured
+      // (so clicking "Replace this idea" or "More like this" upgrades starter cards into real AI angles).
+      if (!target.isDemo || cfg.ollama.configured) {
         if (payload.action === 'more_like_this') {
           await tx.insert(discoverIdeaFeedback).values({
             id: createStableDiscoverId('dfb'),
@@ -1289,6 +1292,72 @@ export async function executeDiscoverCardAction(
           // Non-fatal
         }
       }
+
+      if (target.isDemo) {
+        const replacementList = buildPhaseD1DemoProposals({
+          prefs,
+          batchId: target.batchId,
+          formatType,
+          count: 1,
+          offset: allUserTitles.length,
+          excludeTitles: allUserTitles.map((r) => r.title),
+          focusSubniche: payload.action === 'more_like_this' ? target.niche : undefined,
+        });
+        let createdIdeaId: string | undefined;
+        await withDiscoverUserRls(userUid, async (tx) => {
+          if (payload.action === 'replace') {
+            await tx
+              .update(discoverIdeaProposals)
+              .set({ status: 'replaced', updatedAt: new Date() })
+              .where(
+                and(
+                  eq(discoverIdeaProposals.id, target.id),
+                  eq(discoverIdeaProposals.userUid, userUid)
+                )
+              );
+          }
+          if (replacementList[0]) {
+            const p = replacementList[0];
+            createdIdeaId = p.id;
+            await tx.insert(discoverIdeaProposals).values({
+              id: p.id,
+              batchId: target.batchId,
+              userUid,
+              formatType: p.formatType,
+              status: 'active',
+              isDemo: true,
+              title: p.title,
+              openingHook: p.openingHook,
+              originalAngle: p.originalAngle,
+              audienceFit: p.audienceFit,
+              suggestedDurationSec: p.suggestedDurationSec,
+              contentGoal: p.contentGoal,
+              niche: p.niche,
+              region: p.region,
+              language: p.language,
+              videoPrompt: p.videoPrompt,
+              outlineJson: p.outline,
+              longFormMetaJson: p.longFormMeta,
+              evidenceIdsJson: [],
+              evidenceStatus: 'demo_content',
+              evidenceNote: p.evidenceNote,
+              evidenceCheckedAt: null,
+              preferenceFingerprint: p.preferenceFingerprint,
+            });
+          }
+        });
+        const workspace = await getDiscoverWorkspaceForUser(userUid);
+        return {
+          workspace,
+          message:
+            payload.action === 'replace'
+              ? `Replaced "${target.title}". Ollama Cloud returned: ${singleResult.error || singleResult.notice}`
+              : `Logged "More like this" for "${target.niche}".`,
+          affectedIdeaId: target.id,
+          createdIdeaId,
+        };
+      }
+
       const workspace = await getDiscoverWorkspaceForUser(userUid);
       return {
         workspace,

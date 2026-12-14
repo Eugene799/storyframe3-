@@ -200,9 +200,9 @@ export async function runMagicBoxEditCommand(params: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cfg.ollama.apiKey}`,
         },
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(12_000),
         body: JSON.stringify({
-          model: 'llama3.3:70b',
+          model: cfg.ollama.defaultModel || 'gpt-oss:120b-cloud',
           response_format: { type: 'json_object' },
           messages: [
             {
@@ -598,9 +598,9 @@ export async function autoDubProjectScenes(params: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cfg.ollama.apiKey}`,
         },
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
-          model: 'llama3.3:70b',
+          model: cfg.ollama.defaultModel || 'gpt-oss:120b-cloud',
           response_format: { type: 'json_object' },
           messages: [
             {

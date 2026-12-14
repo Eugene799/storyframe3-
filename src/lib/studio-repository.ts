@@ -147,13 +147,8 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
           providerName: 'leonardo_ai',
         },
       ]);
-    }
 
-    // Ensure the canonical 60-Second StoryFrame AI Official Showcase Video is present as the featured production
-    const hasStoryFrameShowcase = existingProjects.some((p) =>
-      p.title.toLowerCase().includes('storyframe ai')
-    );
-    if (!hasStoryFrameShowcase) {
+      // Seed the starter 60s showcase project on brand-new accounts only
       await executeMultiAgentProductionPipeline({
         userUid: uid,
         title: STORYFRAME_60S_SHOWCASE_TITLE,

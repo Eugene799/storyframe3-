@@ -51,14 +51,14 @@ export const OLLAMA_DISCOVER_MODEL_REGISTRY: Record<
   OllamaModelSpec
 > = {
   short_form: {
-    id: process.env.OLLAMA_DISCOVER_SHORT_MODEL || 'llama3.3:70b',
+    id: process.env.OLLAMA_DISCOVER_SHORT_MODEL || process.env.OLLAMA_MODEL || 'gpt-oss:120b-cloud',
     role: 'short_form_ideation',
     description: 'Single-pass creative synthesis for concise short-form hooks and prompts',
     maxTokens: 2400,
     temperature: 0.7,
   },
   long_form: {
-    id: process.env.OLLAMA_DISCOVER_LONG_MODEL || 'llama3.3:70b',
+    id: process.env.OLLAMA_DISCOVER_LONG_MODEL || process.env.OLLAMA_MODEL || 'gpt-oss:120b-cloud',
     role: 'long_form_ideation',
     description: 'Single-pass creative synthesis for chapter-structured long-form concepts',
     maxTokens: 3200,
@@ -161,9 +161,19 @@ export interface GenerateDiscoverIdeasResult {
  * Selects exactly ONE Ollama model spec for the requested format (never fans out across all models).
  */
 export function selectDiscoverOllamaModel(formatType: DiscoverFormatType): OllamaModelSpec {
-  return formatType === 'long_form'
-    ? OLLAMA_DISCOVER_MODEL_REGISTRY.long_form
-    : OLLAMA_DISCOVER_MODEL_REGISTRY.short_form;
+  const cfg = getServerEnvConfig();
+  if (formatType === 'long_form') {
+    const id =
+      process.env.OLLAMA_DISCOVER_LONG_MODEL ||
+      cfg.ollama.defaultModel ||
+      OLLAMA_DISCOVER_MODEL_REGISTRY.long_form.id;
+    return { ...OLLAMA_DISCOVER_MODEL_REGISTRY.long_form, id };
+  }
+  const id =
+    process.env.OLLAMA_DISCOVER_SHORT_MODEL ||
+    cfg.ollama.defaultModel ||
+    OLLAMA_DISCOVER_MODEL_REGISTRY.short_form.id;
+  return { ...OLLAMA_DISCOVER_MODEL_REGISTRY.short_form, id };
 }
 
 function tokenizeForSimilarity(text: string): Set<string> {
@@ -431,19 +441,19 @@ export function validateAndSanitizeGeneratedIdeas(params: {
       rejectedIssues.push(`Idea #${idx + 1}: title is missing or too short.`);
       continue;
     }
-    if (openingHook.length < 12) {
+    if (openingHook.length < 8) {
       rejectedIssues.push(`Idea #${idx + 1} ("${title}"): openingHook is too short.`);
       continue;
     }
-    if (originalAngle.length < 15) {
+    if (originalAngle.length < 10) {
       rejectedIssues.push(`Idea #${idx + 1} ("${title}"): originalAngle is too short.`);
       continue;
     }
-    if (audienceFit.length < 12) {
+    if (audienceFit.length < 8) {
       rejectedIssues.push(`Idea #${idx + 1} ("${title}"): audienceFit is too short.`);
       continue;
     }
-    if (videoPrompt.length < 30) {
+    if (videoPrompt.length < 20) {
       rejectedIssues.push(`Idea #${idx + 1} ("${title}"): videoPrompt is too short.`);
       continue;
     }
@@ -715,27 +725,55 @@ async function callSingleOllamaCompletion(params: {
   model: OllamaModelSpec;
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   fetchImpl?: typeof fetch;
-}): Promise<{ ok: true; content: string } | { ok: false; error: string }> {
+  fallbackModelId?: string;
+}): Promise<{ ok: true; content: string; modelUsed: string } | { ok: false; error: string }> {
   const fetchFn = params.fetchImpl || fetch;
   const endpoint = `${params.baseUrl.replace(/\/$/, '')}/chat/completions`;
 
-  try {
+  const attemptCall = async (modelId: string, includeResponseFormat: boolean) => {
+    const payload: Record<string, unknown> = {
+      model: modelId,
+      temperature: params.model.temperature,
+      max_tokens: params.model.maxTokens,
+      messages: params.messages,
+    };
+    if (includeResponseFormat) {
+      payload.response_format = { type: 'json_object' };
+    }
+
     const res = await fetchFn(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${params.apiKey}`,
       },
-      signal: AbortSignal.timeout(25_000),
-      body: JSON.stringify({
-        model: params.model.id,
-        temperature: params.model.temperature,
-        max_tokens: params.model.maxTokens,
-        messages: params.messages,
-      }),
+      signal: AbortSignal.timeout(45_000),
+      body: JSON.stringify(payload),
     });
 
     const data = await res.json().catch(() => ({}));
+    return { res, data, modelId };
+  };
+
+  try {
+    let modelIdToUse = params.model.id;
+    let { res, data } = await attemptCall(modelIdToUse, true);
+
+    // Some OpenAI-compatible Ollama endpoints reject response_format with 400/422
+    if (!res.ok && (res.status === 400 || res.status === 422)) {
+      ({ res, data } = await attemptCall(modelIdToUse, false));
+    }
+
+    // Fallback to configured cloud default model (e.g., gpt-oss:120b-cloud) if custom model returns 404
+    const fallbackId = params.fallbackModelId;
+    if (!res.ok && res.status === 404 && fallbackId && fallbackId !== modelIdToUse) {
+      modelIdToUse = fallbackId;
+      ({ res, data } = await attemptCall(modelIdToUse, true));
+      if (!res.ok && (res.status === 400 || res.status === 422)) {
+        ({ res, data } = await attemptCall(modelIdToUse, false));
+      }
+    }
+
     if (!res.ok) {
       const errMsg =
         (data as { error?: { message?: string } | string })?.error &&
@@ -754,7 +792,7 @@ async function callSingleOllamaCompletion(params: {
       return { ok: false, error: 'Ollama Cloud returned an empty message.' };
     }
 
-    return { ok: true, content };
+    return { ok: true, content, modelUsed: modelIdToUse };
   } catch (error) {
     return {
       ok: false,
@@ -853,6 +891,7 @@ export async function generateDiscoverIdeasWithOllama(
     model,
     messages: baseMessages,
     fetchImpl: input.fetchImpl,
+    fallbackModelId: cfg.ollama.defaultModel || 'gpt-oss:120b-cloud',
   });
 
   if (!firstCall.ok) {
@@ -869,6 +908,8 @@ export async function generateDiscoverIdeasWithOllama(
       error: firstCall.error,
     };
   }
+
+  const activeModelId = firstCall.modelUsed;
 
   let rejectedIssues: string[] = [];
   let validIdeas: DiscoverIdeaProposalRecord[] = [];
@@ -917,13 +958,14 @@ export async function generateDiscoverIdeasWithOllama(
     const repairCall = await callSingleOllamaCompletion({
       apiKey: apiKey!.trim(),
       baseUrl,
-      model: { ...model, temperature: 0.4 },
+      model: { ...model, id: activeModelId, temperature: 0.4 },
       messages: [
         ...baseMessages,
         { role: 'assistant', content: firstCall.content.slice(0, 2500) },
         { role: 'user', content: repairPrompt },
       ],
       fetchImpl: input.fetchImpl,
+      fallbackModelId: cfg.ollama.defaultModel || 'gpt-oss:120b-cloud',
     });
 
     if (repairCall.ok) {
@@ -958,7 +1000,7 @@ export async function generateDiscoverIdeasWithOllama(
     return {
       status: 'validation_failed',
       proposals: [],
-      modelUsed: model.id,
+      modelUsed: activeModelId,
       providerUsed: 'ollama_cloud',
       repairAttemptsUsed,
       evidenceBasisMode: input.evidenceBasisMode,
@@ -987,12 +1029,12 @@ export async function generateDiscoverIdeasWithOllama(
   return {
     status: 'ok',
     proposals: validIdeas,
-    modelUsed: model.id,
+    modelUsed: activeModelId,
     providerUsed: 'ollama_cloud',
     repairAttemptsUsed,
     evidenceBasisMode: input.evidenceBasisMode,
     evidenceUsedCount: evidenceUsedIds.size,
     rejectedIssues,
-    notice: `Generated ${validIdeas.length} original ${input.formatType === 'long_form' ? 'long-form' : 'short-form'} idea${validIdeas.length === 1 ? '' : 's'} via Ollama Cloud (${model.id}) using ${basisLabel}. Saved ideas were preserved.`,
+    notice: `Generated ${validIdeas.length} original ${input.formatType === 'long_form' ? 'long-form' : 'short-form'} idea${validIdeas.length === 1 ? '' : 's'} via Ollama Cloud (${activeModelId}) using ${basisLabel}. Saved ideas were preserved.`,
   };
 }

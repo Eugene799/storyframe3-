@@ -178,6 +178,7 @@ export default function DiscoverIdeasWorkspace({
     DEFAULT_DISCOVER_PREFERENCES.topicsToAvoid
   );
   const [newAvoidInput, setNewAvoidInput] = useState<string>('');
+  const [autoGenerateOnSave, setAutoGenerateOnSave] = useState<boolean>(true);
   const [prefsFormError, setPrefsFormError] = useState<string | null>(null);
 
   // Filters State
@@ -203,6 +204,7 @@ export default function DiscoverIdeasWorkspace({
   const generateSeqRef = useRef(0);
   const generateAbortRef = useRef<AbortController | null>(null);
   const reportedViewedIdsRef = useRef<Set<string>>(new Set());
+  const autoUpgradedKeysRef = useRef<Set<string>>(new Set());
   const tabButtonRefs = useRef<Record<DiscoverTabId, HTMLButtonElement | null>>({
     short_form: null,
     long_form: null,
@@ -461,13 +463,53 @@ export default function DiscoverIdeasWorkspace({
           contentGoal: 'all',
           evidenceType: 'all',
         });
-        setStatusMessage({
-          type: 'success',
-          text: data.preferencesChanged
-            ? `Saved niche profile. Invalidated ${data.invalidatedProposalCount} incompatible pending suggestion${data.invalidatedProposalCount === 1 ? '' : 's'} and preserved ${data.preservedSavedCount} saved idea${data.preservedSavedCount === 1 ? '' : 's'}.`
-            : 'Niche profile saved with no pending feed changes needed.',
-        });
         setPrefsExpanded(false);
+
+        const savedPrefs = (data.preferences || preferences) as DiscoverPreferencesRecord;
+        if (data.preferencesChanged && autoGenerateOnSave) {
+          const targetFormat: DiscoverFormatType =
+            activeTab === 'long_form' ? 'long_form' : 'short_form';
+          autoUpgradedKeysRef.current.add(
+            `${savedPrefs.preferenceFingerprint}:${targetFormat}`
+          );
+          setStatusMessage({
+            type: 'info',
+            text: `Saved "${savedPrefs.primaryNiche}" profile — fetching public trend signals and synthesizing fresh AI ideas...`,
+          });
+
+          let latestCatId = trendEvidence?.categoryId;
+          try {
+            const evRes = await fetch('/api/discover/evidence', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                query: savedPrefs.primaryNiche,
+                region: savedPrefs.region,
+                language: savedPrefs.language,
+                forceRefresh: true,
+              }),
+            });
+            const evData = await evRes.json();
+            if (evRes.ok && evData.evidence) {
+              setTrendEvidence(evData.evidence);
+              latestCatId = evData.evidence.categoryId;
+            }
+          } catch {
+            // Non-fatal: Ollama ideation still works with cached/niche inspiration
+          }
+
+          await handleGenerateNewIdeas(targetFormat, savedPrefs, latestCatId);
+        } else {
+          setStatusMessage({
+            type: 'success',
+            text: data.preferencesChanged
+              ? `Saved niche profile. Invalidated ${data.invalidatedProposalCount} incompatible pending suggestion${data.invalidatedProposalCount === 1 ? '' : 's'} and preserved ${data.preservedSavedCount} saved idea${data.preservedSavedCount === 1 ? '' : 's'}.`
+              : 'Niche profile saved with no pending feed changes needed.',
+          });
+        }
       }
     } catch {
       setPrefsFormError('Network error while saving preferences.');
@@ -702,45 +744,52 @@ export default function DiscoverIdeasWorkspace({
     }
   };
 
-  const handleGenerateNewIdeas = async (formatType: DiscoverFormatType) => {
-    setStatusMessage(null);
+  const handleGenerateNewIdeas = useCallback(
+    async (
+      formatType: DiscoverFormatType,
+      prefsOverride?: DiscoverPreferencesRecord,
+      categoryIdOverride?: string
+    ) => {
+      setStatusMessage(null);
 
-    // Honest guard in guest preview mode — never fabricate AI ideas without Ollama Cloud
-    if (!isAuthenticated || !idToken) {
-      setStatusMessage({
-        type: 'info',
-        text: 'Sign in with Google or email to synthesize new personalized ideas through Ollama Cloud. Starter cards remain clearly labeled as Demo content until you sign in.',
-      });
-      return;
-    }
+      // Honest guard in guest preview mode — never fabricate AI ideas without Ollama Cloud
+      if (!isAuthenticated || !idToken) {
+        setStatusMessage({
+          type: 'info',
+          text: 'Sign in with Google or email to synthesize new personalized ideas through Ollama Cloud. Starter cards remain clearly labeled as Demo content until you sign in.',
+        });
+        return;
+      }
 
-    generateAbortRef.current?.abort();
-    const controller = new AbortController();
-    generateAbortRef.current = controller;
-    const seq = ++generateSeqRef.current;
+      const activePrefs = prefsOverride || preferences;
 
-    setGeneratingFormat(formatType);
-    try {
-      const res = await fetch('/api/discover/generate', {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          formatType,
-          requestedDurationSec:
-            formatType === 'long_form'
-              ? preferences.longFormDurationSec
-              : preferences.shortFormDurationSec,
-          count: formatType === 'long_form' ? 4 : 6,
-          categoryId: trendEvidence?.categoryId,
-          expectedPreferenceFingerprint: preferences.preferenceFingerprint,
-        }),
-      });
-      const data = await res.json();
-      if (seq !== generateSeqRef.current) return;
+      generateAbortRef.current?.abort();
+      const controller = new AbortController();
+      generateAbortRef.current = controller;
+      const seq = ++generateSeqRef.current;
+
+      setGeneratingFormat(formatType);
+      try {
+        const res = await fetch('/api/discover/generate', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            formatType,
+            requestedDurationSec:
+              formatType === 'long_form'
+                ? activePrefs.longFormDurationSec
+                : activePrefs.shortFormDurationSec,
+            count: formatType === 'long_form' ? 4 : 6,
+            categoryId: categoryIdOverride ?? trendEvidence?.categoryId,
+            expectedPreferenceFingerprint: activePrefs.preferenceFingerprint,
+          }),
+        });
+        const data = await res.json();
+        if (seq !== generateSeqRef.current) return;
 
       if (res.status === 409 && data.staleRequest) {
         setStatusMessage({
@@ -808,12 +857,44 @@ export default function DiscoverIdeasWorkspace({
         type: 'error',
         text: 'Network error contacting Ollama idea generation service.',
       });
-    } finally {
-      if (seq === generateSeqRef.current) {
-        setGeneratingFormat(null);
+      } finally {
+        if (seq === generateSeqRef.current) {
+          setGeneratingFormat(null);
+        }
       }
-    }
-  };
+    },
+    [isAuthenticated, idToken, preferences, trendEvidence, applyServerPayload, loadWorkspace, savedIdeas.length]
+  );
+
+  // Automatically upgrade authenticated users out of initial "Demo content" batches into real Ollama Cloud ideas
+  useEffect(() => {
+    if (!isAuthenticated || !idToken || loading || generatingFormat !== null || savingPrefs) return;
+    if (activeTab === 'saved') return;
+
+    const currentList = activeTab === 'long_form' ? longFormProposals : shortFormProposals;
+    const hasOnlyDemo = currentList.length > 0 && currentList.every((c) => c.isDemo);
+    if (!hasOnlyDemo) return;
+
+    const upgradeKey = `${preferences.preferenceFingerprint}:${activeTab}`;
+    if (autoUpgradedKeysRef.current.has(upgradeKey)) return;
+    autoUpgradedKeysRef.current.add(upgradeKey);
+
+    const timer = window.setTimeout(() => {
+      void handleGenerateNewIdeas(activeTab);
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [
+    isAuthenticated,
+    idToken,
+    loading,
+    generatingFormat,
+    savingPrefs,
+    activeTab,
+    shortFormProposals,
+    longFormProposals,
+    preferences.preferenceFingerprint,
+    handleGenerateNewIdeas,
+  ]);
 
   const handleResetFeedbackSignals = async () => {
     setResettingFeedback(true);
@@ -1062,6 +1143,17 @@ export default function DiscoverIdeasWorkspace({
         idToken={idToken}
         initialEvidence={trendEvidence}
         onEvidenceUpdated={(nextEvidence) => setTrendEvidence(nextEvidence)}
+        hasOnlyDemoCards={
+          activeTab !== 'saved' &&
+          (activeTab === 'long_form' ? longFormProposals : shortFormProposals).length > 0 &&
+          (activeTab === 'long_form' ? longFormProposals : shortFormProposals).every(
+            (item) => item.isDemo
+          )
+        }
+        isSynthesizingIdeas={generatingFormat !== null}
+        onSynthesizeIdeasFromEvidence={() =>
+          void handleGenerateNewIdeas(activeTab === 'long_form' ? 'long_form' : 'short_form')
+        }
       />
 
       {/* Feedback Status Banner */}
@@ -1465,10 +1557,23 @@ export default function DiscoverIdeasWorkspace({
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-800">
-              <p className="text-xs text-slate-400">
-                Changing your niche profile refreshes incompatible pending suggestions without
-                deleting your Saved ideas.
-              </p>
+              <div className="space-y-1.5">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoGenerateOnSave}
+                    onChange={(e) => setAutoGenerateOnSave(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-950 text-amber-500 focus:ring-amber-500"
+                  />
+                  <span>
+                    Refresh trend evidence &amp; generate fresh AI ideas automatically on save
+                  </span>
+                </label>
+                <p className="text-xs text-slate-400">
+                  Changing your niche profile invalidates incompatible pending suggestions without
+                  deleting your Saved ideas.
+                </p>
+              </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
@@ -1483,10 +1588,10 @@ export default function DiscoverIdeasWorkspace({
                 </button>
                 <button
                   type="submit"
-                  disabled={savingPrefs}
+                  disabled={savingPrefs || generatingFormat !== null}
                   className="px-4 py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {savingPrefs ? 'Saving profile...' : 'Save Niche Profile'}
+                  {savingPrefs ? 'Saving & generating...' : 'Save Niche Profile'}
                 </button>
               </div>
             </div>

@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronUp,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import type { DiscoverPreferencesRecord } from '@/src/lib/discover-ideas.ts';
 import type {
@@ -29,6 +30,9 @@ interface DiscoverTrendEvidencePanelProps {
   idToken: string | null;
   initialEvidence: DiscoverTrendEvidencePayload | null;
   onEvidenceUpdated?: (evidence: DiscoverTrendEvidencePayload) => void;
+  hasOnlyDemoCards?: boolean;
+  isSynthesizingIdeas?: boolean;
+  onSynthesizeIdeasFromEvidence?: () => void;
 }
 
 const ASSESSMENT_LABEL_TEXT: Record<EvidenceAssessmentLabel, string> = {
@@ -87,6 +91,9 @@ export default function DiscoverTrendEvidencePanel({
   idToken,
   initialEvidence,
   onEvidenceUpdated,
+  hasOnlyDemoCards = false,
+  isSynthesizingIdeas = false,
+  onSynthesizeIdeasFromEvidence,
 }: DiscoverTrendEvidencePanelProps) {
   const [evidence, setEvidence] = useState<DiscoverTrendEvidencePayload | null>(initialEvidence);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>(() =>
@@ -412,6 +419,26 @@ export default function DiscoverTrendEvidencePanel({
                     : 'Source: Fresh YouTube Data API v3 response'}
                 </span>
               </div>
+
+              {isAuthenticated && hasOnlyDemoCards && onSynthesizeIdeasFromEvidence && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs">
+                  <span className="text-amber-200">
+                    Live trend evidence ready ({evidence.items.length} signals) — cards below are
+                    still starter examples. Synthesize AI ideas grounded in these signals now.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isSynthesizingIdeas}
+                    onClick={onSynthesizeIdeasFromEvidence}
+                    className="px-3.5 py-1.5 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {isSynthesizingIdeas
+                      ? 'Synthesizing...'
+                      : 'Synthesize AI ideas from evidence'}
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 {evidence.items.slice(0, 8).map((item) => (

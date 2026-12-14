@@ -31,6 +31,7 @@ import {
 } from './provider-registry.ts';
 import { buildDeterministicViralMetadata, cuesToSrt } from './viral-metadata.ts';
 import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
+import { persistSceneImageToR2 } from './crypto-and-storage.ts';
 
 export interface ProductionRunInput {
   userUid: string;
@@ -279,12 +280,18 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
 
   const enrichedMedia: Array<{
     imageUrl: string;
+    imageObjectKey: string;
+    imageStorageProvider: string;
+    imageMimeType: string;
+    imageSizeBytes: number;
     imageProvider: string;
+    imageIsFallback: boolean;
     videoClipUrl: string | null;
     videoProvider: string;
     audioClipUrl: string | null;
     voiceProvider: string;
   }> = new Array(sceneDrafts.length);
+  const usedImageUrls = new Set<string>();
 
   // Compute Smart Budget-Aware Scene Mix & Provider Rotation Plan (VideoGen + Everypixel + FLUX + Pexels)
   const [settingsRow] = await db
@@ -322,13 +329,19 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
   const batchSize = 2;
   for (let offset = 0; offset < sceneDrafts.length; offset += batchSize) {
     const batch = sceneDrafts.slice(offset, offset + batchSize);
+    const excludeSnapshot = Array.from(usedImageUrls);
     const results = await Promise.all(
       batch.map(async (draft) => {
         if (input.generateLiveAssets === false) {
           return {
             idx: draft.idx,
             imageUrl: draft.defaultImageUrl,
+            imageObjectKey: `vault/scenes/scene_${String(draft.sceneNumber).padStart(2, '0')}_fallback.jpg`,
+            imageStorageProvider: 'local_vault',
+            imageMimeType: 'image/jpeg',
+            imageSizeBytes: 0,
             imageProvider: 'studio_vault_fallback',
+            imageIsFallback: true,
             videoClipUrl: null,
             videoProvider: 'ffmpeg_motion_compiler',
             audioClipUrl: null,
@@ -340,6 +353,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         const styledPrompt = input.customAiStyle
           ? `${draft.imagePrompt || `${input.visualStyle} ${input.title}`}. Style direction: ${input.customAiStyle}`
           : draft.imagePrompt || `${input.visualStyle} ${input.title}`;
+        const sceneSeed = ((project.id * 9973 + draft.sceneNumber * 7919 + Date.now()) % 2147483000) + 1;
 
         const [imgRes, vidRes, voiceRes] = await Promise.all([
           generateSceneImageAsset({
@@ -347,6 +361,8 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
             aspectRatio: input.aspectRatio,
             fallbackIndex: draft.idx,
             preferFastStock: slot ? slot.preferFastStock : draft.idx >= 3,
+            seed: sceneSeed,
+            excludeUrls: excludeSnapshot,
           }),
           generateSceneVideoClip({
             prompt: `${draft.title} ${draft.videoPrompt || styledPrompt}`,
@@ -369,6 +385,24 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
           }),
         ]);
 
+        let finalImageUrl = imgRes.imageUrl;
+        let finalObjectKey = `projects/${project.id}/scenes/scene_${String(draft.sceneNumber).padStart(2, '0')}_keyframe.jpg`;
+        let finalStorageProvider = imgRes.isFallback ? 'local_vault' : 'cloudflare_r2';
+        let finalMimeType = 'image/jpeg';
+        let finalSizeBytes = 0;
+
+        if (!imgRes.isFallback) {
+          const persistedImg = await persistSceneImageToR2({
+            imageUrl: imgRes.imageUrl,
+            objectKeyPrefix: `projects/${project.id}/scenes/scene_${String(draft.sceneNumber).padStart(2, '0')}_${Date.now()}`,
+          });
+          finalImageUrl = persistedImg.mediaUrl;
+          finalObjectKey = persistedImg.objectKey;
+          finalStorageProvider = persistedImg.storageProvider;
+          finalMimeType = persistedImg.mimeType;
+          finalSizeBytes = persistedImg.sizeBytes;
+        }
+
         imageProvidersUsed.add(imgRes.providerUsed);
         videoProvidersUsed.add(vidRes.providerUsed);
         voiceProvidersUsed.add(voiceRes.providerUsed);
@@ -380,8 +414,14 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
 
         return {
           idx: draft.idx,
-          imageUrl: imgRes.imageUrl,
+          imageUrl: finalImageUrl,
+          rawSourceUrl: imgRes.imageUrl,
+          imageObjectKey: finalObjectKey,
+          imageStorageProvider: finalStorageProvider,
+          imageMimeType: finalMimeType,
+          imageSizeBytes: finalSizeBytes,
           imageProvider: imgRes.providerUsed,
+          imageIsFallback: Boolean(imgRes.isFallback),
           videoClipUrl: vidRes.videoUrl,
           videoProvider: vidRes.providerUsed,
           audioClipUrl: voiceRes.audioDataUrl,
@@ -391,9 +431,16 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     );
 
     for (const r of results) {
+      if (r.imageUrl) usedImageUrls.add(r.imageUrl);
+      if ('rawSourceUrl' in r && r.rawSourceUrl) usedImageUrls.add(r.rawSourceUrl);
       enrichedMedia[r.idx] = {
         imageUrl: r.imageUrl,
+        imageObjectKey: r.imageObjectKey,
+        imageStorageProvider: r.imageStorageProvider,
+        imageMimeType: r.imageMimeType,
+        imageSizeBytes: r.imageSizeBytes,
         imageProvider: r.imageProvider,
+        imageIsFallback: r.imageIsFallback,
         videoClipUrl: r.videoClipUrl,
         videoProvider: r.videoProvider,
         audioClipUrl: r.audioClipUrl,
@@ -432,7 +479,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       qaScore: draft.qaScore,
       qaNotes: draft.qaNotes,
       retryCount: 0,
-      providerUsed: orchestration.providerUsed,
+      providerUsed: media?.imageProvider || orchestration.providerUsed,
     };
   });
 
@@ -449,14 +496,16 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         sceneId: sc.id,
         title: `${input.title} — Keyframe ${String(sc.sceneNumber).padStart(2, '0')}`,
         assetType: 'image',
-        storageProvider: 'cloudflare_r2',
-        objectKey: `projects/${project.id}/scenes/scene_${String(sc.sceneNumber).padStart(2, '0')}_keyframe.jpg`,
+        storageProvider: media?.imageStorageProvider || 'cloudflare_r2',
+        objectKey:
+          media?.imageObjectKey ||
+          `projects/${project.id}/scenes/scene_${String(sc.sceneNumber).padStart(2, '0')}_keyframe.jpg`,
         mediaUrl: sc.imageUrl,
-        mimeType: 'image/jpeg',
+        mimeType: media?.imageMimeType || 'image/jpeg',
         aspectRatio: input.aspectRatio,
-        sizeBytes: 384200,
+        sizeBytes: media?.imageSizeBytes || 0,
         promptUsed: sc.imagePrompt,
-        providerName: media?.imageProvider || 'pexels',
+        providerName: media?.imageProvider || 'cloudflare_workers_ai',
       });
     }
     if (sc.videoClipUrl) {

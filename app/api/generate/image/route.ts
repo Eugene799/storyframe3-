@@ -12,17 +12,10 @@ import {
 } from '@/src/lib/credit-ledger.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { generateSceneImageAsset } from '@/src/lib/provider-registry.ts';
-import { uploadMediaBufferToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
+import { persistSceneImageToR2 } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, providerUsage } from '@/src/db/schema.ts';
-
-function decodeDataUriImage(dataUri: string): { buffer: Buffer; mimeType: string; ext: string } | null {
-  const match = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUri.trim());
-  if (!match) return null;
-  const mimeType = match[1].toLowerCase();
-  const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
-  return { buffer: Buffer.from(match[2], 'base64'), mimeType, ext };
-}
+import { and, desc, eq } from 'drizzle-orm';
 
 export async function POST(req: NextRequest) {
   try {
@@ -65,53 +58,34 @@ export async function POST(req: NextRequest) {
     });
 
     try {
+      const recentImages = await db
+        .select({ mediaUrl: assets.mediaUrl })
+        .from(assets)
+        .where(and(eq(assets.userUid, decoded.uid), eq(assets.assetType, 'image')))
+        .orderBy(desc(assets.createdAt))
+        .limit(10);
+
       const result = await generateSceneImageAsset({
         prompt,
         aspectRatio,
-        fallbackIndex: Math.floor(Math.random() * 4),
+        fallbackIndex: Math.floor(Math.random() * 24),
+        seed: Math.floor(Math.random() * 2147483640) + 1,
+        excludeUrls: recentImages.map((r) => r.mediaUrl).filter(Boolean),
       });
 
-      let mediaUrl = result.imageUrl;
-      let mimeType = 'image/png';
-      let sizeBytes = 0;
-      let storageProvider: string = 'cloudflare_r2';
-      let ext = 'png';
-      let imageBuffer: Buffer | null = null;
-
-      const decodedData = decodeDataUriImage(result.imageUrl);
-      if (decodedData) {
-        imageBuffer = decodedData.buffer;
-        mimeType = decodedData.mimeType;
-        ext = decodedData.ext;
-      } else if (result.imageUrl.startsWith('https://')) {
-        const safeCheck = validateSafeExternalUrl(result.imageUrl);
-        if (safeCheck.valid) {
-          const dlRes = await fetch(result.imageUrl, { signal: AbortSignal.timeout(10000) }).catch(() => null);
-          if (dlRes?.ok) {
-            const ct = (dlRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
-            if (ct.startsWith('image/')) {
-              const ab = await dlRes.arrayBuffer();
-              if (ab.byteLength > 256) {
-                imageBuffer = Buffer.from(ab);
-                mimeType = ct;
-                ext = ct.includes('png') ? 'png' : ct.includes('webp') ? 'webp' : 'jpg';
-              }
-            }
+      const persisted = result.isFallback
+        ? {
+            mediaUrl: result.imageUrl,
+            objectKey: `vault/${decoded.uid}/images/fallback_${Date.now()}.jpg`,
+            storageProvider: 'local_vault',
+            mimeType: 'image/jpeg',
+            sizeBytes: 0,
+            uploadedToR2: false,
           }
-        }
-      }
-
-      const objectKey = `vault/${decoded.uid}/images/img_${Date.now()}.${ext}`;
-      if (imageBuffer && imageBuffer.byteLength > 0) {
-        sizeBytes = imageBuffer.byteLength;
-        const uploaded = await uploadMediaBufferToR2({
-          objectKey,
-          body: imageBuffer,
-          contentType: mimeType,
-        });
-        mediaUrl = uploaded.signedUrl;
-        storageProvider = uploaded.storageProvider;
-      }
+        : await persistSceneImageToR2({
+            imageUrl: result.imageUrl,
+            objectKeyPrefix: `vault/${decoded.uid}/images/img_${Date.now()}`,
+          });
 
       const [savedAsset] = await db
         .insert(assets)
@@ -120,12 +94,12 @@ export async function POST(req: NextRequest) {
           projectId,
           title,
           assetType: 'image',
-          storageProvider,
-          objectKey,
-          mediaUrl,
-          mimeType,
+          storageProvider: persisted.storageProvider,
+          objectKey: persisted.objectKey,
+          mediaUrl: persisted.mediaUrl,
+          mimeType: persisted.mimeType,
           aspectRatio,
-          sizeBytes,
+          sizeBytes: persisted.sizeBytes,
           promptUsed: prompt,
           providerName: result.providerUsed,
         })
@@ -137,16 +111,18 @@ export async function POST(req: NextRequest) {
         taskType: 'image',
         modelName: result.modelUsed,
         unitsConsumed: 1,
-        costUsd: result.providerUsed === 'cloudflare_workers_ai' ? 0 : 0.03,
+        costUsd: result.providerUsed === 'cloudflare_workers_ai' || result.isFallback ? 0 : 0.03,
         latencyMs: result.latencyMs,
-        success: true,
+        success: !result.isFallback,
+        errorMessage: result.isFallback ? 'All image providers fell back to static reference' : null,
       });
 
       return NextResponse.json({
         asset: savedAsset,
         providerUsed: result.providerUsed,
         modelUsed: result.modelUsed,
-        storageProvider,
+        isFallback: Boolean(result.isFallback),
+        storageProvider: persisted.storageProvider,
         creditsDeducted: ledger.creditsDeducted,
         creditsRemaining: ledger.balanceAfter,
       });

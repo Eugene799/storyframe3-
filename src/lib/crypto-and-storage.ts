@@ -393,6 +393,100 @@ export async function uploadMediaBufferToR2(params: {
   };
 }
 
+export function decodeDataUriImage(
+  dataUri: string
+): { buffer: Buffer; mimeType: string; ext: string } | null {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUri.trim());
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase();
+  const ext =
+    mimeType.includes('jpeg') || mimeType.includes('jpg')
+      ? 'jpg'
+      : mimeType.includes('webp')
+      ? 'webp'
+      : 'png';
+  return { buffer: Buffer.from(match[2], 'base64'), mimeType, ext };
+}
+
+/**
+ * Persists a generated scene image (data: URI or external HTTPS image) into Cloudflare R2
+ * (or signed local vault fallback) so PostgreSQL rows store clean signed URLs instead of giant base64 strings.
+ */
+export async function persistSceneImageToR2(params: {
+  imageUrl: string;
+  objectKeyPrefix: string;
+  expiresInSec?: number;
+}): Promise<{
+  mediaUrl: string;
+  objectKey: string;
+  storageProvider: 'cloudflare_r2' | 'local_signed' | 'external';
+  mimeType: string;
+  sizeBytes: number;
+  uploadedToR2: boolean;
+}> {
+  const cleanUrl = (params.imageUrl || '').trim();
+  const expiresInSec = params.expiresInSec ?? 7 * 24 * 3600;
+
+  let imageBuffer: Buffer | null = null;
+  let mimeType = 'image/jpeg';
+  let ext = 'jpg';
+
+  const decodedData = decodeDataUriImage(cleanUrl);
+  if (decodedData) {
+    imageBuffer = decodedData.buffer;
+    mimeType = decodedData.mimeType;
+    ext = decodedData.ext;
+  } else if (cleanUrl.startsWith('https://')) {
+    const safeCheck = validateSafeExternalUrl(cleanUrl);
+    if (safeCheck.valid) {
+      const dlRes = await fetch(cleanUrl, { signal: AbortSignal.timeout(10000) }).catch(() => null);
+      if (dlRes?.ok) {
+        const ct = (dlRes.headers.get('content-type') || 'image/jpeg')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        if (ct.startsWith('image/')) {
+          const ab = await dlRes.arrayBuffer();
+          if (ab.byteLength > 256) {
+            imageBuffer = Buffer.from(ab);
+            mimeType = ct;
+            ext = ct.includes('png') ? 'png' : ct.includes('webp') ? 'webp' : 'jpg';
+          }
+        }
+      }
+    }
+  }
+
+  const normalizedPrefix = params.objectKeyPrefix.replace(/^\/+/, '').replace(/\.[a-z0-9]+$/i, '');
+  const objectKey = `${normalizedPrefix}.${ext}`;
+
+  if (imageBuffer && imageBuffer.byteLength > 0) {
+    const uploaded = await uploadMediaBufferToR2({
+      objectKey,
+      body: imageBuffer,
+      contentType: mimeType,
+      expiresInSec,
+    });
+    return {
+      mediaUrl: uploaded.signedUrl,
+      objectKey: uploaded.objectKey,
+      storageProvider: uploaded.storageProvider,
+      mimeType,
+      sizeBytes: uploaded.sizeBytes,
+      uploadedToR2: uploaded.uploadedToR2,
+    };
+  }
+
+  return {
+    mediaUrl: cleanUrl,
+    objectKey,
+    storageProvider: 'external',
+    mimeType,
+    sizeBytes: 0,
+    uploadedToR2: false,
+  };
+}
+
 /**
  * Generates a valid Stripe webhook signature header (`t=<timestamp>,v1=<hmac>`) for testing and verification.
  */

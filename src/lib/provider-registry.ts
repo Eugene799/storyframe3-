@@ -203,24 +203,44 @@ export async function runOrchestrationReasoning(params: {
     }
   }
 
-  // Deterministic production synthesizer fallback so journeys always succeed
+  // Deterministic production synthesizer fallback so journeys always succeed with distinct visual framing per scene
+  const shotAngles = [
+    'wide establishing shot',
+    'medium close-up perspective',
+    'low-angle hero frame',
+    'overhead architectural view',
+    'intimate detail macro shot',
+    'dramatic backlit silhouette',
+    'dynamic tracking frame',
+    'atmospheric environment shot',
+  ];
+  const lightingModes = [
+    'golden hour rim light',
+    'cool cyan laboratory glow',
+    'warm tungsten key light',
+    'crisp daylight shadows',
+    'amber twilight reflection',
+    'high-contrast chiaroscuro',
+  ];
   const scenes: GeneratedStoryboardPayload['scenes'] = Array.from({ length: params.sceneCountToGenerate }, (_, idx) => {
     const num = idx + 1;
     const cameras = ['Slow Dolly In', 'Orbital Tracking Shot', 'Crane Ascending', 'Low-Angle Gimbal Push', 'Macro Rack Focus'];
     const transitions = ['Cross Dissolve', 'Match Cut', 'Whip Pan', 'Dip to Black', 'L-Cut Audio Bridge'];
+    const angleCue = shotAngles[idx % shotAngles.length];
+    const lightCue = lightingModes[idx % lightingModes.length];
     return {
       sceneNumber: num,
       chapterTitle: params.formatType === 'long_form' ? `Chapter ${Math.ceil(num / 3)}: Deep Dive` : 'Main Sequence',
-      title: `Scene ${String(num).padStart(2, '0')} — ${params.title} Sequence`,
+      title: `Scene ${String(num).padStart(2, '0')} — ${params.title} (${angleCue})`,
       narrationText:
         num === 1
           ? `Every breakthrough in ${params.title} begins at the threshold of precision engineering and human curiosity.`
           : `As the sequence unfolds in stage ${num}, ${params.prompt.slice(0, 90)} reveals deeper structural complexity.`,
-      visualDescription: `${params.visualStyle} composition framing key subject in ${params.aspectRatio} format with volumetric depth.`,
-      imagePrompt: `${params.visualStyle}, ${params.prompt}, scene ${num}, dramatic natural rim lighting, 35mm editorial cinema lens, high contrast texture`,
+      visualDescription: `${params.visualStyle} ${angleCue} framing key subject in ${params.aspectRatio} format with ${lightCue}.`,
+      imagePrompt: `${angleCue} of ${params.prompt.slice(0, 220)}, beat ${num}, ${params.visualStyle}, ${lightCue}, 35mm editorial cinema lens, unique composition`,
       videoPrompt: `Subtle cinematic camera movement (${cameras[idx % cameras.length]}) across ${params.title} environment with natural atmospheric motion`,
       cameraMovement: cameras[idx % cameras.length],
-      lightingNotes: 'Golden-blue volumetric key light with soft shadow roll-off',
+      lightingNotes: lightCue,
       transitionType: transitions[idx % transitions.length],
       textOverlay: num === 1 ? params.title.split(/\s+/).slice(0, 4).join(' ').toUpperCase() : `0${num} · SEQUENCE`,
     };
@@ -289,18 +309,132 @@ export function buildEverypixelAuthHeaders(cfg: ReturnType<typeof getServerEnvCo
   return Array.from(new Set(headers));
 }
 
+const SCENE_CAMERA_VARIATIONS = [
+  'wide establishing composition',
+  'close-up tactile framing',
+  'low-angle dramatic perspective',
+  'atmospheric overhead depth',
+  'clean editorial three-quarter angle',
+  'shallow depth-of-field subject focus',
+];
+
+async function tryPexelsImageCandidate(params: {
+  apiKey: string;
+  query: string;
+  aspectRatio: string;
+  sceneIdx: number;
+  excludeSet: Set<string>;
+}): Promise<string | null> {
+  const orientation =
+    params.aspectRatio === '9:16'
+      ? 'portrait'
+      : params.aspectRatio === '1:1'
+      ? 'square'
+      : 'landscape';
+
+  const basePage = 1 + Math.floor(params.sceneIdx / 6);
+  for (const pageOffset of [0, 1]) {
+    const page = basePage + pageOffset;
+    const res = await fetch(
+      `https://api.pexels.com/v1/search?query=${encodeURIComponent(params.query)}&orientation=${orientation}&per_page=15&page=${page}`,
+      {
+        headers: { Authorization: params.apiKey },
+        signal: AbortSignal.timeout(6500),
+      }
+    ).catch(() => null);
+    if (!res?.ok) continue;
+
+    const data = await res.json().catch(() => null);
+    const photos: Array<{ src?: { large2x?: string; large?: string } }> = Array.isArray(data?.photos)
+      ? data.photos
+      : [];
+    if (photos.length === 0) continue;
+
+    for (let i = 0; i < photos.length; i++) {
+      const candidate = photos[(params.sceneIdx + i) % photos.length];
+      const url = candidate?.src?.large2x || candidate?.src?.large;
+      if (url && !params.excludeSet.has(url)) {
+        return url;
+      }
+    }
+  }
+  return null;
+}
+
+async function tryLeonardoImageCandidate(params: {
+  apiKey: string;
+  prompt: string;
+  aspectRatio: string;
+  excludeSet: Set<string>;
+}): Promise<string | null> {
+  const dims =
+    params.aspectRatio === '9:16'
+      ? { width: 576, height: 1024 }
+      : params.aspectRatio === '1:1'
+      ? { width: 768, height: 768 }
+      : { width: 1024, height: 576 };
+
+  const createRes = await fetch('https://cloud.leonardo.ai/api/rest/v1/generations', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${params.apiKey.trim()}`,
+    },
+    signal: AbortSignal.timeout(9000),
+    body: JSON.stringify({
+      prompt: params.prompt.slice(0, 900),
+      width: dims.width,
+      height: dims.height,
+      num_images: 1,
+      alchemy: false,
+    }),
+  }).catch(() => null);
+
+  if (!createRes?.ok) return null;
+  const createData = await createRes.json().catch(() => null);
+  const generationId = createData?.sdGenerationJob?.generationId;
+  if (!generationId) return null;
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await new Promise((r) => setTimeout(r, 1800));
+    const pollRes = await fetch(
+      `https://cloud.leonardo.ai/api/rest/v1/generations/${encodeURIComponent(generationId)}`,
+      {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${params.apiKey.trim()}`,
+        },
+        signal: AbortSignal.timeout(4500),
+      }
+    ).catch(() => null);
+    if (pollRes?.ok) {
+      const pollData = await pollRes.json().catch(() => null);
+      const generatedUrl = pollData?.generations_by_pk?.generated_images?.[0]?.url;
+      if (generatedUrl && !params.excludeSet.has(generatedUrl)) {
+        return generatedUrl;
+      }
+      if (pollData?.generations_by_pk?.status === 'FAILED') {
+        break;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Agent 5 — Real Image Generation via:
- * 1. Cloudflare Workers AI FREE tier (`@cf/black-forest-labs/flux-1-schnell` + SDXL fallback)
- * 2. Leonardo AI (`LEONARDO_API_KEY`)
- * 3. Pexels Editorial Photography (`PEXELS_API_KEY`)
- * 4. Curated studio reference fallback
+ * 1. Cloudflare Workers AI FREE tier (`@cf/black-forest-labs/flux-1-schnell` + SDXL fallback with unique per-call seeds)
+ * 2. Leonardo AI (`LEONARDO_API_KEY`) & Pexels Editorial Photography (`PEXELS_API_KEY`) with deduplication
+ * 3. Honest curated studio reference fallback (marked `isFallback: true`)
  */
 export async function generateSceneImageAsset(params: {
   prompt: string;
   aspectRatio: string;
   fallbackIndex?: number;
   preferFastStock?: boolean;
+  seed?: number;
+  excludeUrls?: string[];
 }): Promise<{ imageUrl: string; providerUsed: string; modelUsed: string; latencyMs: number; isFallback?: boolean }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
@@ -308,6 +442,13 @@ export async function generateSceneImageAsset(params: {
     ? params.aspectRatio
     : '16:9';
   const sceneIdx = Math.max(0, params.fallbackIndex ?? 0);
+  const excludeSet = new Set((params.excludeUrls || []).filter(Boolean));
+  const randomSeed =
+    typeof params.seed === 'number' && Number.isFinite(params.seed)
+      ? Math.max(1, Math.round(params.seed))
+      : Math.floor(Math.random() * 2147483640) + 1 + sceneIdx * 97;
+  const framingCue = SCENE_CAMERA_VARIATIONS[sceneIdx % SCENE_CAMERA_VARIATIONS.length];
+  const enrichedPrompt = `${params.prompt.slice(0, 780)}, ${framingCue}, aspect ratio ${validRatio}, distinct visual frame, high detail`;
 
   // 1. FREE AI Image Generation via Cloudflare Workers AI (CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID)
   if (cfg.cloudflare.workersAiConfigured && cfg.cloudflare.apiToken && cfg.cloudflare.accountId) {
@@ -315,52 +456,62 @@ export async function generateSceneImageAsset(params: {
     const apiToken = cfg.cloudflare.apiToken.trim();
     const primaryModel = cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
 
-    // 1a. Primary fast free model: FLUX.1-schnell (returns JSON { result: { image: base64 } })
-    try {
-      const cfRes = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${primaryModel}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiToken}`,
-            'Content-Type': 'application/json',
-          },
-          signal: AbortSignal.timeout(15000),
-          body: JSON.stringify({
-            prompt: `${params.prompt.slice(0, 850)}, aspect ratio ${validRatio}, high detail`,
-            steps: 4,
-          }),
-        }
-      );
+    // 1a. Primary fast free model: FLUX.1-schnell (with unique seed + 1 transient retry on 429/5xx)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const cfRes = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${primaryModel}`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiToken}`,
+              'Content-Type': 'application/json',
+            },
+            signal: AbortSignal.timeout(25000),
+            body: JSON.stringify({
+              prompt: enrichedPrompt,
+              steps: 4,
+              seed: randomSeed + attempt,
+            }),
+          }
+        );
 
-      if (cfRes.ok) {
-        const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
-        if (contentType.includes('application/json')) {
-          const cfData = await cfRes.json();
-          const b64Image = cfData?.result?.image;
-          if (typeof b64Image === 'string' && b64Image.length > 64) {
-            return {
-              imageUrl: `data:image/jpeg;base64,${b64Image}`,
-              providerUsed: 'cloudflare_workers_ai',
-              modelUsed: primaryModel,
-              latencyMs: Date.now() - start,
-            };
+        if (cfRes.ok) {
+          const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
+          if (contentType.includes('application/json')) {
+            const cfData = await cfRes.json();
+            const b64Image = cfData?.result?.image;
+            if (typeof b64Image === 'string' && b64Image.length > 64) {
+              return {
+                imageUrl: `data:image/jpeg;base64,${b64Image}`,
+                providerUsed: 'cloudflare_workers_ai',
+                modelUsed: primaryModel,
+                latencyMs: Date.now() - start,
+              };
+            }
+          } else if (contentType.includes('image/')) {
+            const arrBuf = await cfRes.arrayBuffer();
+            if (arrBuf.byteLength > 256) {
+              const mime = contentType.split(';')[0].trim() || 'image/png';
+              return {
+                imageUrl: `data:${mime};base64,${Buffer.from(arrBuf).toString('base64')}`,
+                providerUsed: 'cloudflare_workers_ai',
+                modelUsed: primaryModel,
+                latencyMs: Date.now() - start,
+              };
+            }
           }
-        } else if (contentType.includes('image/')) {
-          const arrBuf = await cfRes.arrayBuffer();
-          if (arrBuf.byteLength > 256) {
-            const mime = contentType.split(';')[0].trim() || 'image/png';
-            return {
-              imageUrl: `data:${mime};base64,${Buffer.from(arrBuf).toString('base64')}`,
-              providerUsed: 'cloudflare_workers_ai',
-              modelUsed: primaryModel,
-              latencyMs: Date.now() - start,
-            };
-          }
+        } else if ((cfRes.status === 429 || cfRes.status >= 500) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 850));
+          continue;
+        }
+        break;
+      } catch {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
         }
       }
-    } catch {
-      // Try SDXL Workers AI fallback next
     }
 
     // 1b. Secondary free Cloudflare Workers AI model: Stable Diffusion XL Base 1.0 (returns binary PNG)
@@ -374,10 +525,11 @@ export async function generateSceneImageAsset(params: {
             Authorization: `Bearer ${apiToken}`,
             'Content-Type': 'application/json',
           },
-          signal: AbortSignal.timeout(15000),
+          signal: AbortSignal.timeout(25000),
           body: JSON.stringify({
-            prompt: params.prompt.slice(0, 850),
+            prompt: enrichedPrompt,
             num_steps: 16,
+            seed: randomSeed + 31,
           }),
         }
       );
@@ -393,109 +545,82 @@ export async function generateSceneImageAsset(params: {
         }
       }
     } catch {
-      // Fall through to Leonardo AI / Pexels
-    }
-  }
-
-  // 2. Live Leonardo AI REST API v1 when LEONARDO_API_KEY is configured
-  if (!params.preferFastStock && cfg.leonardo.configured && cfg.leonardo.apiKey) {
-    try {
-      const dims =
-        validRatio === '9:16'
-          ? { width: 576, height: 1024 }
-          : validRatio === '1:1'
-          ? { width: 768, height: 768 }
-          : { width: 1024, height: 576 };
-
-      const createRes = await fetch('https://cloud.leonardo.ai/api/rest/v1/generations', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Bearer ${cfg.leonardo.apiKey.trim()}`,
-        },
-        signal: AbortSignal.timeout(8000),
-        body: JSON.stringify({
-          prompt: params.prompt.slice(0, 900),
-          width: dims.width,
-          height: dims.height,
-          num_images: 1,
-          alchemy: false,
-        }),
-      });
-
-      if (createRes.ok) {
-        const createData = await createRes.json();
-        const generationId = createData?.sdGenerationJob?.generationId;
-        if (generationId) {
-          // Bounded poll (max 5 attempts x 1.8s = 9s)
-          for (let attempt = 0; attempt < 5; attempt++) {
-            await new Promise((r) => setTimeout(r, 1800));
-            const pollRes = await fetch(
-              `https://cloud.leonardo.ai/api/rest/v1/generations/${encodeURIComponent(generationId)}`,
-              {
-                headers: {
-                  Accept: 'application/json',
-                  Authorization: `Bearer ${cfg.leonardo.apiKey.trim()}`,
-                },
-                signal: AbortSignal.timeout(4500),
-              }
-            );
-            if (pollRes.ok) {
-              const pollData = await pollRes.json();
-              const generatedUrl =
-                pollData?.generations_by_pk?.generated_images?.[0]?.url;
-              if (generatedUrl) {
-                return {
-                  imageUrl: generatedUrl,
-                  providerUsed: 'leonardo_ai',
-                  modelUsed: 'leonardo-rest-v1',
-                  latencyMs: Date.now() - start,
-                };
-              }
-              if (pollData?.generations_by_pk?.status === 'FAILED') {
-                break;
-              }
-            }
-          }
-        }
-      }
-    } catch {
-      // Fall through to Pexels
+      // Fall through to Pexels / Leonardo AI
     }
   }
 
   const cleanQuery = buildVisualSearchQuery(params.prompt);
 
-  // 2. Live Pexels Editorial Photography (PEXELS_API_KEY) — unique photo per scene index
-  if (cfg.pexels.configured && cfg.pexels.apiKey) {
-    try {
-      const orientation = validRatio === '9:16' ? 'portrait' : validRatio === '1:1' ? 'square' : 'landscape';
-      const res = await fetch(
-        `https://api.pexels.com/v1/search?query=${encodeURIComponent(cleanQuery)}&orientation=${orientation}&per_page=8`,
-        {
-          headers: { Authorization: cfg.pexels.apiKey },
-          signal: AbortSignal.timeout(4500),
-        }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const photos: Array<{ src?: { large2x?: string; large?: string } }> = Array.isArray(data.photos)
-          ? data.photos
-          : [];
-        const picked = photos[sceneIdx % Math.max(1, photos.length)];
-        const photoUrl = picked?.src?.large2x || picked?.src?.large;
-        if (photoUrl) {
-          return {
-            imageUrl: photoUrl,
-            providerUsed: 'pexels',
-            modelUsed: 'pexels-v1-editorial',
-            latencyMs: Date.now() - start,
-          };
-        }
+  // 2. When preferFastStock is set, try Pexels first then Leonardo; otherwise Leonardo first then Pexels
+  if (params.preferFastStock) {
+    if (cfg.pexels.configured && cfg.pexels.apiKey) {
+      const photoUrl = await tryPexelsImageCandidate({
+        apiKey: cfg.pexels.apiKey,
+        query: cleanQuery,
+        aspectRatio: validRatio,
+        sceneIdx,
+        excludeSet,
+      });
+      if (photoUrl) {
+        return {
+          imageUrl: photoUrl,
+          providerUsed: 'pexels',
+          modelUsed: 'pexels-v1-editorial',
+          latencyMs: Date.now() - start,
+        };
       }
-    } catch {
-      // Fall through to studio reference vault
+    }
+
+    if (cfg.leonardo.configured && cfg.leonardo.apiKey) {
+      const leoUrl = await tryLeonardoImageCandidate({
+        apiKey: cfg.leonardo.apiKey,
+        prompt: enrichedPrompt,
+        aspectRatio: validRatio,
+        excludeSet,
+      });
+      if (leoUrl) {
+        return {
+          imageUrl: leoUrl,
+          providerUsed: 'leonardo_ai',
+          modelUsed: 'leonardo-rest-v1',
+          latencyMs: Date.now() - start,
+        };
+      }
+    }
+  } else {
+    if (cfg.leonardo.configured && cfg.leonardo.apiKey) {
+      const leoUrl = await tryLeonardoImageCandidate({
+        apiKey: cfg.leonardo.apiKey,
+        prompt: enrichedPrompt,
+        aspectRatio: validRatio,
+        excludeSet,
+      });
+      if (leoUrl) {
+        return {
+          imageUrl: leoUrl,
+          providerUsed: 'leonardo_ai',
+          modelUsed: 'leonardo-rest-v1',
+          latencyMs: Date.now() - start,
+        };
+      }
+    }
+
+    if (cfg.pexels.configured && cfg.pexels.apiKey) {
+      const photoUrl = await tryPexelsImageCandidate({
+        apiKey: cfg.pexels.apiKey,
+        query: cleanQuery,
+        aspectRatio: validRatio,
+        sceneIdx,
+        excludeSet,
+      });
+      if (photoUrl) {
+        return {
+          imageUrl: photoUrl,
+          providerUsed: 'pexels',
+          modelUsed: 'pexels-v1-editorial',
+          latencyMs: Date.now() - start,
+        };
+      }
     }
   }
 

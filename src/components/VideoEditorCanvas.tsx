@@ -45,6 +45,7 @@ export interface SceneItem {
   qaScore: number;
   qaNotes: string;
   retryCount: number;
+  providerUsed?: string;
 }
 
 interface VideoEditorProps {

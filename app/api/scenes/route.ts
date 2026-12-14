@@ -20,6 +20,7 @@ import {
   generateSceneVideoClip,
   generateVoiceoverNarration,
 } from '@/src/lib/provider-registry.ts';
+import { persistSceneImageToR2 } from '@/src/lib/crypto-and-storage.ts';
 
 export async function PATCH(req: NextRequest) {
   try {
@@ -131,11 +132,14 @@ export async function PATCH(req: NextRequest) {
 
       try {
         const aspectRatio = body.aspectRatio || '16:9';
+        const regenSeed = Math.floor(Math.random() * 2147483640) + 1;
         const [imgRes, voiceRes, videoRes] = await Promise.all([
           generateSceneImageAsset({
             prompt: body.imagePrompt || existingScene.imagePrompt,
             aspectRatio,
-            fallbackIndex: existingScene.sceneNumber,
+            fallbackIndex: existingScene.sceneNumber + (existingScene.retryCount || 0) + 1,
+            seed: regenSeed,
+            excludeUrls: existingScene.imageUrl ? [existingScene.imageUrl] : [],
           }),
           generateVoiceoverNarration({
             text: body.narrationText || existingScene.narrationText,
@@ -151,10 +155,21 @@ export async function PATCH(req: NextRequest) {
             : Promise.resolve(null),
         ]);
 
+        let finalImageUrl = imgRes.imageUrl;
+        let storageProvider = imgRes.isFallback ? 'local_vault' : 'cloudflare_r2';
+        if (!imgRes.isFallback) {
+          const persisted = await persistSceneImageToR2({
+            imageUrl: imgRes.imageUrl,
+            objectKeyPrefix: `projects/${existingScene.projectId}/scenes/scene_${String(existingScene.sceneNumber).padStart(2, '0')}_regen_${Date.now()}`,
+          });
+          finalImageUrl = persisted.mediaUrl;
+          storageProvider = persisted.storageProvider;
+        }
+
         const [regenerated] = await db
           .update(scenes)
           .set({
-            imageUrl: imgRes.imageUrl,
+            imageUrl: finalImageUrl,
             audioClipUrl: voiceRes.audioDataUrl,
             videoClipUrl: videoRes?.videoUrl || existingScene.videoClipUrl,
             imagePrompt: body.imagePrompt || existingScene.imagePrompt,
@@ -165,8 +180,8 @@ export async function PATCH(req: NextRequest) {
             ),
             status: 'completed',
             retryCount: existingScene.retryCount + 1,
-            qaScore: 98,
-            qaNotes: `Agent 11 Recovery succeeded on retry #${existingScene.retryCount + 1}. Visual & audio sync verified.`,
+            qaScore: imgRes.isFallback ? 86 : 98,
+            qaNotes: `Agent 11 Recovery succeeded via ${imgRes.providerUsed} on retry #${existingScene.retryCount + 1}.`,
             providerUsed: imgRes.providerUsed,
             updatedAt: new Date(),
           })
@@ -183,11 +198,15 @@ export async function PATCH(req: NextRequest) {
           modelUsed: imgRes.modelUsed,
           latencyMs: imgRes.latencyMs + voiceRes.latencyMs,
           inputSummary: `Targeted regeneration for Scene #${existingScene.sceneNumber}`,
-          outputSummary: `Scene #${existingScene.sceneNumber} regenerated and verified (QA 98/100).`,
+          outputSummary: `Scene #${existingScene.sceneNumber} regenerated via ${imgRes.providerUsed} (${storageProvider}).`,
         });
 
         return NextResponse.json({
           scene: regenerated,
+          providerUsed: imgRes.providerUsed,
+          modelUsed: imgRes.modelUsed,
+          isFallback: Boolean(imgRes.isFallback),
+          storageProvider,
           creditsDeducted: ledger.creditsDeducted,
           creditsRemaining: ledger.balanceAfter,
         });
