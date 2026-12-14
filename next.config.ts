@@ -17,6 +17,7 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     optimizePackageImports: ['lucide-react'],
+    devtoolSegmentExplorer: false,
   },
   eslint: {
     ignoreDuringBuilds: true,
@@ -36,12 +37,6 @@ const nextConfig: NextConfig = {
       {
         protocol: 'https',
         hostname: 'images.pexels.com',
-        port: '',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: 'cdn.pixabay.com',
         port: '',
         pathname: '/**',
       },
@@ -86,6 +81,8 @@ const nextConfig: NextConfig = {
     if (dev) {
       // Avoid 11MB+ eval-source-map bundles that stall preview iframe loading over proxy
       config.devtool = false;
+      // Keep dev webpack cache in memory so next build / container restarts never corrupt client manifests
+      config.cache = {type: 'memory'};
     }
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modify—file watching is disabled to prevent flickering during agent edits.

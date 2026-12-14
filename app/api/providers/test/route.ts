@@ -10,6 +10,7 @@ import { db } from '@/src/db/index.ts';
 import { sql } from 'drizzle-orm';
 import { S3Client, HeadBucketCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { encryptOAuthToken, decryptOAuthToken, generateSignedMediaUrl } from '@/src/lib/crypto-and-storage.ts';
+import { buildEverypixelAuthHeaders, verifyVideoGenAccount } from '@/src/lib/provider-registry.ts';
 
 export interface ProviderTestResult {
   id: string;
@@ -452,65 +453,107 @@ export async function POST(req: NextRequest) {
       }
     ),
 
-    // 11. Stock Media Providers (Pexels, Pixabay, Everypixel)
+    // 10b. Everypixel Labs AI Video Generation (Bearer / Basic auth against /v1/status)
+    withTiming(
+      {
+        id: 'everypixel_video',
+        name: 'Everypixel Labs AI Video Generator',
+        envKeys: ['EVERYPIXEL_API_KEY', 'EVERYPIXEL_VIDEO_MODEL'],
+      },
+      async () => {
+        if (!cfg.everypixel.configured) {
+          return {
+            configured: false,
+            connected: false,
+            details: 'EVERYPIXEL_API_KEY not configured',
+          };
+        }
+        const authHeaders = buildEverypixelAuthHeaders(cfg);
+        let lastStatus = 401;
+        let lastBody = '';
+        for (const authHeader of authHeaders) {
+          const r = await fetch(
+            'https://api.everypixel.com/v1/status?task_id=00000000-0000-0000-0000-000000000000',
+            {
+              headers: {
+                Authorization: authHeader,
+                Accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(6000),
+            }
+          );
+          lastStatus = r.status;
+          if (r.status !== 401 && r.status !== 403) {
+            return {
+              configured: true,
+              connected: true,
+              httpStatus: r.status,
+              details: `Everypixel Labs Video API authenticated (${cfg.everypixel.videoModel} · HTTP ${r.status})`,
+            };
+          }
+          lastBody = await r.text().catch(() => '');
+        }
+        return {
+          configured: true,
+          connected: false,
+          httpStatus: lastStatus,
+          details: `Everypixel Labs authentication failed (HTTP ${lastStatus})`,
+          error: lastBody.slice(0, 120),
+        };
+      }
+    ),
+
+    // 10c. VideoGen Script-to-Video API (GET /v1/me equivalent of videogen account get-me)
+    withTiming(
+      {
+        id: 'videogen',
+        name: 'VideoGen Script-to-Video & AI Motion',
+        envKeys: ['VIDEOGEN_API_KEY', 'VIDEOGEN_BASE_URL'],
+      },
+      async () => {
+        const res = await verifyVideoGenAccount();
+        if (!res.configured) {
+          return {
+            configured: false,
+            connected: false,
+            details: 'VIDEOGEN_API_KEY not configured (Smart Mix rotating Everypixel + FLUX + Stock)',
+          };
+        }
+        return {
+          configured: true,
+          connected: res.connected,
+          httpStatus: res.httpStatus,
+          details: res.connected
+            ? `VideoGen API authenticated via GET /v1/me (${res.accountSummary})`
+            : `VideoGen /v1/me returned HTTP ${res.httpStatus || 'error'}`,
+          error: res.error,
+        };
+      }
+    ),
+
+    // 11. Stock Media Providers (Pexels)
     withTiming(
       {
         id: 'stock_media_providers',
-        name: 'Pexels / Pixabay / Everypixel Stock',
-        envKeys: ['PEXELS_API_KEY', 'PIXABAY_API_KEY', 'EVERYPIXEL_API_KEY'],
+        name: 'Pexels Stock Media',
+        envKeys: ['PEXELS_API_KEY'],
       },
       async () => {
-        const results: string[] = [];
-        const notes: string[] = [];
-        let anyOk = false;
-
-        if (cfg.pexels.configured && cfg.pexels.apiKey) {
-          const r = await fetch('https://api.pexels.com/v1/search?query=cinema&per_page=1', {
-            headers: { Authorization: cfg.pexels.apiKey.trim() },
-          });
-          if (r.ok) {
-            anyOk = true;
-            results.push('Pexels: OK (HTTP 200)');
-          } else {
-            notes.push(`Pexels: HTTP ${r.status}`);
-          }
+        if (!cfg.pexels.configured || !cfg.pexels.apiKey) {
+          return {
+            configured: false,
+            connected: false,
+            details: 'PEXELS_API_KEY not configured',
+          };
         }
-
-        if (cfg.pixabay.configured && cfg.pixabay.apiKey) {
-          // Pixabay requires per_page between 3 and 200
-          const r = await fetch(
-            `https://pixabay.com/api/?key=${encodeURIComponent(cfg.pixabay.apiKey.trim())}&q=cinema&image_type=photo&per_page=3`
-          );
-          if (r.ok) {
-            anyOk = true;
-            results.push('Pixabay: OK (HTTP 200)');
-          } else {
-            const errBody = await r.text();
-            notes.push(`Pixabay: HTTP ${r.status} (${errBody.slice(0, 50)})`);
-          }
-        }
-
-        if (cfg.everypixel.configured && cfg.everypixel.apiKey) {
-          const rawKey = cfg.everypixel.apiKey.trim();
-          const authHeader = rawKey.includes(':')
-            ? `Basic ${Buffer.from(rawKey).toString('base64')}`
-            : `Basic ${Buffer.from(`${rawKey}:`).toString('base64')}`;
-          const r = await fetch('https://api.everypixel.com/v1/keywords?url=https://picsum.photos/200', {
-            headers: { Authorization: authHeader },
-          });
-          if (r.ok) {
-            anyOk = true;
-            results.push('Everypixel: OK (HTTP 200)');
-          } else {
-            notes.push(`Everypixel: HTTP ${r.status}`);
-          }
-        }
-
+        const r = await fetch('https://api.pexels.com/v1/search?query=cinema&per_page=1', {
+          headers: { Authorization: cfg.pexels.apiKey.trim() },
+        });
         return {
-          configured: cfg.pexels.configured || cfg.pixabay.configured || cfg.everypixel.configured,
-          connected: anyOk,
-          httpStatus: anyOk ? 200 : 401,
-          details: [...results, ...notes].join(' · ') || 'No stock providers configured',
+          configured: true,
+          connected: r.ok,
+          httpStatus: r.status,
+          details: r.ok ? 'Pexels: OK (HTTP 200)' : `Pexels returned HTTP ${r.status}`,
         };
       }
     ),
@@ -521,6 +564,7 @@ export async function POST(req: NextRequest) {
         id: 'youtube_publishing',
         name: 'YouTube Data API v3 & AES-256-GCM Vault',
         envKeys: [
+          'YOUTUBE_API_KEY',
           'GOOGLE_YOUTUBE_API_KEY',
           'GOOGLE_OAUTH_CLIENT_ID',
           'GOOGLE_OAUTH_CLIENT_SECRET',
@@ -528,22 +572,26 @@ export async function POST(req: NextRequest) {
         ],
       },
       async () => {
-        if (!cfg.youtube.configured || !cfg.youtube.apiKey) {
+        if (!cfg.youtube.dataApiConfigured || !cfg.youtube.apiKey) {
           return {
             configured: false,
             connected: false,
-            details: 'YouTube API or OAuth credentials missing',
+            details: 'YOUTUBE_API_KEY (or GOOGLE_YOUTUBE_API_KEY) not configured',
           };
         }
 
-        let cryptoStatus = 'AES-256-GCM verified';
-        try {
-          const sample = 'ya29.storyframe_oauth_token_verification';
-          const enc = encryptOAuthToken(sample);
-          const dec = decryptOAuthToken(enc);
-          if (dec !== sample) throw new Error('Decrypted token mismatch');
-        } catch (e: unknown) {
-          cryptoStatus = `Encryption key error: ${e instanceof Error ? e.message : String(e)}`;
+        const hasOAuth = Boolean(cfg.youtube.clientId && cfg.youtube.clientSecret);
+        let cryptoStatus = 'OAuth vault optional';
+        if (hasOAuth || cfg.youtube.encryptionKey) {
+          try {
+            const sample = 'ya29.storyframe_oauth_token_verification';
+            const enc = encryptOAuthToken(sample);
+            const dec = decryptOAuthToken(enc);
+            if (dec !== sample) throw new Error('Decrypted token mismatch');
+            cryptoStatus = 'AES-256-GCM verified';
+          } catch (e: unknown) {
+            cryptoStatus = `Encryption key error: ${e instanceof Error ? e.message : String(e)}`;
+          }
         }
 
         const ytRes = await fetch(
@@ -551,15 +599,17 @@ export async function POST(req: NextRequest) {
         );
         const ytData = await ytRes.json().catch(() => ({}));
         const catCount = Array.isArray(ytData.items) ? ytData.items.length : 0;
-        const hasOAuth = Boolean(cfg.youtube.clientId && cfg.youtube.clientSecret);
+        const oauthStatus = hasOAuth
+          ? 'OAuth publishing ready'
+          : 'Trend evidence ready (OAuth publishing optional)';
 
         return {
           configured: true,
-          connected: ytRes.ok && hasOAuth,
+          connected: ytRes.ok,
           httpStatus: ytRes.status,
           details: ytRes.ok
-            ? `YouTube v3 OK (${catCount} US categories) · OAuth Client ready · ${cryptoStatus}`
-            : `YouTube v3 returned HTTP ${ytRes.status} · ${cryptoStatus}`,
+            ? `YouTube Data API v3 OK (${catCount} US categories) · ${oauthStatus} · ${cryptoStatus}`
+            : `YouTube Data API v3 returned HTTP ${ytRes.status} · ${cryptoStatus}`,
           error: ytRes.ok ? undefined : JSON.stringify(ytData.error?.message || ytData),
         };
       }

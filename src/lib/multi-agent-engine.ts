@@ -11,9 +11,16 @@ import {
   renderJobs,
   publishingJobs,
   projectVersions,
+  userSettings,
 } from '../db/schema.ts';
 import { eq } from 'drizzle-orm';
 import { calculateScenePlan, buildCaptionCues } from './scene-planner.ts';
+import { getServerEnvConfig } from './env-config.ts';
+import {
+  planSmartMixedVideoScenes,
+  type VideoGenVisualPacing,
+  type VideoRoutingMode,
+} from './smart-video-router.ts';
 import {
   runOrchestrationReasoning,
   generateSceneImageAsset,
@@ -38,6 +45,11 @@ export interface ProductionRunInput {
   targetPlatform: string;
   voiceName?: string;
   generateLiveAssets?: boolean;
+  videoRoutingMode?: VideoRoutingMode;
+  budgetCapUsd?: number;
+  visualPacing?: VideoGenVisualPacing;
+  convertImagesToVideos?: boolean;
+  customAiStyle?: string;
 }
 
 /**
@@ -72,8 +84,8 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     })
     .returning();
 
-  // Bound LLM scene descriptions to up to 12 distinct key scenes (expanding proportionally for 5-15 min long-form)
-  const keyScenesToPrompt = Math.min(plan.sceneCount, 8);
+  // Bound LLM scene descriptions up to 12 scenes so 60s (10-scene) videos get bespoke narration for every scene
+  const keyScenesToPrompt = Math.min(plan.sceneCount, 12);
   const [orchestration, viralPlanResult] = await Promise.all([
     runOrchestrationReasoning({
       title: input.title,
@@ -255,7 +267,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
   });
 
   // Agents 5, 6 & 7 — Live Full-Production Multi-Scene Generation in parallel batches of 4
-  // Uses ONLY external credentials: Leonardo AI, Pexels, Pixabay, ElevenLabs (zero Gemini)
+  // Uses ONLY external credentials: Leonardo AI, Pexels, ElevenLabs, VideoGen (zero Gemini)
   const imageProvidersUsed = new Set<string>();
   const videoProvidersUsed = new Set<string>();
   const voiceProvidersUsed = new Set<string>();
@@ -274,7 +286,40 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     voiceProvider: string;
   }> = new Array(sceneDrafts.length);
 
-  const batchSize = 4;
+  // Compute Smart Budget-Aware Scene Mix & Provider Rotation Plan (VideoGen + Everypixel + FLUX + Pexels)
+  const [settingsRow] = await db
+    .select({
+      maxBudgetPerProjectUsd: userSettings.maxBudgetPerProjectUsd,
+      preferredVideoProvider: userSettings.preferredVideoProvider,
+    })
+    .from(userSettings)
+    .where(eq(userSettings.userUid, input.userUid))
+    .limit(1);
+
+  const envCfg = getServerEnvConfig();
+  const effectiveBudgetCap =
+    Number(input.budgetCapUsd) > 0
+      ? Number(input.budgetCapUsd)
+      : Number(settingsRow?.maxBudgetPerProjectUsd || 15.0);
+  const effectiveRoutingMode =
+    input.videoRoutingMode || settingsRow?.preferredVideoProvider || 'smart_mix';
+
+  const smartMixPlan = planSmartMixedVideoScenes({
+    sceneCount: sceneDrafts.length,
+    budgetCapUsd: effectiveBudgetCap,
+    qualityTier: input.qualityTier,
+    routingMode: effectiveRoutingMode,
+    available: {
+      videogen: envCfg.videogen.configured,
+      everypixel: envCfg.everypixel.configured,
+      cloudflareAi: envCfg.cloudflare.workersAiConfigured,
+      leonardo: envCfg.leonardo.configured,
+      pexels: envCfg.pexels.configured,
+    },
+    rotationSeed: project.id,
+  });
+
+  const batchSize = 2;
   for (let offset = 0; offset < sceneDrafts.length; offset += batchSize) {
     const batch = sceneDrafts.slice(offset, offset + batchSize);
     const results = await Promise.all(
@@ -291,22 +336,31 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
           };
         }
 
+        const slot = smartMixPlan.slots[draft.idx];
+        const styledPrompt = input.customAiStyle
+          ? `${draft.imagePrompt || `${input.visualStyle} ${input.title}`}. Style direction: ${input.customAiStyle}`
+          : draft.imagePrompt || `${input.visualStyle} ${input.title}`;
+
         const [imgRes, vidRes, voiceRes] = await Promise.all([
           generateSceneImageAsset({
-            prompt: draft.imagePrompt || `${input.visualStyle} ${input.title}`,
+            prompt: styledPrompt,
             aspectRatio: input.aspectRatio,
             fallbackIndex: draft.idx,
-            // Cloudflare Workers AI (FREE FLUX.1-schnell) runs on ALL scenes; Leonardo AI fallback runs on opening scenes (0..2)
-            preferFastStock: draft.idx >= 3,
+            preferFastStock: slot ? slot.preferFastStock : draft.idx >= 3,
           }),
           generateSceneVideoClip({
-            prompt: `${draft.title} ${draft.videoPrompt || draft.imagePrompt}`,
+            prompt: `${draft.title} ${draft.videoPrompt || styledPrompt}`,
             aspectRatio: input.aspectRatio,
             durationSec: draft.durationSec,
             sceneIndex: draft.idx,
-            // Invoke Everypixel AI Video Generation on opening hook scenes (0..1) with bounded interactive polling; Pexels/Pixabay HD MP4 handles instant multi-scene coverage
-            enableEverypixelVideo: draft.idx < 2,
+            enableVideoGen: slot ? slot.enableVideoGen : false,
+            maxVideoGenPolls: 4,
+            enableEverypixelVideo: slot ? slot.enableEverypixel : draft.idx < 2,
             maxEverypixelPolls: 3,
+            preferredVideoProvider: slot ? slot.videoChoice : undefined,
+            aiStyle: input.customAiStyle,
+            visualPacing: input.visualPacing || 'MEDIUM',
+            convertImagesToVideos: input.convertImagesToVideos !== false,
           }),
           generateVoiceoverNarration({
             text: draft.narrationText,
@@ -460,14 +514,14 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       agentNumber: 5,
       agentName: 'Agent 5 — Image Generation Agent',
       responsibility:
-        'Generates free custom AI keyframes via Cloudflare Workers AI (FLUX.1-schnell) with Leonardo AI / Pexels / Pixabay fallback.',
+        'Generates free custom AI keyframes via Cloudflare Workers AI (FLUX.1-schnell) with Leonardo AI / Pexels fallback.',
       status: 'completed',
       providerUsed: primaryImageProvider,
       modelUsed: imageProvidersUsed.has('cloudflare_workers_ai')
         ? '@cf/black-forest-labs/flux-1-schnell'
         : imageProvidersUsed.has('leonardo_ai')
         ? 'leonardo-rest-v1 + stock-hd'
-        : 'pexels-v1 / pixabay-v1',
+        : 'pexels-v1',
       latencyMs: Math.max(250, Math.round(imageLatencyTotal / Math.max(1, insertedScenes.length))),
       inputSummary: `${insertedScenes.length} scene prompts in ${input.aspectRatio}`,
       outputSummary: `Synthesized ${insertedScenes.length} high-resolution scene keyframes via ${primaryImageProvider}.`,
@@ -478,18 +532,30 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       agentNumber: 6,
       agentName: 'Agent 6 — Video Motion & B-Roll Agent',
       responsibility:
-        'Generates AI video clips via Everypixel Labs (/v1/video_generate) and matches live HD MP4 B-Roll (Pexels / Pixabay) with FFmpeg motion vectors.',
+        'Smart Workflow rotates VideoGen (/v1/tools/generate-video-clip), Everypixel Labs, Pexels HD MP4 B-Roll, and FFmpeg motion within budget.',
       status: 'completed',
       providerUsed: primaryVideoProvider,
-      modelUsed: videoProvidersUsed.has('everypixel_video')
+      modelUsed: videoProvidersUsed.has('videogen')
+        ? 'videogen-script-to-video + smart-mix'
+        : videoProvidersUsed.has('everypixel_video')
         ? 'everypixel-kling-3 + hd-mp4'
         : liveVideoClipCount > 0
-        ? 'pexels-hd-mp4 / pixabay-hd-mp4'
+        ? 'pexels-hd-mp4'
         : 'ffmpeg-h264-zoompan',
       latencyMs: Math.max(250, Math.round(videoLatencyTotal / Math.max(1, insertedScenes.length))),
-      inputSummary: `Motion clips for ${insertedScenes.length} scenes (${input.aspectRatio})`,
-      outputSummary: `Generated/matched ${liveVideoClipCount}/${insertedScenes.length} live moving MP4 clips (${primaryVideoProvider}) with FFmpeg camera motion.`,
-      structuredOutputJson: { clipCount: insertedScenes.length, liveMp4Clips: liveVideoClipCount },
+      inputSummary: `Smart mix (${smartMixPlan.routingMode}, $${effectiveBudgetCap.toFixed(2)} cap) for ${insertedScenes.length} scenes`,
+      outputSummary: `Executed rotation (${smartMixPlan.rotationSummary}): ${liveVideoClipCount}/${insertedScenes.length} live moving clips (${primaryVideoProvider}).`,
+      structuredOutputJson: {
+        clipCount: insertedScenes.length,
+        liveMp4Clips: liveVideoClipCount,
+        smartMixPlan: {
+          routingMode: smartMixPlan.routingMode,
+          budgetCapUsd: smartMixPlan.budgetCapUsd,
+          totalEstimatedProjectCostUsd: smartMixPlan.totalEstimatedProjectCostUsd,
+          providerCounts: smartMixPlan.providerCounts,
+          budgetStretchActivated: smartMixPlan.budgetStretchActivated,
+        },
+      },
     },
     {
       projectId: project.id,
@@ -678,6 +744,15 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         ...payload.creativeBrief,
         viralPlan,
         viralMetadata,
+        smartVideoMix: {
+          routingMode: smartMixPlan.routingMode,
+          budgetCapUsd: smartMixPlan.budgetCapUsd,
+          totalEstimatedProjectCostUsd: smartMixPlan.totalEstimatedProjectCostUsd,
+          withinBudgetCap: smartMixPlan.withinBudgetCap,
+          budgetStretchActivated: smartMixPlan.budgetStretchActivated,
+          providerCounts: smartMixPlan.providerCounts,
+          rotationSummary: smartMixPlan.rotationSummary,
+        },
       },
       actualCostUsd: plan.estimatedCostUsd,
       thumbnailUrl: leadSceneImageUrl,
@@ -692,5 +767,6 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     plan,
     viralPlan,
     viralMetadata,
+    smartMixPlan,
   };
 }

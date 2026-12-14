@@ -11,10 +11,22 @@ import {
   refundCreditsOnFailure,
 } from '@/src/lib/credit-ledger.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
-import { generateVoiceoverNarration } from '@/src/lib/provider-registry.ts';
+import {
+  generateVoiceoverNarration,
+  alignAudioWithDeepgramNova2,
+} from '@/src/lib/provider-registry.ts';
+import { uploadMediaBufferToR2 } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, scenes, providerUsage } from '@/src/db/schema.ts';
 import { eq } from 'drizzle-orm';
+
+function decodeDataUriAudio(dataUri: string): { buffer: Buffer; mimeType: string; ext: string } | null {
+  const match = /^data:(audio\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUri.trim());
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase();
+  const ext = mimeType.includes('mpeg') || mimeType.includes('mp3') ? 'mp3' : 'wav';
+  return { buffer: Buffer.from(match[2], 'base64'), mimeType, ext };
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -65,14 +77,48 @@ export async function POST(req: NextRequest) {
     });
 
     try {
+      const durationSec = Number(body.durationSec) || 5;
       const result = await generateVoiceoverNarration({
         text,
         voiceName,
         stylePrompt,
-        durationSec: Number(body.durationSec) || 5,
+        durationSec,
       });
 
-      const objectKey = `vault/${decoded.uid}/audio/voice_${voiceName.toLowerCase()}_${Date.now()}.wav`;
+      const decodedAudio = decodeDataUriAudio(result.audioDataUrl);
+      const mimeType = decodedAudio?.mimeType || 'audio/mpeg';
+      const ext = decodedAudio?.ext || 'mp3';
+      const safeVoiceSlug = voiceName.toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'voice';
+      const objectKey = `vault/${decoded.uid}/audio/voice_${safeVoiceSlug}_${Date.now()}.${ext}`;
+
+      let mediaUrl = result.audioDataUrl;
+      let storageProvider: string = 'cloudflare_r2';
+      let sizeBytes = decodedAudio?.buffer.byteLength || 0;
+
+      // Upload real MP3/WAV buffer directly to Cloudflare R2 + run live Deepgram Nova-2 word alignment in parallel
+      const [uploadedR2, alignment] = await Promise.all([
+        decodedAudio && decodedAudio.buffer.byteLength > 0
+          ? uploadMediaBufferToR2({
+              objectKey,
+              body: decodedAudio.buffer,
+              contentType: mimeType,
+            })
+          : Promise.resolve(null),
+        decodedAudio && decodedAudio.buffer.byteLength > 256
+          ? alignAudioWithDeepgramNova2({
+              audioBuffer: decodedAudio.buffer,
+              contentType: mimeType,
+              fallbackText: text,
+              fallbackDurationSec: durationSec,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      if (uploadedR2) {
+        mediaUrl = uploadedR2.signedUrl;
+        storageProvider = uploadedR2.storageProvider;
+      }
+
       const [savedAsset] = await db
         .insert(assets)
         .values({
@@ -81,13 +127,13 @@ export async function POST(req: NextRequest) {
           sceneId,
           title: `Voiceover (${voiceName}): "${text.slice(0, 36)}..."`,
           assetType: 'audio',
-          storageProvider: 'cloudflare_r2',
+          storageProvider,
           objectKey,
-          mediaUrl: result.audioDataUrl,
-          mimeType: 'audio/wav',
+          mediaUrl,
+          mimeType,
           aspectRatio: '16:9',
-          durationSec: Number(body.durationSec) || 5,
-          sizeBytes: 184000,
+          durationSec,
+          sizeBytes,
           promptUsed: text,
           providerName: result.providerUsed,
         })
@@ -97,8 +143,9 @@ export async function POST(req: NextRequest) {
         await db
           .update(scenes)
           .set({
-            audioClipUrl: result.audioDataUrl,
+            audioClipUrl: mediaUrl,
             voiceName,
+            ...(alignment?.cues?.length ? { captionCuesJson: alignment.cues } : {}),
             updatedAt: new Date(),
           })
           .where(eq(scenes.id, sceneId));
@@ -115,11 +162,27 @@ export async function POST(req: NextRequest) {
         success: true,
       });
 
+      if (alignment && alignment.providerUsed === 'deepgram') {
+        await db.insert(providerUsage).values({
+          userUid: decoded.uid,
+          providerName: 'deepgram',
+          taskType: 'transcription',
+          modelName: alignment.modelUsed,
+          unitsConsumed: alignment.wordCount,
+          costUsd: 0.002,
+          latencyMs: alignment.latencyMs,
+          success: true,
+        });
+      }
+
       return NextResponse.json({
         asset: savedAsset,
-        audioDataUrl: result.audioDataUrl,
+        audioDataUrl: mediaUrl,
         providerUsed: result.providerUsed,
         modelUsed: result.modelUsed,
+        storageProvider,
+        alignmentProvider: alignment?.providerUsed || null,
+        captionCues: alignment?.cues || [],
         creditsDeducted: ledger.creditsDeducted,
         creditsRemaining: ledger.balanceAfter,
       });

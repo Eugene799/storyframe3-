@@ -9,6 +9,7 @@ export type CreditOperationType =
   | 'regenerate_scene'
   | 'generate_image'
   | 'generate_video'
+  | 'videogen_workflow'
   | 'generate_voice'
   | 'magic_box_edit'
   | 'auto_dub_project'
@@ -43,6 +44,8 @@ export function estimateOperationCreditCost(params: {
       return 3;
     case 'generate_video':
       return 5;
+    case 'videogen_workflow':
+      return 8;
     case 'generate_voice':
       return 2;
     case 'magic_box_edit':

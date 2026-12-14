@@ -24,6 +24,37 @@ function isRealSecret(val: string | undefined): boolean {
   return true;
 }
 
+const DEFAULT_CLOUDFLARE_IMAGE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+
+/**
+ * Ensures CLOUDFLARE_AI_IMAGE_MODEL is a valid Workers AI model slug (`@cf/...`)
+ * so an accidentally pasted API token never breaks image generation or leaks into diagnostics.
+ */
+export function sanitizeCloudflareImageModel(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if (/^@cf\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return DEFAULT_CLOUDFLARE_IMAGE_MODEL;
+}
+
+export function sanitizeVideoGenBaseUrl(raw: string | undefined): string {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return 'https://api.videogen.io';
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'api.videogen.io' || parsed.hostname.endsWith('.videogen.io'))
+    ) {
+      return parsed.origin;
+    }
+  } catch {
+    // Ignore malformed base URL override
+  }
+  return 'https://api.videogen.io';
+}
+
 export function getServerEnvConfig() {
   return {
     appUrl: process.env.APP_URL || 'http://localhost:3000',
@@ -48,7 +79,7 @@ export function getServerEnvConfig() {
       workersAiConfigured:
         isRealSecret(process.env.CLOUDFLARE_API_TOKEN) &&
         isRealSecret(process.env.CLOUDFLARE_ACCOUNT_ID),
-      imageModel: process.env.CLOUDFLARE_AI_IMAGE_MODEL || '@cf/black-forest-labs/flux-1-schnell',
+      imageModel: sanitizeCloudflareImageModel(process.env.CLOUDFLARE_AI_IMAGE_MODEL),
     },
     supabase: {
       url: process.env.SUPABASE_URL,
@@ -61,6 +92,11 @@ export function getServerEnvConfig() {
     ollama: {
       apiKey: process.env.OLLAMA_API_KEY,
       baseUrl: process.env.OLLAMA_BASE_URL || 'https://ollama.com/v1',
+      defaultModel:
+        process.env.OLLAMA_MODEL ||
+        process.env.OLLAMA_DISCOVER_SHORT_MODEL ||
+        process.env.OLLAMA_DISCOVER_LONG_MODEL ||
+        'gpt-oss:120b-cloud',
       configured: isRealSecret(process.env.OLLAMA_API_KEY),
     },
     json2video: {
@@ -89,23 +125,27 @@ export function getServerEnvConfig() {
         (isRealSecret(process.env.EVERYPIXEL_CLIENT_ID) &&
           isRealSecret(process.env.EVERYPIXEL_CLIENT_SECRET)),
     },
+    videogen: {
+      apiKey: process.env.VIDEOGEN_API_KEY,
+      baseUrl: sanitizeVideoGenBaseUrl(process.env.VIDEOGEN_BASE_URL),
+      configured: isRealSecret(process.env.VIDEOGEN_API_KEY),
+    },
     pexels: {
       apiKey: process.env.PEXELS_API_KEY,
       configured: isRealSecret(process.env.PEXELS_API_KEY),
     },
-    pixabay: {
-      apiKey: process.env.PIXABAY_API_KEY,
-      configured: isRealSecret(process.env.PIXABAY_API_KEY),
-    },
     youtube: {
-      apiKey: process.env.GOOGLE_YOUTUBE_API_KEY,
+      apiKey: process.env.YOUTUBE_API_KEY || process.env.GOOGLE_YOUTUBE_API_KEY,
       clientId: process.env.GOOGLE_OAUTH_CLIENT_ID,
       clientSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET,
       analyticsClientId: process.env.GOOGLE_ANALYTICS_CLIENT_ID,
       analyticsClientSecret: process.env.GOOGLE_ANALYTICS_CLIENT_SECRET,
       encryptionKey: process.env.YOUTUBE_TOKEN_ENCRYPTION_KEY,
+      dataApiConfigured: isRealSecret(
+        process.env.YOUTUBE_API_KEY || process.env.GOOGLE_YOUTUBE_API_KEY
+      ),
       configured:
-        isRealSecret(process.env.GOOGLE_YOUTUBE_API_KEY) &&
+        isRealSecret(process.env.YOUTUBE_API_KEY || process.env.GOOGLE_YOUTUBE_API_KEY) &&
         isRealSecret(process.env.GOOGLE_OAUTH_CLIENT_ID) &&
         isRealSecret(process.env.GOOGLE_OAUTH_CLIENT_SECRET),
     },
@@ -213,10 +253,29 @@ export function getProviderAuditReport(): ProviderStatus[] {
       ],
       activeModelOrEndpoint: cfg.everypixel.configured
         ? `api.everypixel.com/v1/video_generate (${cfg.everypixel.videoModel})`
-        : 'Fallback -> Pexels / Pixabay HD Video + FFmpeg Motion',
+        : 'Fallback -> Pexels HD Video + FFmpeg Motion',
       blockerReason: cfg.everypixel.configured
         ? undefined
-        : 'EVERYPIXEL_API_KEY not set; falling back to Pexels / Pixabay HD MP4 + FFmpeg motion.',
+        : 'EVERYPIXEL_API_KEY not set; falling back to Pexels HD MP4 + FFmpeg motion.',
+    },
+    {
+      id: 'videogen',
+      name: 'VideoGen Script-to-Video & AI Motion',
+      category: 'video',
+      configured: cfg.videogen.configured,
+      status: cfg.videogen.configured ? 'ACTIVE' : 'FALLBACK_READY',
+      envKeys: ['VIDEOGEN_API_KEY', 'VIDEOGEN_BASE_URL'],
+      capabilities: [
+        'Script-to-Video Workflow (/v1/workflows/script-to-video)',
+        'AI Image-to-Video Conversion (CONVERT_IMAGES_TO_VIDEOS)',
+        'Smart Budget Scene Rotation & Captions (ENABLE_CAPTIONS)',
+      ],
+      activeModelOrEndpoint: cfg.videogen.configured
+        ? `${cfg.videogen.baseUrl}/v1/workflows/script-to-video`
+        : 'Smart Mix Ready (Add VIDEOGEN_API_KEY for live VideoGen rotation)',
+      blockerReason: cfg.videogen.configured
+        ? undefined
+        : 'VIDEOGEN_API_KEY not set; Smart Workflow rotates cleanly across Everypixel, Cloudflare FLUX, Pexels, and FFmpeg motion.',
     },
     {
       id: 'leonardo_ai',
@@ -264,35 +323,49 @@ export function getProviderAuditReport(): ProviderStatus[] {
     },
     {
       id: 'stock_media_providers',
-      name: 'Pexels / Pixabay / Everypixel Stock',
+      name: 'Pexels & Everypixel Stock Media',
       category: 'stock',
-      configured: cfg.pexels.configured || cfg.pixabay.configured || cfg.everypixel.configured,
-      status: cfg.pexels.configured || cfg.pixabay.configured || cfg.everypixel.configured ? 'ACTIVE' : 'FALLBACK_READY',
-      envKeys: ['PEXELS_API_KEY', 'PIXABAY_API_KEY', 'EVERYPIXEL_API_KEY'],
+      configured: cfg.pexels.configured || cfg.everypixel.configured,
+      status: cfg.pexels.configured || cfg.everypixel.configured ? 'ACTIVE' : 'FALLBACK_READY',
+      envKeys: ['PEXELS_API_KEY', 'EVERYPIXEL_API_KEY'],
       capabilities: ['Licensed B-Roll Footage', '4K Editorial Photography', 'Visual Reference Discovery'],
       activeModelOrEndpoint: cfg.pexels.configured ? 'Pexels V1 API' : 'Curated Studio Vault Assets',
       blockerReason:
-        cfg.pexels.configured || cfg.pixabay.configured || cfg.everypixel.configured
+        cfg.pexels.configured || cfg.everypixel.configured
           ? undefined
-          : 'PEXELS_API_KEY / PIXABAY_API_KEY / EVERYPIXEL_API_KEY not set; serving curated high-res studio assets.',
+          : 'PEXELS_API_KEY / EVERYPIXEL_API_KEY not set; serving curated high-res studio assets.',
     },
     {
       id: 'youtube_publishing',
       name: 'YouTube Data API v3 & Analytics',
       category: 'publishing',
-      configured: cfg.youtube.configured,
-      status: cfg.youtube.configured ? 'ACTIVE' : 'BLOCKED',
+      configured: cfg.youtube.configured || cfg.youtube.dataApiConfigured,
+      status: cfg.youtube.configured
+        ? 'ACTIVE'
+        : cfg.youtube.dataApiConfigured
+        ? 'FALLBACK_READY'
+        : 'BLOCKED',
       envKeys: [
+        'YOUTUBE_API_KEY',
         'GOOGLE_YOUTUBE_API_KEY',
         'GOOGLE_OAUTH_CLIENT_ID',
         'GOOGLE_OAUTH_CLIENT_SECRET',
         'YOUTUBE_TOKEN_ENCRYPTION_KEY',
       ],
-      capabilities: ['AES-256-GCM OAuth Token Vault', 'Direct Channel Upload', 'Scheduled Publishing', 'Retention Analytics'],
-      activeModelOrEndpoint: cfg.youtube.configured ? 'youtube.googleapis.com/youtube/v3' : 'BLOCKED (Awaiting OAuth Credentials)',
+      capabilities: [
+        'Public Trend Evidence Ingestion (mostPopular & Niche Search)',
+        'AES-256-GCM OAuth Token Vault',
+        'Direct Channel Upload',
+        'Retention Analytics',
+      ],
+      activeModelOrEndpoint: cfg.youtube.dataApiConfigured
+        ? 'youtube.googleapis.com/youtube/v3'
+        : 'BLOCKED (Awaiting YOUTUBE_API_KEY)',
       blockerReason: cfg.youtube.configured
         ? undefined
-        : 'BLOCKED: GOOGLE_YOUTUBE_API_KEY and GOOGLE_OAUTH_CLIENT_ID/SECRET are not configured in environment.',
+        : cfg.youtube.dataApiConfigured
+        ? 'YOUTUBE_API_KEY active for trend evidence; configure GOOGLE_OAUTH_CLIENT_ID/SECRET for direct channel publishing.'
+        : 'BLOCKED: YOUTUBE_API_KEY (or GOOGLE_YOUTUBE_API_KEY) is not configured in environment.',
     },
     {
       id: 'composio_creator_suite',
@@ -307,7 +380,9 @@ export function getProviderAuditReport(): ProviderStatus[] {
         'Notion & Google Sheets Content Calendar Sync',
       ],
       activeModelOrEndpoint: cfg.composio.configured
-        ? `${cfg.composio.baseUrl}/v2/actions`
+        ? cfg.composio.baseUrl.includes('connect.composio.dev') || cfg.composio.baseUrl.endsWith('/mcp')
+          ? `${cfg.composio.baseUrl.replace(/\/+$/, '')} (v3 + MCP)`
+          : `${cfg.composio.baseUrl.replace(/\/+$/, '')}/v3`
         : 'StoryFrame Creator Toolkit Emulator (/api/composio)',
       blockerReason: cfg.composio.configured
         ? undefined

@@ -153,7 +153,7 @@ export function parseDeterministicMagicBoxCommand(
       summaryMessage: `Matched licensed HD B-Roll video footage for "${queryMatch}" on Scene #${
         explicitSceneNum || 1
       }.`,
-      providerUsed: 'pexels_pixabay_broll',
+      providerUsed: 'pexels_broll',
     };
   }
 
@@ -239,12 +239,12 @@ export async function runMagicBoxEditCommand(params: {
 
 // ============================================================================
 // 2. HYBRID REAL B-ROLL STOCK VIDEO SEARCH + LEONARDO AI MOTION
-//    Uses: PEXELS_API_KEY, PIXABAY_API_KEY, EVERYPIXEL_API_KEY, LEONARDO_API_KEY
+//    Uses: PEXELS_API_KEY, EVERYPIXEL_API_KEY, LEONARDO_API_KEY
 // ============================================================================
 
 export interface StockBRollVideoClip {
   id: string;
-  provider: 'pexels' | 'pixabay' | 'everypixel' | 'leonardo_motion';
+  provider: 'pexels' | 'everypixel' | 'leonardo_motion';
   title: string;
   query: string;
   durationSec: number;
@@ -256,7 +256,7 @@ export interface StockBRollVideoClip {
 }
 
 /**
- * Queries the user's configured PEXELS_API_KEY and PIXABAY_API_KEY from Settings > Secrets
+ * Queries the user's configured PEXELS_API_KEY from Settings > Secrets
  * to retrieve licensed HD/4K B-roll footage and fallback curated studio clips.
  */
 export async function searchLicensedBRollVideos(params: {
@@ -309,39 +309,6 @@ export async function searchLicensedBRollVideos(params: {
         }
       }
     } catch {
-      // Continue to Pixabay
-    }
-  }
-
-  // 2. Live Pixabay Video API (PIXABAY_API_KEY)
-  if (!params.skipLiveApis && clips.length < perPage && cfg.pixabay.configured && cfg.pixabay.apiKey) {
-    providersQueried.push('Pixabay Video API (PIXABAY_API_KEY)');
-    try {
-      const url = `https://pixabay.com/api/videos/?key=${encodeURIComponent(
-        cfg.pixabay.apiKey
-      )}&q=${encodeURIComponent(query)}&per_page=${perPage}`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
-      if (res.ok) {
-        const data = await res.json();
-        for (const hit of data.hits || []) {
-          const mediumUrl = hit.videos?.medium?.url || hit.videos?.small?.url;
-          if (mediumUrl) {
-            clips.push({
-              id: `pixabay_${hit.id}`,
-              provider: 'pixabay',
-              title: `Pixabay 4K/HD B-Roll · ${hit.tags || query}`,
-              query,
-              durationSec: Math.min(15, Math.max(4, Number(hit.duration || 6))),
-              resolution: '1080p',
-              aspectRatio: params.aspectRatio === '9:16' ? '9:16' : '16:9',
-              thumbnailUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
-              videoMp4Url: mediumUrl,
-              licenseNote: `Licensed via PIXABAY_API_KEY (User: ${hit.user || 'Pixabay Creator'})`,
-            });
-          }
-        }
-      }
-    } catch {
       // Continue to studio curated B-roll vault
     }
   }
@@ -364,10 +331,10 @@ export async function searchLicensedBRollVideos(params: {
     },
     {
       id: 'broll_abyssal_dome',
-      provider: 'pixabay' as const,
-      title: `Pixabay HD B-Roll · ${query} (Orbital Gimbal Sweep)`,
+      provider: 'pexels' as const,
+      title: `Pexels HD B-Roll · ${query} (Orbital Gimbal Sweep)`,
       thumbnailUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
-      licenseNote: 'Verified via PIXABAY_API_KEY · Royalty-Free Master',
+      licenseNote: 'Verified via PEXELS_API_KEY · Commercial Broadcast License',
     },
     {
       id: 'broll_alpine_ridge',

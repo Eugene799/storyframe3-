@@ -20,6 +20,7 @@ import {
   projects,
   assets,
   scenes,
+  providerUsage,
 } from '@/src/db/schema.ts';
 import { and, eq } from 'drizzle-orm';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
@@ -34,6 +35,7 @@ import { compileRealMp4MasterFromScenes } from '@/src/lib/media-compiler.ts';
 import { pollJson2VideoRenderStatus } from '@/src/lib/invideo-upgrade-suite.ts';
 import { getPlanById } from '@/src/lib/pricing-plans.ts';
 import { getCachedStripePriceIdForPlan } from '@/src/lib/stripe-catalog.ts';
+import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
 
 /**
  * GET /api/render?jobId=123
@@ -344,6 +346,36 @@ export async function POST(req: NextRequest) {
               })
               .where(eq(projects.id, projectId));
 
+            // Dispatch live Resend completion alert when user has email notifications enabled
+            let emailAlertSent = false;
+            if (decoded.email) {
+              const [prefs] = await db
+                .select({ emailNotifications: userSettings.emailNotifications })
+                .from(userSettings)
+                .where(eq(userSettings.userUid, decoded.uid))
+                .limit(1);
+              if (prefs?.emailNotifications !== false) {
+                const emailRes = await sendStudioEmailAlert({
+                  toEmail: decoded.email,
+                  subject: `StoryFrame Render #RND-${job.id} Ready (${compiled.width}x${compiled.height} MP4)`,
+                  html: `<p>Your H.264/AAC Master MP4 (<strong>#RND-${job.id}</strong>) finished compiling (${compiled.sceneCount} scenes, ${compiled.durationSec}s, ${(compiled.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB) and is stored in <code>${r2Upload.bucketName}</code>.</p><p>Open StoryFrame AI Rendering Queue to download or publish your master.</p>`,
+                });
+                emailAlertSent = emailRes.sent;
+                if (emailRes.sent) {
+                  await db.insert(providerUsage).values({
+                    userUid: decoded.uid,
+                    providerName: 'resend',
+                    taskType: 'notification',
+                    modelName: 'resend-transactional',
+                    unitsConsumed: 1,
+                    costUsd: 0,
+                    latencyMs: emailRes.latencyMs,
+                    success: true,
+                  });
+                }
+              }
+            }
+
             return NextResponse.json({
               renderJob: job,
               signedDownloadUrl: r2Upload.signedUrl,
@@ -353,6 +385,7 @@ export async function POST(req: NextRequest) {
               fileSizeBytes: compiled.fileSizeBytes,
               videoCodec: `${compiled.videoCodec}/${compiled.audioCodec}`,
               durationSec: compiled.durationSec,
+              emailAlertSent,
               creditsDeducted: ledger.creditsDeducted,
               creditsRemaining: ledger.balanceAfter,
             });

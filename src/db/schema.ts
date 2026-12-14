@@ -1,6 +1,7 @@
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
   pgTable,
+  pgPolicy,
   serial,
   text,
   integer,
@@ -9,6 +10,7 @@ import {
   jsonb,
   doublePrecision,
   index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 // 1. profiles (Linked to Firebase Auth UID)
@@ -344,6 +346,356 @@ export const creditTransactions = pgTable('credit_transactions', {
   index('idx_credit_transactions_user_created').on(table.userUid, table.createdAt),
 ]);
 
+// ============================================================================
+// DISCOVER IDEAS — PHASE D1 RELATIONAL ENTITIES WITH STABLE IDs & RLS POLICIES
+// ============================================================================
+
+// 16. discover_preferences (Per-user niche, audience, region/language, goals, durations, exclusions)
+export const discoverPreferences = pgTable(
+  'discover_preferences',
+  {
+    id: text('id').primaryKey(), // Stable application ID: dpref_<hex>
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull()
+      .unique(),
+    primaryNiche: text('primary_niche').notNull(),
+    subnichesJson: jsonb('subniches_json').$type<string[]>().default([]).notNull(),
+    audience: text('audience').notNull(),
+    region: text('region').default('US').notNull(),
+    language: text('language').default('en').notNull(),
+    preferredPlatformsJson: jsonb('preferred_platforms_json')
+      .$type<string[]>()
+      .default(['YouTube Shorts', 'YouTube'])
+      .notNull(),
+    contentGoal: text('content_goal').default('educate').notNull(), // educate | entertain | promote | grow_audience
+    tone: text('tone').default('Clear explanations without hype').notNull(),
+    shortFormDurationSec: integer('short_form_duration_sec').default(45).notNull(),
+    longFormDurationSec: integer('long_form_duration_sec').default(360).notNull(),
+    topicsToAvoidJson: jsonb('topics_to_avoid_json').$type<string[]>().default([]).notNull(),
+    preferenceFingerprint: text('preference_fingerprint').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_discover_preferences_user_uid').on(table.userUid),
+    pgPolicy('discover_preferences_owner_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`user_uid = current_setting('app.current_user_uid', true)`,
+      withCheck: sql`user_uid = current_setting('app.current_user_uid', true)`,
+    }),
+  ]
+);
+
+// 17. discover_idea_batches (Groups of generated or demo idea proposals tied to a preference fingerprint)
+export const discoverIdeaBatches = pgTable(
+  'discover_idea_batches',
+  {
+    id: text('id').primaryKey(), // Stable application ID: dbatch_<hex>
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    formatType: text('format_type').default('short_form').notNull(), // short_form | long_form
+    preferenceFingerprint: text('preference_fingerprint').notNull(),
+    status: text('status').default('active').notNull(), // active | invalidated | archived
+    isDemo: boolean('is_demo').default(true).notNull(),
+    evidenceFreshnessLabel: text('evidence_freshness_label').default('demo_content').notNull(),
+    evidenceCheckedAt: timestamp('evidence_checked_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_discover_batches_user_format_created').on(
+      table.userUid,
+      table.formatType,
+      table.createdAt
+    ),
+    pgPolicy('discover_idea_batches_owner_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`user_uid = current_setting('app.current_user_uid', true)`,
+      withCheck: sql`user_uid = current_setting('app.current_user_uid', true)`,
+    }),
+  ]
+);
+
+// 18. discover_evidence_references (Permitted normalized external evidence records — reusable public cache or user-scoped)
+export const discoverEvidenceReferences = pgTable(
+  'discover_evidence_references',
+  {
+    id: text('id').primaryKey(), // Stable application ID: devid_<hex>
+    userUid: text('user_uid').references(() => profiles.uid, { onDelete: 'cascade' }), // NULL for shared public evidence cache in D2+
+    provider: text('provider').notNull(), // demo | youtube_data_api
+    queryType: text('query_type').default('demo').notNull(), // demo | most_popular_chart | niche_search
+    queryKey: text('query_key').default('').notNull(), // Shared public cache key (never contains private user preferences)
+    sourceUrl: text('source_url'),
+    sourceIdentifier: text('source_identifier').notNull(),
+    titleOrTopic: text('title_or_topic').notNull(),
+    publishedAt: timestamp('published_at'),
+    retrievedAt: timestamp('retrieved_at').defaultNow().notNull(),
+    region: text('region').default('US').notNull(),
+    language: text('language').default('en').notNull(),
+    metricsJson: jsonb('metrics_json'), // Provider-supplied metrics ONLY
+    assessmentJson: jsonb('assessment_json'), // Application-derived assessments ONLY (strictly separated from provider metrics)
+    metricObservedAt: timestamp('metric_observed_at'),
+    expiresAt: timestamp('expires_at'),
+    retentionPurgeAt: timestamp('retention_purge_at'), // Hard ceiling <= 30 days per YouTube API Services Developer Policies
+    isDemo: boolean('is_demo').default(true).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_discover_evidence_provider_region').on(
+      table.provider,
+      table.region,
+      table.language
+    ),
+    index('idx_discover_evidence_query_key').on(table.queryKey, table.expiresAt),
+    index('idx_discover_evidence_expires').on(table.expiresAt),
+    index('idx_discover_evidence_retention_purge').on(table.retentionPurgeAt),
+    pgPolicy('discover_evidence_references_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`user_uid IS NULL OR user_uid = current_setting('app.current_user_uid', true)`,
+      withCheck: sql`user_uid IS NULL OR user_uid = current_setting('app.current_user_uid', true)`,
+    }),
+  ]
+);
+
+// 18b. discover_evidence_cache_runs (Reusable public query cache metadata — strictly zero private user fields)
+export const discoverEvidenceCacheRuns = pgTable(
+  'discover_evidence_cache_runs',
+  {
+    id: text('id').primaryKey(), // Stable application ID: dcache_<hex>
+    cacheKey: text('cache_key').notNull(),
+    provider: text('provider').notNull(), // youtube_data_api
+    queryType: text('query_type').notNull(), // most_popular_chart | niche_search
+    region: text('region').default('US').notNull(),
+    language: text('language').default('en').notNull(),
+    categoryId: text('category_id'),
+    normalizedQuery: text('normalized_query'),
+    status: text('status').default('ok').notNull(), // ok | partial | quota_exhausted | unconfigured | error
+    itemCount: integer('item_count').default(0).notNull(),
+    etag: text('etag'),
+    errorCode: text('error_code'),
+    errorMessage: text('error_message'),
+    retrievedAt: timestamp('retrieved_at').defaultNow().notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    retentionPurgeAt: timestamp('retention_purge_at').notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_discover_evidence_cache_key').on(table.cacheKey),
+    index('idx_discover_cache_expires').on(table.expiresAt),
+    index('idx_discover_cache_retention').on(table.retentionPurgeAt),
+    pgPolicy('discover_evidence_cache_runs_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`coalesce(current_setting('app.current_user_uid', true), '') <> ''`,
+      withCheck: sql`coalesce(current_setting('app.current_user_uid', true), '') <> ''`,
+    }),
+  ]
+);
+
+// 18c. discover_evidence_observations (Comparable public metric snapshots for honest growth evaluation, purged <= 14 days)
+export const discoverEvidenceObservations = pgTable(
+  'discover_evidence_observations',
+  {
+    id: text('id').primaryKey(), // Stable application ID: dobs_<hex>
+    provider: text('provider').notNull(), // youtube_data_api
+    sourceIdentifier: text('source_identifier').notNull(), // Validated YouTube 11-char videoId
+    region: text('region').default('US').notNull(),
+    viewCount: integer('view_count'),
+    likeCount: integer('like_count'),
+    commentCount: integer('comment_count'),
+    observedAt: timestamp('observed_at').defaultNow().notNull(),
+    retentionPurgeAt: timestamp('retention_purge_at').notNull(),
+  },
+  (table) => [
+    index('idx_discover_obs_provider_source_time').on(
+      table.provider,
+      table.sourceIdentifier,
+      table.observedAt
+    ),
+    index('idx_discover_obs_retention').on(table.retentionPurgeAt),
+    pgPolicy('discover_evidence_observations_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`coalesce(current_setting('app.current_user_uid', true), '') <> ''`,
+      withCheck: sql`coalesce(current_setting('app.current_user_uid', true), '') <> ''`,
+    }),
+  ]
+);
+
+// 19. discover_idea_proposals (Individual short-form & long-form idea cards with outline, prompt, and evidence status)
+export const discoverIdeaProposals = pgTable(
+  'discover_idea_proposals',
+  {
+    id: text('id').primaryKey(), // Stable application ID: didea_<hex>
+    batchId: text('batch_id')
+      .references(() => discoverIdeaBatches.id, { onDelete: 'cascade' })
+      .notNull(),
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    formatType: text('format_type').default('short_form').notNull(), // short_form | long_form
+    status: text('status').default('active').notNull(), // active | saved | dismissed | replaced | used | invalidated
+    isDemo: boolean('is_demo').default(true).notNull(),
+    title: text('title').notNull(),
+    openingHook: text('opening_hook').notNull(),
+    originalAngle: text('original_angle').notNull(),
+    audienceFit: text('audience_fit').notNull(),
+    suggestedDurationSec: integer('suggested_duration_sec').default(45).notNull(),
+    contentGoal: text('content_goal').default('educate').notNull(),
+    niche: text('niche').notNull(),
+    region: text('region').default('US').notNull(),
+    language: text('language').default('en').notNull(),
+    videoPrompt: text('video_prompt').notNull(),
+    outlineJson: jsonb('outline_json').$type<string[]>().default([]).notNull(),
+    longFormMetaJson: jsonb('long_form_meta_json'),
+    evidenceIdsJson: jsonb('evidence_ids_json').$type<string[]>().default([]).notNull(),
+    evidenceStatus: text('evidence_status').default('demo_content').notNull(), // demo_content | popular_now | emerging_topic | niche_inspiration | evergreen
+    evidenceNote: text('evidence_note').default('').notNull(),
+    evidenceCheckedAt: timestamp('evidence_checked_at'),
+    preferenceFingerprint: text('preference_fingerprint').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_discover_proposals_user_format_status').on(
+      table.userUid,
+      table.formatType,
+      table.status
+    ),
+    index('idx_discover_proposals_batch').on(table.batchId),
+    pgPolicy('discover_idea_proposals_owner_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`user_uid = current_setting('app.current_user_uid', true)`,
+      withCheck: sql`user_uid = current_setting('app.current_user_uid', true)`,
+    }),
+  ]
+);
+
+// 20. discover_idea_feedback (User signals: more_like_this, not_interested, already_covered, too_similar, avoid_topic)
+export const discoverIdeaFeedback = pgTable(
+  'discover_idea_feedback',
+  {
+    id: text('id').primaryKey(), // Stable application ID: dfb_<hex>
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    ideaId: text('idea_id')
+      .references(() => discoverIdeaProposals.id, { onDelete: 'cascade' })
+      .notNull(),
+    feedbackType: text('feedback_type').notNull(), // more_like_this | not_interested | already_covered | too_similar | avoid_topic
+    topicNote: text('topic_note'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_discover_feedback_user_created').on(table.userUid, table.createdAt),
+    pgPolicy('discover_idea_feedback_owner_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`user_uid = current_setting('app.current_user_uid', true)`,
+      withCheck: sql`user_uid = current_setting('app.current_user_uid', true)`,
+    }),
+  ]
+);
+
+// 21. discover_saved_ideas (Private bookmarks preserved independently when user preferences change)
+export const discoverSavedIdeas = pgTable(
+  'discover_saved_ideas',
+  {
+    id: text('id').primaryKey(), // Stable application ID: dsave_<hex>
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    ideaId: text('idea_id')
+      .references(() => discoverIdeaProposals.id, { onDelete: 'cascade' })
+      .notNull(),
+    snapshotJson: jsonb('snapshot_json').notNull(),
+    editedPrompt: text('edited_prompt'),
+    notes: text('notes'),
+    status: text('status').default('saved').notNull(), // saved | used
+    savedAt: timestamp('saved_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_discover_saved_user_idea').on(table.userUid, table.ideaId),
+    index('idx_discover_saved_user_saved_at').on(table.userUid, table.savedAt),
+    pgPolicy('discover_saved_ideas_owner_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`user_uid = current_setting('app.current_user_uid', true)`,
+      withCheck: sql`user_uid = current_setting('app.current_user_uid', true)`,
+    }),
+  ]
+);
+
+// 22. discover_project_links (Traceable provenance linking an accepted discovery idea to a studio video project)
+export const discoverProjectLinks = pgTable(
+  'discover_project_links',
+  {
+    id: text('id').primaryKey(), // Stable application ID: dlink_<hex>
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    ideaId: text('idea_id')
+      .references(() => discoverIdeaProposals.id, { onDelete: 'cascade' })
+      .notNull(),
+    savedIdeaId: text('saved_idea_id').references(() => discoverSavedIdeas.id, {
+      onDelete: 'set null',
+    }),
+    projectId: integer('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    editedPrompt: text('edited_prompt').notNull(),
+    evidenceSnapshotJson: jsonb('evidence_snapshot_json'),
+    provenanceJson: jsonb('provenance_json'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_discover_project_links_user_created').on(table.userUid, table.createdAt),
+    index('idx_discover_project_links_project').on(table.projectId),
+    pgPolicy('discover_project_links_owner_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`user_uid = current_setting('app.current_user_uid', true)`,
+      withCheck: sql`user_uid = current_setting('app.current_user_uid', true)`,
+    }),
+  ]
+);
+
+// 23. discover_product_events (Private internal workflow events — NOT proof of public video performance)
+export const discoverProductEvents = pgTable(
+  'discover_product_events',
+  {
+    id: text('id').primaryKey(), // Stable application ID: devent_<hex>
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    eventType: text('event_type').notNull(), // idea_viewed | idea_saved | idea_dismissed | idea_used | project_completed
+    ideaId: text('idea_id').references(() => discoverIdeaProposals.id, { onDelete: 'set null' }),
+    projectId: integer('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    formatType: text('format_type'), // short_form | long_form
+    evidenceStatus: text('evidence_status'),
+    metadataJson: jsonb('metadata_json'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_discover_events_user_type_created').on(
+      table.userUid,
+      table.eventType,
+      table.createdAt
+    ),
+    index('idx_discover_events_user_idea').on(table.userUid, table.ideaId),
+    pgPolicy('discover_product_events_owner_rls', {
+      for: 'all',
+      to: 'public',
+      using: sql`user_uid = current_setting('app.current_user_uid', true)`,
+      withCheck: sql`user_uid = current_setting('app.current_user_uid', true)`,
+    }),
+  ]
+);
+
 // Relations
 export const profilesRelations = relations(profiles, ({ many, one }) => ({
   projects: many(projects),
@@ -351,6 +703,10 @@ export const profilesRelations = relations(profiles, ({ many, one }) => ({
   settings: one(userSettings, {
     fields: [profiles.uid],
     references: [userSettings.userUid],
+  }),
+  discoverPreference: one(discoverPreferences, {
+    fields: [profiles.uid],
+    references: [discoverPreferences.userUid],
   }),
 }));
 

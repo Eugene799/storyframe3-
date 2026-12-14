@@ -14,6 +14,14 @@ import {
   validateAndRepairViralMetadata,
   buildDeterministicViralMetadata,
 } from './viral-metadata.ts';
+import { validateSafeExternalUrl } from './crypto-and-storage.ts';
+import {
+  buildVideoGenWorkflowRequest,
+  toVideoGenAspectRatio,
+  type VideoGenQuality,
+  type VideoGenVisualPacing,
+  type VideoGenVisualStyleType,
+} from './smart-video-router.ts';
 
 export interface GeneratedStoryboardPayload {
   creativeBrief: {
@@ -150,15 +158,16 @@ export async function runOrchestrationReasoning(params: {
   // Primary: Ollama Cloud (OLLAMA_API_KEY)
   if (!params.skipLiveApis && cfg.ollama.configured && cfg.ollama.apiKey) {
     try {
+      const modelId = cfg.ollama.defaultModel;
       const res = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cfg.ollama.apiKey}`,
         },
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(22000),
         body: JSON.stringify({
-          model: 'llama3.3:70b',
+          model: modelId,
           response_format: { type: 'json_object' },
           messages: [
             {
@@ -175,12 +184,16 @@ export async function runOrchestrationReasoning(params: {
       });
       if (res.ok) {
         const data = await res.json();
-        const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}') as GeneratedStoryboardPayload;
+        const rawContent = String(data.choices?.[0]?.message?.content || '{}')
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        const parsed = JSON.parse(rawContent) as GeneratedStoryboardPayload;
         if (parsed.scenes?.length && parsed.script?.hookText && parsed.creativeBrief?.objective) {
           return {
             payload: parsed,
             providerUsed: 'ollama_cloud',
-            modelUsed: 'llama3.3:70b',
+            modelUsed: modelId,
             latencyMs: Date.now() - start,
           };
         }
@@ -281,8 +294,7 @@ export function buildEverypixelAuthHeaders(cfg: ReturnType<typeof getServerEnvCo
  * 1. Cloudflare Workers AI FREE tier (`@cf/black-forest-labs/flux-1-schnell` + SDXL fallback)
  * 2. Leonardo AI (`LEONARDO_API_KEY`)
  * 3. Pexels Editorial Photography (`PEXELS_API_KEY`)
- * 4. Pixabay Editorial Photography (`PIXABAY_API_KEY`)
- * 5. Curated studio reference fallback
+ * 4. Curated studio reference fallback
  */
 export async function generateSceneImageAsset(params: {
   prompt: string;
@@ -381,7 +393,7 @@ export async function generateSceneImageAsset(params: {
         }
       }
     } catch {
-      // Fall through to Leonardo AI / Pexels / Pixabay
+      // Fall through to Leonardo AI / Pexels
     }
   }
 
@@ -449,7 +461,7 @@ export async function generateSceneImageAsset(params: {
         }
       }
     } catch {
-      // Fall through to Pexels / Pixabay
+      // Fall through to Pexels
     }
   }
 
@@ -478,35 +490,6 @@ export async function generateSceneImageAsset(params: {
             imageUrl: photoUrl,
             providerUsed: 'pexels',
             modelUsed: 'pexels-v1-editorial',
-            latencyMs: Date.now() - start,
-          };
-        }
-      }
-    } catch {
-      // Fall through to Pixabay
-    }
-  }
-
-  // 3. Live Pixabay Editorial Photography (PIXABAY_API_KEY) — unique photo per scene index
-  if (cfg.pixabay.configured && cfg.pixabay.apiKey) {
-    try {
-      const orientation = validRatio === '9:16' ? 'vertical' : 'horizontal';
-      const res = await fetch(
-        `https://pixabay.com/api/?key=${encodeURIComponent(cfg.pixabay.apiKey)}&q=${encodeURIComponent(cleanQuery)}&image_type=photo&orientation=${orientation}&per_page=8`,
-        { signal: AbortSignal.timeout(4500) }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const hits: Array<{ largeImageURL?: string; webformatURL?: string }> = Array.isArray(data.hits)
-          ? data.hits
-          : [];
-        const picked = hits[sceneIdx % Math.max(1, hits.length)];
-        const photoUrl = picked?.largeImageURL || picked?.webformatURL;
-        if (photoUrl) {
-          return {
-            imageUrl: photoUrl,
-            providerUsed: 'pixabay',
-            modelUsed: 'pixabay-photo-v1',
             latencyMs: Date.now() - start,
           };
         }
@@ -587,11 +570,331 @@ export async function pollEverypixelVideoStatus(taskId: string): Promise<{
   return { status: 'failed', videoUrl: null, error: 'Unable to authenticate with Everypixel status API.' };
 }
 
+export interface VideoGenWorkflowResult {
+  status: 'succeeded' | 'running' | 'queued' | 'failed' | 'unconfigured';
+  workflowRunId: string | null;
+  projectId: string | null;
+  downloadUrl: string | null;
+  latencyMs: number;
+  note: string;
+  error?: string;
+}
+
 /**
- * Agent 6 — Real Moving Video Clip Generation & Retrieval via:
- * 1. Everypixel Labs AI Video Generation (`POST /v1/video_generate` + `GET /v1/status`)
- * 2. Pexels Video API (`PEXELS_API_KEY`) — live HD MP4 B-Roll
- * 3. Pixabay Video API (`PIXABAY_API_KEY`) — live HD MP4 B-Roll
+ * Verifies VideoGen API key via `GET /v1/me` (equivalent of `videogen account get-me`).
+ */
+export async function verifyVideoGenAccount(): Promise<{
+  configured: boolean;
+  connected: boolean;
+  httpStatus?: number;
+  accountSummary?: string;
+  error?: string;
+}> {
+  const cfg = getServerEnvConfig();
+  if (!cfg.videogen.configured || !cfg.videogen.apiKey) {
+    return { configured: false, connected: false, error: 'VIDEOGEN_API_KEY not configured' };
+  }
+  try {
+    const res = await fetch(`${cfg.videogen.baseUrl}/v1/me`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        configured: true,
+        connected: false,
+        httpStatus: res.status,
+        error: data?.message || data?.error || `VideoGen /v1/me returned HTTP ${res.status}`,
+      };
+    }
+    const label = data?.email || data?.name || data?.teamId || data?.id || 'Authenticated';
+    return {
+      configured: true,
+      connected: true,
+      httpStatus: res.status,
+      accountSummary: String(label),
+    };
+  } catch (err: unknown) {
+    return {
+      configured: true,
+      connected: false,
+      error: err instanceof Error ? err.message : 'VideoGen account check failed',
+    };
+  }
+}
+
+/**
+ * Polls `GET /v1/workflows/runs/{workflowRunId}` (and export status when returned)
+ * and SSRF-validates any resulting `downloadUrl`.
+ */
+export async function pollVideoGenWorkflowRun(
+  workflowRunId: string
+): Promise<VideoGenWorkflowResult> {
+  const start = Date.now();
+  const cfg = getServerEnvConfig();
+  if (!cfg.videogen.configured || !cfg.videogen.apiKey) {
+    return {
+      status: 'unconfigured',
+      workflowRunId,
+      projectId: null,
+      downloadUrl: null,
+      latencyMs: Date.now() - start,
+      note: 'VIDEOGEN_API_KEY not configured.',
+    };
+  }
+
+  try {
+    const cleanId = workflowRunId.replace(/^vg_run_/, '');
+    const res = await fetch(
+      `${cfg.videogen.baseUrl}/v1/workflows/runs/${encodeURIComponent(cleanId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        status: res.status === 404 ? 'running' : 'failed',
+        workflowRunId: cleanId,
+        projectId: data?.projectId ? String(data.projectId) : null,
+        downloadUrl: null,
+        latencyMs: Date.now() - start,
+        note: `VideoGen workflow poll returned HTTP ${res.status}.`,
+        error: data?.message || data?.error,
+      };
+    }
+
+    const rawUrl =
+      data?.downloadUrl ||
+      data?.output?.downloadUrl ||
+      data?.result?.downloadUrl ||
+      data?.export?.downloadUrl ||
+      null;
+
+    if (typeof rawUrl === 'string' && rawUrl.startsWith('http')) {
+      const safe = validateSafeExternalUrl(rawUrl);
+      if (safe.valid) {
+        return {
+          status: 'succeeded',
+          workflowRunId: cleanId,
+          projectId: data?.projectId ? String(data.projectId) : null,
+          downloadUrl: rawUrl,
+          latencyMs: Date.now() - start,
+          note: 'VideoGen script-to-video export completed with signed downloadUrl.',
+        };
+      }
+    }
+
+    // Check explicit exportId if projectId + exportId exist without top-level downloadUrl
+    const projectId = data?.projectId ? String(data.projectId) : null;
+    const exportId = data?.exportId ? String(data.exportId) : null;
+    if (projectId && exportId) {
+      const expRes = await fetch(
+        `${cfg.videogen.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/exports/${encodeURIComponent(exportId)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(6000),
+        }
+      ).catch(() => null);
+      if (expRes?.ok) {
+        const expData = await expRes.json().catch(() => ({}));
+        const expUrl = expData?.downloadUrl || expData?.url || null;
+        if (typeof expUrl === 'string' && validateSafeExternalUrl(expUrl).valid) {
+          return {
+            status: 'succeeded',
+            workflowRunId: cleanId,
+            projectId,
+            downloadUrl: expUrl,
+            latencyMs: Date.now() - start,
+            note: 'VideoGen project export completed with signed downloadUrl.',
+          };
+        }
+      }
+    }
+
+    const rawStatus = String(data?.status || '').toLowerCase();
+    if (rawStatus === 'failed' || rawStatus === 'cancelled' || rawStatus === 'error') {
+      return {
+        status: 'failed',
+        workflowRunId: cleanId,
+        projectId,
+        downloadUrl: null,
+        latencyMs: Date.now() - start,
+        note: `VideoGen workflow ${rawStatus}.`,
+        error: String(data?.error || data?.message || `Workflow ${rawStatus}`),
+      };
+    }
+
+    return {
+      status: rawStatus === 'queued' || rawStatus === 'pending' ? 'queued' : 'running',
+      workflowRunId: cleanId,
+      projectId,
+      downloadUrl: null,
+      latencyMs: Date.now() - start,
+      note: `VideoGen workflow run ${cleanId} is ${rawStatus || 'running'}.`,
+    };
+  } catch (err: unknown) {
+    return {
+      status: 'failed',
+      workflowRunId,
+      projectId: null,
+      downloadUrl: null,
+      latencyMs: Date.now() - start,
+      note: 'VideoGen polling error.',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Executes `POST /v1/workflows/script-to-video` with bounded polling so interactive API
+ * routes stay responsive while returning either a completed `downloadUrl` or a trackable `workflowRunId`.
+ */
+export async function executeVideoGenScriptToVideo(params: {
+  script: string;
+  visualStyleLabel?: string;
+  aiStyle?: string;
+  visualStyleType?: VideoGenVisualStyleType;
+  visualPacing?: VideoGenVisualPacing;
+  qualityTier?: string;
+  explicitQuality?: VideoGenQuality;
+  aspectRatio?: string;
+  enableCaptions?: boolean;
+  convertImagesToVideos?: boolean;
+  motionPrompt?: string;
+  autoExport?: boolean;
+  maxPolls?: number;
+  pollIntervalMs?: number;
+}): Promise<VideoGenWorkflowResult> {
+  const start = Date.now();
+  const cfg = getServerEnvConfig();
+  if (!cfg.videogen.configured || !cfg.videogen.apiKey) {
+    return {
+      status: 'unconfigured',
+      workflowRunId: null,
+      projectId: null,
+      downloadUrl: null,
+      latencyMs: Date.now() - start,
+      note: 'VIDEOGEN_API_KEY is not configured in server secrets.',
+    };
+  }
+
+  const payload = buildVideoGenWorkflowRequest({
+    script: params.script,
+    visualStyleLabel: params.visualStyleLabel,
+    aiStyle: params.aiStyle,
+    visualStyleType: params.visualStyleType,
+    visualPacing: params.visualPacing,
+    qualityTier: params.qualityTier,
+    explicitQuality: params.explicitQuality,
+    aspectRatio: params.aspectRatio,
+    enableCaptions: params.enableCaptions,
+    convertImagesToVideos: params.convertImagesToVideos,
+    motionPrompt: params.motionPrompt,
+    autoExport: params.autoExport,
+  });
+
+  try {
+    const submitRes = await fetch(`${cfg.videogen.baseUrl}/v1/workflows/script-to-video`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify(payload),
+    });
+
+    const submitData = await submitRes.json().catch(() => ({}));
+    if (!submitRes.ok) {
+      return {
+        status: 'failed',
+        workflowRunId: null,
+        projectId: null,
+        downloadUrl: null,
+        latencyMs: Date.now() - start,
+        note: `VideoGen API returned HTTP ${submitRes.status}.`,
+        error: submitData?.message || submitData?.error || submitRes.statusText,
+      };
+    }
+
+    const immediateUrl =
+      submitData?.downloadUrl ||
+      submitData?.output?.downloadUrl ||
+      submitData?.result?.downloadUrl ||
+      null;
+    const workflowRunId = submitData?.workflowRunId || submitData?.runId || submitData?.id || null;
+    const projectId = submitData?.projectId ? String(submitData.projectId) : null;
+
+    if (typeof immediateUrl === 'string' && validateSafeExternalUrl(immediateUrl).valid) {
+      return {
+        status: 'succeeded',
+        workflowRunId: workflowRunId ? String(workflowRunId) : null,
+        projectId,
+        downloadUrl: immediateUrl,
+        latencyMs: Date.now() - start,
+        note: 'Generated video via VideoGen script-to-video workflow.',
+      };
+    }
+
+    const maxPolls = Math.max(0, Math.min(12, params.maxPolls ?? 3));
+    const pollMs = Math.max(1000, Math.min(5000, params.pollIntervalMs ?? 2500));
+
+    if (workflowRunId && maxPolls > 0) {
+      for (let i = 0; i < maxPolls; i++) {
+        await new Promise((r) => setTimeout(r, pollMs));
+        const poll = await pollVideoGenWorkflowRun(String(workflowRunId));
+        if (poll.status === 'succeeded' || poll.status === 'failed') {
+          return {
+            ...poll,
+            latencyMs: Date.now() - start,
+          };
+        }
+      }
+    }
+
+    return {
+      status: 'running',
+      workflowRunId: workflowRunId ? String(workflowRunId) : null,
+      projectId,
+      downloadUrl: null,
+      latencyMs: Date.now() - start,
+      note: workflowRunId
+        ? `VideoGen script-to-video workflow queued (${workflowRunId}); live SSE stream will ingest downloadUrl automatically.`
+        : 'VideoGen workflow submitted.',
+    };
+  } catch (err: unknown) {
+    return {
+      status: 'failed',
+      workflowRunId: null,
+      projectId: null,
+      downloadUrl: null,
+      latencyMs: Date.now() - start,
+      note: 'VideoGen workflow request error.',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Agent 6 — Real Moving Video Clip Generation & Smart Rotation Retrieval via:
+ * 1. VideoGen Script-to-Video / AI Image-to-Video (`VIDEOGEN_API_KEY`)
+ * 2. Everypixel Labs AI Video Generation (`POST /v1/video_generate` + `GET /v1/status`)
+ * 3. Pexels HD MP4 B-Roll
  * 4. Server-side FFmpeg camera-vector motion compiler fallback
  */
 export async function generateSceneVideoClip(params: {
@@ -602,6 +905,12 @@ export async function generateSceneVideoClip(params: {
   referenceImageUrl?: string | null;
   enableEverypixelVideo?: boolean;
   maxEverypixelPolls?: number;
+  enableVideoGen?: boolean;
+  maxVideoGenPolls?: number;
+  preferredVideoProvider?: string;
+  aiStyle?: string;
+  visualPacing?: VideoGenVisualPacing;
+  convertImagesToVideos?: boolean;
 }): Promise<{
   videoUrl: string | null;
   providerUsed: string;
@@ -609,16 +918,98 @@ export async function generateSceneVideoClip(params: {
   latencyMs: number;
   note: string;
   everypixelTaskId?: string | null;
+  videoGenRunId?: string | null;
 }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
-  const validAspect = params.aspectRatio === '9:16' ? '9:16' : '16:9';
+  const validAspect = params.aspectRatio === '9:16' ? '9:16' : params.aspectRatio === '1:1' ? '1:1' : '16:9';
   const clampedSec = Math.max(4, Math.min(10, Math.round(params.durationSec || 5)));
   const sceneIdx = Math.max(0, params.sceneIndex ?? 0);
   const cleanQuery = buildVisualSearchQuery(params.prompt);
   let pendingEverypixelTaskId: string | null = null;
+  let pendingVideoGenRunId: string | null = null;
 
-  // 1. Live AI Video Generation: Everypixel Labs API (`EVERYPIXEL_API_KEY`)
+  // Explicit FFmpeg motion slot (used by Smart Budget Router for visual rhythm contrast)
+  if (params.preferredVideoProvider === 'ffmpeg_motion') {
+    return {
+      videoUrl: null,
+      providerUsed: 'ffmpeg_motion_compiler',
+      modelUsed: 'h264-zoompan-motion',
+      latencyMs: Date.now() - start,
+      note: 'Smart Rotation assigned stylized AI keyframe + 60fps FFmpeg camera-vector motion.',
+    };
+  }
+
+  // 1. Live VideoGen Standalone Clip Tool (`POST /v1/tools/generate-video-clip` + `GET /v1/tools/executions/{id}`)
+  const shouldTryVideoGen =
+    params.enableVideoGen === true ||
+    (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false);
+  if (shouldTryVideoGen && cfg.videogen.configured && cfg.videogen.apiKey) {
+    try {
+      const clipRes = await fetch(`${cfg.videogen.baseUrl}/v1/tools/generate-video-clip`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(12000),
+        body: JSON.stringify({
+          prompt: params.aiStyle
+            ? `${params.prompt.slice(0, 420)}. Style: ${params.aiStyle.slice(0, 260)}`
+            : params.prompt.slice(0, 680),
+          durationSeconds: clampedSec,
+          aspectRatio: toVideoGenAspectRatio(validAspect),
+          quality: 'HIGH',
+          generateAudio: false,
+          suppressBackgroundMusic: true,
+          isOutputTemporary: true,
+        }),
+      });
+
+      if (clipRes.ok) {
+        const clipData = await clipRes.json().catch(() => ({}));
+        const toolExecutionId = clipData?.toolExecutionId ? String(clipData.toolExecutionId) : null;
+        if (toolExecutionId) {
+          pendingVideoGenRunId = toolExecutionId;
+          const maxPolls = Math.max(1, Math.min(12, params.maxVideoGenPolls ?? 4));
+          for (let i = 0; i < maxPolls; i++) {
+            await new Promise((r) => setTimeout(r, 3000));
+            const pollRes = await fetch(
+              `${cfg.videogen.baseUrl}/v1/tools/executions/${encodeURIComponent(toolExecutionId)}`,
+              {
+                headers: {
+                  Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
+                  Accept: 'application/json',
+                },
+                signal: AbortSignal.timeout(6000),
+              }
+            ).catch(() => null);
+            if (!pollRes?.ok) continue;
+            const pollData = await pollRes.json().catch(() => ({}));
+            const dlUrl = pollData?.results?.[0]?.downloadUrl || null;
+            if (pollData?.status === 'succeeded' && typeof dlUrl === 'string' && validateSafeExternalUrl(dlUrl).valid) {
+              return {
+                videoUrl: dlUrl,
+                providerUsed: 'videogen',
+                modelUsed: 'videogen-generate-video-clip',
+                latencyMs: Date.now() - start,
+                note: 'Generated standalone AI motion scene clip via VideoGen generate-video-clip.',
+                videoGenRunId: toolExecutionId,
+              };
+            }
+            if (pollData?.status === 'failed' || pollData?.status === 'cancelled') {
+              break;
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through cleanly to Everypixel / Pexels rotation
+    }
+  }
+
+  // 2. Live AI Video Generation: Everypixel Labs API (`EVERYPIXEL_API_KEY`)
   if (params.enableEverypixelVideo !== false && cfg.everypixel.configured) {
     const authHeaders = buildEverypixelAuthHeaders(cfg);
     const videoModel = cfg.everypixel.videoModel || 'kling-3';
@@ -641,7 +1032,7 @@ export async function generateSceneVideoClip(params: {
           body: JSON.stringify({
             model: videoModel,
             prompt: params.prompt.slice(0, 600),
-            aspect_ratio: validAspect,
+            aspect_ratio: validAspect === '1:1' ? '16:9' : validAspect,
             resolution: '720p',
             duration: clampedSec,
             ...(publicRefImg ? { image_url: publicRefImg } : {}),
@@ -667,6 +1058,7 @@ export async function generateSceneVideoClip(params: {
               latencyMs: Date.now() - start,
               note: `Generated live AI video clip via Everypixel Labs (${videoModel}).`,
               everypixelTaskId: submitData.task_id ? String(submitData.task_id) : null,
+              videoGenRunId: pendingVideoGenRunId,
             };
           }
 
@@ -685,6 +1077,7 @@ export async function generateSceneVideoClip(params: {
                   latencyMs: Date.now() - start,
                   note: `Generated live AI video clip via Everypixel Labs (${videoModel}).`,
                   everypixelTaskId: pendingEverypixelTaskId,
+                  videoGenRunId: pendingVideoGenRunId,
                 };
               }
               if (poll.status === 'failed') {
@@ -693,16 +1086,16 @@ export async function generateSceneVideoClip(params: {
               }
             }
           }
-          break; // Auth succeeded; if still rendering, fall back to instant Pexels/Pixabay clip while returning taskId
+          break; // Auth succeeded; if still rendering, fall back to instant Pexels clip while returning taskId
         }
       } catch {
-        // Fall through cleanly to Pexels / Pixabay Video API
+        // Fall through cleanly to Pexels Video API
       }
     }
   }
 
-  // 2. Live HD MP4 Video Footage: Pexels Video API v1 (PEXELS_API_KEY)
-  if (cfg.pexels.configured && cfg.pexels.apiKey) {
+  const tryPexelsVideo = async () => {
+    if (!cfg.pexels.configured || !cfg.pexels.apiKey) return null;
     try {
       const orientation = validAspect === '9:16' ? 'portrait' : 'landscape';
       const res = await fetch(
@@ -729,62 +1122,49 @@ export async function generateSceneVideoClip(params: {
         if (hdFile?.link) {
           return {
             videoUrl: hdFile.link,
-            providerUsed: pendingEverypixelTaskId ? 'everypixel_queued + pexels_video' : 'pexels_video',
+            providerUsed: pendingVideoGenRunId
+              ? 'videogen_queued + pexels_video'
+              : pendingEverypixelTaskId
+              ? 'everypixel_queued + pexels_video'
+              : 'pexels_video',
             modelUsed: 'pexels-hd-mp4',
             latencyMs: Date.now() - start,
-            note: pendingEverypixelTaskId
+            note: pendingVideoGenRunId
+              ? `VideoGen run queued (${pendingVideoGenRunId}); attached Pexels HD MP4 preview immediately.`
+              : pendingEverypixelTaskId
               ? `Everypixel AI render queued (task ${pendingEverypixelTaskId}); attached Pexels HD MP4 preview immediately.`
               : `Matched live HD MP4 B-Roll clip for "${cleanQuery}" via Pexels Video API.`,
             everypixelTaskId: pendingEverypixelTaskId,
+            videoGenRunId: pendingVideoGenRunId,
           };
         }
       }
     } catch {
-      // Try Pixabay next
+      return null;
     }
-  }
+    return null;
+  };
 
-  // 3. Live HD MP4 Video Footage: Pixabay Video API (PIXABAY_API_KEY)
-  if (cfg.pixabay.configured && cfg.pixabay.apiKey) {
-    try {
-      const res = await fetch(
-        `https://pixabay.com/api/videos/?key=${encodeURIComponent(cfg.pixabay.apiKey)}&q=${encodeURIComponent(cleanQuery)}&per_page=10`,
-        { signal: AbortSignal.timeout(5000) }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const hits: Array<{
-          videos?: { medium?: { url?: string }; small?: { url?: string }; large?: { url?: string } };
-        }> = Array.isArray(data.hits) ? data.hits : [];
-        const pickedHit = hits[sceneIdx % Math.max(1, hits.length)];
-        const mp4Url = pickedHit?.videos?.medium?.url || pickedHit?.videos?.small?.url || pickedHit?.videos?.large?.url;
-        if (mp4Url) {
-          return {
-            videoUrl: mp4Url,
-            providerUsed: pendingEverypixelTaskId ? 'everypixel_queued + pixabay_video' : 'pixabay_video',
-            modelUsed: 'pixabay-hd-mp4',
-            latencyMs: Date.now() - start,
-            note: pendingEverypixelTaskId
-              ? `Everypixel AI render queued (task ${pendingEverypixelTaskId}); attached Pixabay HD MP4 preview immediately.`
-              : `Matched live HD MP4 B-Roll clip for "${cleanQuery}" via Pixabay Video API.`,
-            everypixelTaskId: pendingEverypixelTaskId,
-          };
-        }
-      }
-    } catch {
-      // Fall through to FFmpeg Ken Burns motion compiler
-    }
-  }
+  // 3. Pexels HD MP4 B-Roll
+  const pexelsRes = await tryPexelsVideo();
+  if (pexelsRes) return pexelsRes;
 
   return {
     videoUrl: null,
-    providerUsed: pendingEverypixelTaskId ? 'everypixel_queued + ffmpeg_motion' : 'ffmpeg_motion_compiler',
+    providerUsed: pendingVideoGenRunId
+      ? 'videogen_queued + ffmpeg_motion'
+      : pendingEverypixelTaskId
+      ? 'everypixel_queued + ffmpeg_motion'
+      : 'ffmpeg_motion_compiler',
     modelUsed: 'h264-zoompan-motion',
     latencyMs: Date.now() - start,
-    note: pendingEverypixelTaskId
+    note: pendingVideoGenRunId
+      ? `VideoGen workflow queued (${pendingVideoGenRunId}); FFmpeg camera-vector motion active until ready.`
+      : pendingEverypixelTaskId
       ? `Everypixel AI video generation queued (task ${pendingEverypixelTaskId}); FFmpeg camera-vector motion active until ready.`
       : 'Scene renders with smooth server-side FFmpeg camera-vector motion during MP4 compilation.',
     everypixelTaskId: pendingEverypixelTaskId,
+    videoGenRunId: pendingVideoGenRunId,
   };
 }
 
@@ -856,27 +1236,34 @@ export async function generateVoiceoverNarration(params: {
           ? params.elevenLabsVoiceId
           : (params.voiceName && ELEVENLABS_VOICE_MAP[params.voiceName]) ||
             '21m00Tcm4TlvDq8ikWAM'; // Rachel default
-      const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'xi-api-key': cfg.elevenlabs.apiKey,
-        },
-        signal: AbortSignal.timeout(12000),
-        body: JSON.stringify({
-          text: params.text,
-          model_id: 'eleven_multilingual_v2',
-        }),
-      });
-      if (res.ok) {
-        const arrBuf = await res.arrayBuffer();
-        const b64 = Buffer.from(arrBuf).toString('base64');
-        return {
-          audioDataUrl: `data:audio/mpeg;base64,${b64}`,
-          providerUsed: 'elevenlabs',
-          modelUsed: 'eleven_multilingual_v2',
-          latencyMs: Date.now() - start,
-        };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'xi-api-key': cfg.elevenlabs.apiKey,
+          },
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            text: params.text,
+            model_id: 'eleven_multilingual_v2',
+          }),
+        });
+        if (res.ok) {
+          const arrBuf = await res.arrayBuffer();
+          const b64 = Buffer.from(arrBuf).toString('base64');
+          return {
+            audioDataUrl: `data:audio/mpeg;base64,${b64}`,
+            providerUsed: 'elevenlabs',
+            modelUsed: 'eleven_multilingual_v2',
+            latencyMs: Date.now() - start,
+          };
+        }
+        if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 900));
+          continue;
+        }
+        break;
       }
     } catch {
       // Fallback cleanly to deterministic harmonic WAV
@@ -890,6 +1277,167 @@ export async function generateVoiceoverNarration(params: {
     latencyMs: Date.now() - start,
     isSyntheticFallback: true,
   };
+}
+
+export interface AlignedCaptionCue {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+/**
+ * Live Deepgram Nova-2 word-level speech alignment (`DEEPGRAM_API_KEY`).
+ * Groups recognized words into crisp 3-5 word caption cues with real millisecond-accurate timestamps.
+ */
+export async function alignAudioWithDeepgramNova2(params: {
+  audioBuffer: Buffer;
+  contentType: string;
+  fallbackText?: string;
+  fallbackDurationSec?: number;
+}): Promise<{
+  cues: AlignedCaptionCue[];
+  transcript: string;
+  providerUsed: 'deepgram' | 'deterministic_aligner';
+  modelUsed: string;
+  latencyMs: number;
+  wordCount: number;
+}> {
+  const start = Date.now();
+  const cfg = getServerEnvConfig();
+
+  if (cfg.deepgram.configured && cfg.deepgram.apiKey && params.audioBuffer.byteLength > 256) {
+    try {
+      const res = await fetch(
+        'https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&punctuate=true&utterances=true',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Token ${cfg.deepgram.apiKey.trim()}`,
+            'Content-Type': params.contentType || 'audio/mpeg',
+          },
+          signal: AbortSignal.timeout(12000),
+          body: new Uint8Array(params.audioBuffer),
+        }
+      );
+
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          results?: {
+            channels?: Array<{
+              alternatives?: Array<{
+                transcript?: string;
+                words?: Array<{ word?: string; punctuated_word?: string; start?: number; end?: number }>;
+              }>;
+            }>;
+          };
+        };
+        const alt = data.results?.channels?.[0]?.alternatives?.[0];
+        const words = Array.isArray(alt?.words) ? alt.words : [];
+        if (words.length > 0) {
+          const cues: AlignedCaptionCue[] = [];
+          const chunkSize = 4;
+          for (let i = 0; i < words.length; i += chunkSize) {
+            const slice = words.slice(i, i + chunkSize);
+            const first = slice[0];
+            const last = slice[slice.length - 1];
+            const phrase = slice
+              .map((w) => (w.punctuated_word || w.word || '').trim())
+              .filter(Boolean)
+              .join(' ');
+            if (phrase) {
+              cues.push({
+                startSec: Number((first.start ?? 0).toFixed(2)),
+                endSec: Number((last.end ?? (first.start ?? 0) + 0.5).toFixed(2)),
+                text: phrase,
+              });
+            }
+          }
+          if (cues.length > 0) {
+            return {
+              cues,
+              transcript: String(alt?.transcript || params.fallbackText || '').trim(),
+              providerUsed: 'deepgram',
+              modelUsed: 'nova-2-general',
+              latencyMs: Date.now() - start,
+              wordCount: words.length,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through cleanly to deterministic word-timing alignment
+    }
+  }
+
+  // Deterministic fallback alignment if Deepgram is unavailable
+  const text = (params.fallbackText || '').trim();
+  const tokens = text ? text.split(/\s+/).filter(Boolean) : [];
+  const totalDur = Math.max(1, Number(params.fallbackDurationSec) || 5);
+  const cues: AlignedCaptionCue[] = [];
+  if (tokens.length > 0) {
+    const chunkSize = 4;
+    const totalChunks = Math.ceil(tokens.length / chunkSize);
+    const step = totalDur / totalChunks;
+    for (let i = 0; i < totalChunks; i++) {
+      cues.push({
+        startSec: Number((i * step).toFixed(2)),
+        endSec: Number(((i + 1) * step).toFixed(2)),
+        text: tokens.slice(i * chunkSize, (i + 1) * chunkSize).join(' '),
+      });
+    }
+  }
+
+  return {
+    cues,
+    transcript: text,
+    providerUsed: 'deterministic_aligner',
+    modelUsed: 'storyframe-srt-aligner-v1',
+    latencyMs: Date.now() - start,
+    wordCount: tokens.length,
+  };
+}
+
+/**
+ * Live Resend Transactional Email Alert (`RESEND_API_KEY`) for render completion & recovery notices.
+ * Non-fatal: never throws or breaks studio mutations if email delivery is rate-limited or sandboxed.
+ */
+export async function sendStudioEmailAlert(params: {
+  toEmail: string;
+  subject: string;
+  html: string;
+}): Promise<{ sent: boolean; messageId: string | null; latencyMs: number; status?: number }> {
+  const start = Date.now();
+  const cfg = getServerEnvConfig();
+  const recipient = (params.toEmail || '').trim();
+  if (!cfg.resend.configured || !cfg.resend.apiKey || !recipient || !recipient.includes('@')) {
+    return { sent: false, messageId: null, latencyMs: Date.now() - start };
+  }
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.resend.apiKey.trim()}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({
+        from: 'StoryFrame AI Studio <onboarding@resend.dev>',
+        to: [recipient],
+        subject: params.subject.slice(0, 140),
+        html: params.html,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { id?: string };
+    return {
+      sent: res.ok,
+      messageId: typeof data.id === 'string' ? data.id : null,
+      latencyMs: Date.now() - start,
+      status: res.status,
+    };
+  } catch {
+    return { sent: false, messageId: null, latencyMs: Date.now() - start };
+  }
 }
 
 /**
@@ -926,15 +1474,16 @@ export async function generateViralProductionPlan(params: {
 
   if (!params.skipLiveApis && cfg.ollama.configured && cfg.ollama.apiKey) {
     try {
+      const modelId = cfg.ollama.defaultModel;
       const res = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cfg.ollama.apiKey}`,
         },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(16000),
         body: JSON.stringify({
-          model: 'llama3.3:70b',
+          model: modelId,
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: VIRAL_PLANNER_SYSTEM_PROMPT },
@@ -944,12 +1493,16 @@ export async function generateViralProductionPlan(params: {
       });
       if (res.ok) {
         const data = await res.json();
-        const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}') as ViralPlan;
+        const rawContent = String(data.choices?.[0]?.message?.content || '{}')
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        const parsed = JSON.parse(rawContent) as ViralPlan;
         if (parsed.intent_lock?.subject && Array.isArray(parsed.beats) && parsed.beats.length >= 3) {
           return {
             viralPlan: validateAndRepairViralPlan(parsed),
             providerUsed: 'ollama_cloud',
-            modelUsed: 'llama3.3:70b',
+            modelUsed: modelId,
             latencyMs: Date.now() - start,
           };
         }
@@ -1008,15 +1561,16 @@ export async function generateViralMetadataPackage(params: {
 
   if (!params.skipLiveApis && cfg.ollama.configured && cfg.ollama.apiKey) {
     try {
+      const modelId = cfg.ollama.defaultModel;
       const res = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cfg.ollama.apiKey}`,
         },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(16000),
         body: JSON.stringify({
-          model: 'llama3.3:70b',
+          model: modelId,
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: VIRAL_METADATA_WRITER_SYSTEM_PROMPT },
@@ -1026,12 +1580,16 @@ export async function generateViralMetadataPackage(params: {
       });
       if (res.ok) {
         const data = await res.json();
-        const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}') as ViralMetadata;
+        const rawContent = String(data.choices?.[0]?.message?.content || '{}')
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        const parsed = JSON.parse(rawContent) as ViralMetadata;
         if (parsed.titles?.primary && Array.isArray(parsed.platforms)) {
           return {
             metadata: validateAndRepairViralMetadata(parsed, params.plan, params.recentPatterns),
             providerUsed: 'ollama_cloud',
-            modelUsed: 'llama3.3:70b',
+            modelUsed: modelId,
             latencyMs: Date.now() - start,
           };
         }

@@ -11,9 +11,17 @@ import InVideoProSuitePanel, {
   CLIENT_DEFAULT_STUDIO_BRAND_KIT,
 } from './InVideoProSuitePanel.tsx';
 import WelcomeLandingPage from './WelcomeLandingPage.tsx';
+import DiscoverIdeasWorkspace, {
+  type DiscoverIdeaCreateHandoff,
+} from './DiscoverIdeasWorkspace.tsx';
+import {
+  prepareDiscoverProjectHandoff,
+  type PreparedDiscoverProjectHandoff,
+} from '@/src/lib/discover-handoff.ts';
 import type { StudioBrandKit } from '@/src/lib/invideo-upgrade-suite.ts';
 import {
   LayoutDashboard,
+  Compass,
   Clapperboard,
   Image as ImageIcon,
   Layers,
@@ -75,9 +83,17 @@ import {
   STORYFRAME_60S_SHOWCASE_PROMPT,
   buildStoryFrame60sFallbackScenes,
 } from '@/src/lib/storyframe-showcase.ts';
+import { consumeSseBuffer } from '@/src/lib/studio-realtime.ts';
+import {
+  planSmartMixedVideoScenes,
+  WATERCOLOR_UNCLUTTERED_AI_STYLE,
+  type VideoRoutingMode,
+  type VideoGenVisualPacing,
+} from '@/src/lib/smart-video-router.ts';
 
 type StudioTab =
   | 'dashboard'
+  | 'discover_ideas'
   | 'create_video'
   | 'image_generator'
   | 'storyboard_studio'
@@ -133,6 +149,7 @@ interface ProviderStatusRecord {
 
 export default function StoryFrameStudio() {
   const [activeTab, setActiveTab] = useState<StudioTab>('dashboard');
+  const [previewAutostart, setPreviewAutostart] = useState<boolean>(false);
   const [idToken, setIdToken] = useState<string>('');
   const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -343,6 +360,20 @@ export default function StoryFrameStudio() {
       createdAt: string;
     }>
   >([]);
+  const [providerUsage, setProviderUsage] = useState<
+    Array<{
+      id: number;
+      providerName: string;
+      taskType: string;
+      modelName: string;
+      unitsConsumed: number;
+      costUsd: number;
+      latencyMs: number;
+      success: boolean;
+      errorMessage?: string | null;
+      createdAt: string;
+    }>
+  >([]);
   const [isOpeningBillingPortal, setIsOpeningBillingPortal] = useState(false);
   const [billingPortalUrl, setBillingPortalUrl] = useState<string | null>(null);
   const [isExportingData, setIsExportingData] = useState(false);
@@ -372,6 +403,8 @@ export default function StoryFrameStudio() {
   // Create Video Form State
   const [createTitle, setCreateTitle] = useState('');
   const [createPrompt, setCreatePrompt] = useState('');
+  const [activeDiscoverHandoff, setActiveDiscoverHandoff] =
+    useState<PreparedDiscoverProjectHandoff | null>(null);
   const [createFormatType, setCreateFormatType] = useState<'short_form' | 'long_form'>('short_form');
   const [createMode, setCreateMode] = useState<'text_to_video' | 'script_to_video' | 'image_to_video'>('text_to_video');
   const [createDurationSec, setCreateDurationSec] = useState<number>(60);
@@ -380,6 +413,18 @@ export default function StoryFrameStudio() {
   const [createQuality, setCreateQuality] = useState<'fast_preview' | 'standard' | 'high_quality'>('fast_preview');
   const [createPlatform, setCreatePlatform] = useState('YouTube Shorts');
   const [createVoice, setCreateVoice] = useState('Kore');
+  const [createVideoRouting, setCreateVideoRouting] = useState<VideoRoutingMode>('smart_mix');
+  const [createBudgetCapUsd, setCreateBudgetCapUsd] = useState<number>(3.0);
+  const [createVisualPacing, setCreateVisualPacing] = useState<VideoGenVisualPacing>('MEDIUM');
+  const [createConvertImagesToVideos, setCreateConvertImagesToVideos] = useState<boolean>(true);
+  const [createCustomAiStyle, setCreateCustomAiStyle] = useState<string>('');
+  const [isRunningVideoGenWorkflow, setIsRunningVideoGenWorkflow] = useState<boolean>(false);
+  const [videoGenLastResult, setVideoGenLastResult] = useState<{
+    status: string;
+    workflowRunId?: string | null;
+    downloadUrl?: string | null;
+    note?: string;
+  } | null>(null);
   const [advancedSceneControl, setAdvancedSceneControl] = useState(false);
   const [isGeneratingProject, setIsGeneratingProject] = useState(false);
 
@@ -601,6 +646,7 @@ export default function StoryFrameStudio() {
             setAgentRuns(data.agentRuns || []);
             setRenderJobs(data.renderJobs || []);
             setPublishingJobs(data.publishingJobs || []);
+            setProviderUsage(data.providerUsage || []);
             setCreditTransactions(data.creditTransactions || []);
             setProviders(data.providers || []);
             if (data.settings) {
@@ -633,17 +679,158 @@ export default function StoryFrameStudio() {
     return () => window.clearTimeout(timer);
   }, [idToken, fetchStudioWorkspace]);
 
-  // Handle Stripe Checkout / Billing Portal return query parameters cleanly
+  // Authenticated real-time SSE workspace sync (/api/studio/stream)
+  useEffect(() => {
+    if (!idToken || typeof window === 'undefined') return;
+
+    let cancelled = false;
+    let activeController: AbortController | null = null;
+    let reconnectTimer: number | null = null;
+    let retryDelayMs = 2000;
+
+    const isPageHidden = () => document.visibilityState === 'hidden';
+
+    const connectStream = async () => {
+      if (cancelled || isPageHidden()) return;
+
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+
+      try {
+        const res = await fetch('/api/studio/stream', {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            Accept: 'text/event-stream',
+          },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          return;
+        }
+
+        if (!res.ok || !res.body) {
+          throw new Error(`Stream status ${res.status}`);
+        }
+
+        retryDelayMs = 2000;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (!cancelled) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parsed = consumeSseBuffer(buffer);
+          buffer = parsed.remainder;
+
+          for (const evt of parsed.events) {
+            if (evt.event !== 'workspace_update') continue;
+            try {
+              const payload = JSON.parse(evt.data);
+              if (payload.profile) setProfile(payload.profile);
+              if (Array.isArray(payload.projects) && payload.projects.length > 0) {
+                setProjects(payload.projects);
+                setActiveProjectId((prev) =>
+                  prev && payload.projects.some((p: ProjectRecord) => p.id === prev)
+                    ? prev
+                    : payload.projects[0].id
+                );
+              }
+              if (Array.isArray(payload.scenes)) setScenes(payload.scenes);
+              if (Array.isArray(payload.scripts)) setScripts(payload.scripts);
+              if (Array.isArray(payload.storyboards)) setStoryboards(payload.storyboards);
+              if (Array.isArray(payload.assets)) setAssets(payload.assets);
+              if (Array.isArray(payload.generationJobs)) setGenerationJobs(payload.generationJobs);
+              if (Array.isArray(payload.agentRuns)) setAgentRuns(payload.agentRuns);
+              if (Array.isArray(payload.renderJobs)) setRenderJobs(payload.renderJobs);
+              if (Array.isArray(payload.publishingJobs)) setPublishingJobs(payload.publishingJobs);
+              if (Array.isArray(payload.providerUsage)) setProviderUsage(payload.providerUsage);
+              if (Array.isArray(payload.creditTransactions)) {
+                setCreditTransactions(payload.creditTransactions);
+              }
+              if (Array.isArray(payload.providers)) setProviders(payload.providers);
+              if (payload.settings) {
+                setSettings(payload.settings);
+                if (payload.settings.brandKitJson) {
+                  setStudioBrandKit((prev) => ({
+                    ...prev,
+                    ...payload.settings.brandKitJson,
+                  }));
+                }
+              }
+            } catch {
+              // Ignore malformed SSE event payload
+            }
+          }
+        }
+
+        // Normal server cycle end (55s) — reconnect smoothly
+        if (!cancelled && !isPageHidden()) {
+          reconnectTimer = window.setTimeout(() => {
+            void connectStream();
+          }, 1500);
+        }
+      } catch {
+        if (!cancelled && !controller.signal.aborted && !isPageHidden()) {
+          reconnectTimer = window.setTimeout(() => {
+            void connectStream();
+          }, retryDelayMs);
+          retryDelayMs = Math.min(retryDelayMs * 2, 15000);
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (isPageHidden()) {
+        activeController?.abort();
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+      } else if (!cancelled) {
+        retryDelayMs = 2000;
+        void connectStream();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    void connectStream();
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      activeController?.abort();
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+    };
+  }, [idToken]);
+
+  // Handle URL preview autostart (?autostart=1&tab=discover_ideas) and Stripe return params cleanly
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
+    const autostartParam = params.get('autostart');
+    const tabParam = params.get('tab');
     const upgradeStatus = params.get('billing_upgrade');
     const portalStatus = params.get('billing_portal');
     const planIdParam = params.get('plan');
 
-    if (!upgradeStatus && !portalStatus) return;
+    const hasPreviewParams = autostartParam === '1' || tabParam === 'discover_ideas';
+    if (!hasPreviewParams && !upgradeStatus && !portalStatus) return;
 
     const timer = window.setTimeout(() => {
+      if (autostartParam === '1') {
+        setPreviewAutostart(true);
+      }
+      if (tabParam === 'discover_ideas') {
+        setActiveTab('discover_ideas');
+      }
       if (upgradeStatus === 'success') {
         setActiveTab('billing');
         setActionBanner({
@@ -1146,6 +1333,12 @@ export default function StoryFrameStudio() {
           targetPlatform: createPlatform,
           voiceName: createVoice,
           generateLiveAssets: true,
+          discoverIdeaId: activeDiscoverHandoff?.ideaId,
+          videoRoutingMode: createVideoRouting,
+          budgetCapUsd: createBudgetCapUsd,
+          visualPacing: createVisualPacing,
+          convertImagesToVideos: createConvertImagesToVideos,
+          customAiStyle: createCustomAiStyle.trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -1156,9 +1349,15 @@ export default function StoryFrameStudio() {
         setActiveProjectId(data.project.id);
         setCreateTitle('');
         setCreatePrompt('');
+        setActiveDiscoverHandoff(null);
+        const mixNote = data.smartMixPlan?.rotationSummary
+          ? ` Mix: ${data.smartMixPlan.rotationSummary}.`
+          : '';
         setActionBanner({
           type: 'success',
-          message: `Completed 12-Agent Production for "${data.project.title}" (${data.scenes.length} scenes persisted to Cloud SQL).`,
+          message: data.discoverProjectLink
+            ? `Completed 12-Agent Production for "${data.project.title}" (${data.scenes.length} scenes) and linked provenance back to Discover Saved ideas.${mixNote}`
+            : `Completed 12-Agent Production for "${data.project.title}" (${data.scenes.length} scenes persisted to Cloud SQL).${mixNote}`,
         });
         setActiveTab('storyboard_studio');
       }
@@ -1247,6 +1446,7 @@ export default function StoryFrameStudio() {
 
   const sidebarItems: Array<{ id: StudioTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'discover_ideas', label: 'Discover Ideas', icon: Compass },
     { id: 'create_video', label: 'Create Video', icon: Clapperboard },
     { id: 'image_generator', label: 'Image Generator', icon: ImageIcon },
     { id: 'storyboard_studio', label: 'Storyboard Studio', icon: Layers },
@@ -1261,13 +1461,54 @@ export default function StoryFrameStudio() {
     { id: 'billing', label: 'Billing & Credits', icon: CreditCard },
   ];
 
+  const handleSendDiscoverIdeaToCreateVideo = (handoff: DiscoverIdeaCreateHandoff) => {
+    const prepared = prepareDiscoverProjectHandoff(handoff);
+    setActiveDiscoverHandoff(prepared);
+    setCreateTitle(prepared.title);
+    setCreatePrompt(prepared.composedPrompt);
+    setCreateFormatType(prepared.formatType);
+    setCreateDurationSec(prepared.alignedDurationSec);
+    setCreateAspectRatio(prepared.aspectRatio);
+    setCreatePlatform(prepared.targetPlatform);
+    setActiveTab('create_video');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    setActionBanner({
+      type: 'success',
+      message: prepared.durationAdjustmentNote
+        ? `Loaded "${prepared.title}" into Create Video. ${prepared.durationAdjustmentNote} Review freely — zero credits have been spent yet.`
+        : `Loaded "${prepared.title}" into Create Video (${prepared.formatType === 'short_form' ? 'Short-form' : 'Long-form'} · ${prepared.alignedDurationSec}s). Review freely — zero credits have been spent yet.`,
+    });
+  };
+
   const estimatedSceneCount = Math.max(4, Math.round(createDurationSec / 6));
   const estimatedCost = (
     estimatedSceneCount *
     (createQuality === 'fast_preview' ? 0.03 : createQuality === 'standard' ? 0.07 : 0.14)
   ).toFixed(2);
 
-  if (!firebaseUserEmail) {
+  const isProvActive = (id: string) => {
+    if (providers.length === 0) return id !== 'videogen';
+    return providers.some((p) => p.id === id && p.configured);
+  };
+
+  const smartMixPreview = planSmartMixedVideoScenes({
+    sceneCount: estimatedSceneCount,
+    budgetCapUsd: createBudgetCapUsd,
+    qualityTier: createQuality,
+    routingMode: createVideoRouting,
+    available: {
+      videogen: isProvActive('videogen'),
+      everypixel: isProvActive('everypixel_video'),
+      cloudflareAi: isProvActive('cloudflare_workers_ai'),
+      leonardo: isProvActive('leonardo_ai'),
+      pexels: isProvActive('stock_media_providers'),
+    },
+    rotationSeed: createDurationSec,
+  });
+
+  if (!firebaseUserEmail && !previewAutostart) {
     return <WelcomeLandingPage />;
   }
 
@@ -1298,21 +1539,21 @@ export default function StoryFrameStudio() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('discover_ideas')}
+            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'discover_ideas' ? 'text-amber-400 underline underline-offset-4' : ''
+            }`}
+          >
+            Discover
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('create_video')}
             className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'create_video' ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
           >
             Create Video
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('storyboard_studio')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'storyboard_studio' ? 'text-amber-400 underline underline-offset-4' : ''
-            }`}
-          >
-            Storyboard
           </button>
           <button
             type="button"
@@ -1351,7 +1592,7 @@ export default function StoryFrameStudio() {
         <aside className="w-full lg:w-64 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/50 p-4 flex flex-col justify-between shrink-0">
           <div className="space-y-1">
             <div className="px-2.5 pb-2 text-xs font-medium text-slate-400">
-              Studio Workspaces (13 Modules)
+              Studio Workspaces (14 Modules)
             </div>
             <div className="flex lg:flex-col gap-1 overflow-x-auto pb-2 lg:pb-0">
               {sidebarItems.map((item) => {
@@ -1926,6 +2167,19 @@ export default function StoryFrameStudio() {
             </div>
           )}
 
+          {/* PAGE 1B: DISCOVER IDEAS */}
+          {activeTab === 'discover_ideas' && (
+            <DiscoverIdeasWorkspace
+              idToken={idToken}
+              isAuthenticated={Boolean(firebaseUserEmail && idToken)}
+              onSendIdeaToCreateVideo={handleSendDiscoverIdeaToCreateVideo}
+              onOpenLinkedProject={(projectId) => {
+                setActiveProjectId(projectId);
+                setActiveTab('storyboard_studio');
+              }}
+            />
+          )}
+
           {/* PAGE 2: CREATE VIDEO */}
           {activeTab === 'create_video' && (
             <div className="space-y-6">
@@ -1939,6 +2193,61 @@ export default function StoryFrameStudio() {
                   in parallel.
                 </p>
               </div>
+
+              {activeDiscoverHandoff && (
+                <div
+                  role="region"
+                  aria-label="Discover Idea provenance"
+                  className="rounded-lg border border-amber-500/40 bg-slate-900/90 p-4 space-y-2 text-xs"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="font-semibold text-amber-400">
+                        Linked from Discover Ideas
+                      </span>
+                      <span aria-hidden="true" className="text-slate-600">
+                        ·
+                      </span>
+                      <span className="text-white font-medium">
+                        {activeDiscoverHandoff.title}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-600">
+                        ·
+                      </span>
+                      <span className="text-slate-300">{activeDiscoverHandoff.evidenceLabel}</span>
+                      <span aria-hidden="true" className="text-slate-600">
+                        ·
+                      </span>
+                      <span className="text-slate-400">{activeDiscoverHandoff.niche}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveDiscoverHandoff(null)}
+                      className="text-slate-400 hover:text-white underline self-start sm:self-center shrink-0 cursor-pointer"
+                    >
+                      Clear link
+                    </button>
+                  </div>
+
+                  {activeDiscoverHandoff.durationAdjustmentNote && (
+                    <p className="text-amber-300 leading-relaxed">
+                      {activeDiscoverHandoff.durationAdjustmentNote}
+                    </p>
+                  )}
+
+                  {activeDiscoverHandoff.pipelineCapabilityNote && (
+                    <p className="text-slate-400 leading-relaxed">
+                      {activeDiscoverHandoff.pipelineCapabilityNote}
+                    </p>
+                  )}
+
+                  <p className="text-slate-400">
+                    Zero credits have been spent yet — review and edit the title, duration, or
+                    prompt freely before starting production. When created, this project will be
+                    linked back to your Discover Saved ideas.
+                  </p>
+                </div>
+              )}
 
               <form
                 onSubmit={handleCreateVideoProduction}
@@ -2199,7 +2508,106 @@ export default function StoryFrameStudio() {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Smart Video Workflow, Provider Rotation & Budget Mix Controls */}
+                  <div className="pt-3 border-t border-slate-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-semibold text-white">
+                          Smart Video Workflow, Provider Rotation &amp; Budget Mix
+                        </h3>
+                        <p className="text-[11px] text-slate-400">
+                          Rotates VideoGen, Everypixel, Cloudflare FLUX keyframes, and HD stock B-Roll within your project budget cap.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCreateCustomAiStyle(WATERCOLOR_UNCLUTTERED_AI_STYLE)}
+                        className="text-[11px] text-amber-400 hover:underline cursor-pointer"
+                      >
+                        Use Watercolor Uncluttered Style Preset
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <label className="block text-xs text-slate-300">
+                        Smart Rotation Mode
+                        <select
+                          value={createVideoRouting}
+                          onChange={(e) =>
+                            setCreateVideoRouting(e.target.value as VideoRoutingMode)
+                          }
+                          className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                        >
+                          <option value="smart_mix">
+                            Smart Mix (Auto Rotate AI + Stock)
+                          </option>
+                          <option value="videogen_first">
+                            VideoGen Priority + Mixed Stretch
+                          </option>
+                          <option value="everypixel_first">
+                            Everypixel Priority + Mixed Stretch
+                          </option>
+                          <option value="stock_and_ai_stretch">
+                            Budget Stretch (FLUX + HD B-Roll)
+                          </option>
+                        </select>
+                      </label>
+
+                      <label className="block text-xs text-slate-300">
+                        Project Mix Budget Target ($ USD)
+                        <input
+                          type="number"
+                          min={0.3}
+                          max={100}
+                          step={0.25}
+                          value={createBudgetCapUsd}
+                          onChange={(e) =>
+                            setCreateBudgetCapUsd(Math.max(0.3, Number(e.target.value) || 0.3))
+                          }
+                          className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-white font-mono tabular-nums"
+                        />
+                      </label>
+
+                      <label className="block text-xs text-slate-300">
+                        VideoGen Visual Pacing
+                        <select
+                          value={createVisualPacing}
+                          onChange={(e) =>
+                            setCreateVisualPacing(e.target.value as VideoGenVisualPacing)
+                          }
+                          className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                        >
+                          <option value="FAST">FAST (High-retention cuts)</option>
+                          <option value="MEDIUM">MEDIUM (Balanced narrative)</option>
+                          <option value="SLOW">SLOW (Documentary breath)</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                      <label className="sm:col-span-8 block text-xs text-slate-300">
+                        Custom VideoGen AI Style Directive (Optional `visualStyle.aiStyle`)
+                        <input
+                          type="text"
+                          value={createCustomAiStyle}
+                          onChange={(e) => setCreateCustomAiStyle(e.target.value)}
+                          placeholder="e.g., Loose watercolor illustration, centered subject, generous empty margins..."
+                          className="mt-1 w-full px-3 py-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-white placeholder:text-slate-600 focus:border-amber-500 focus:outline-none"
+                        />
+                      </label>
+                      <label className="sm:col-span-4 flex items-center gap-2 text-xs text-slate-300 pt-4 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={createConvertImagesToVideos}
+                          onChange={(e) => setCreateConvertImagesToVideos(e.target.checked)}
+                          className="accent-amber-500"
+                        />
+                        <span>Convert AI Images to Video + Captions</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <button
                       type="button"
                       disabled={isGeneratingViralPlan}
@@ -2251,6 +2659,84 @@ export default function StoryFrameStudio() {
                     </button>
 
                     <button
+                      type="button"
+                      disabled={isRunningVideoGenWorkflow}
+                      onClick={async () => {
+                        const scriptToUse =
+                          createPrompt.trim() ||
+                          'Staying hydrated keeps your body and mind running at their best.';
+                        if (!createPrompt.trim()) setCreatePrompt(scriptToUse);
+
+                        setIsRunningVideoGenWorkflow(true);
+                        try {
+                          const res = await fetch('/api/generate/video', {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                              Authorization: `Bearer ${idToken}`,
+                            },
+                            body: JSON.stringify({
+                              action: 'videogen_script_to_video',
+                              projectId: activeProject?.id,
+                              script: scriptToUse,
+                              visualStyle: {
+                                type: 'AI_IMAGE',
+                                aiStyle: createCustomAiStyle.trim() || undefined,
+                              },
+                              visualStyleLabel: createStyle,
+                              visualPacing: createVisualPacing,
+                              quality:
+                                createQuality === 'high_quality'
+                                  ? 'MAX'
+                                  : 'HIGH',
+                              aspectRatio: createAspectRatio,
+                              autoExport: true,
+                              enableCaptions: true,
+                              convertImagesToVideos: createConvertImagesToVideos,
+                            }),
+                          });
+                          const data = await res.json();
+                          if (!res.ok) {
+                            setActionBanner({
+                              type: 'error',
+                              message:
+                                data.error ||
+                                'VideoGen script-to-video request failed.',
+                            });
+                            return;
+                          }
+                          setVideoGenLastResult({
+                            status: data.status,
+                            workflowRunId: data.workflowRunId,
+                            downloadUrl: data.downloadUrl,
+                            note: data.note,
+                          });
+                          await fetchStudioWorkspace(idToken);
+                          setActionBanner({
+                            type: 'success',
+                            message: data.downloadUrl
+                              ? `VideoGen script-to-video ready (${data.workflowRunId || 'completed'}).`
+                              : data.note ||
+                                `VideoGen workflow started (${data.workflowRunId}); live SSE sync will ingest downloadUrl automatically.`,
+                          });
+                        } catch {
+                          setActionBanner({
+                            type: 'error',
+                            message: 'Network error launching VideoGen workflow.',
+                          });
+                        } finally {
+                          setIsRunningVideoGenWorkflow(false);
+                        }
+                      }}
+                      className="w-full py-3 px-4 rounded-md bg-slate-800 border border-slate-700 text-slate-100 font-semibold text-xs hover:bg-slate-700 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+                    >
+                      <Clapperboard className="w-4 h-4 text-amber-400" />
+                      {isRunningVideoGenWorkflow
+                        ? 'Running VideoGen Workflow...'
+                        : 'VideoGen Direct Script-to-Video'}
+                    </button>
+
+                    <button
                       type="submit"
                       disabled={isGeneratingProject}
                       className="w-full py-3 px-5 rounded-md bg-amber-500 text-slate-950 font-semibold text-sm hover:bg-amber-400 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
@@ -2261,6 +2747,30 @@ export default function StoryFrameStudio() {
                         : 'Start 12-Agent Video Production'}
                     </button>
                   </div>
+
+                  {videoGenLastResult && (
+                    <div className="p-3 rounded-md border border-slate-700 bg-slate-950 text-xs flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="font-mono text-amber-300">
+                          VideoGen Run: {videoGenLastResult.workflowRunId || 'submitted'} · Status:{' '}
+                          {videoGenLastResult.status.toUpperCase()}
+                        </div>
+                        {videoGenLastResult.note && (
+                          <div className="text-slate-400">{videoGenLastResult.note}</div>
+                        )}
+                      </div>
+                      {videoGenLastResult.downloadUrl && (
+                        <a
+                          href={videoGenLastResult.downloadUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-3 py-1.5 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400"
+                        >
+                          Open Exported MP4
+                        </a>
+                      )}
+                    </div>
+                  )}
 
                   {liveViralPlanPreview && (
                     <div className="mt-4 border border-amber-500/40 bg-slate-950 rounded-lg p-4 space-y-4">
@@ -2372,6 +2882,37 @@ export default function StoryFrameStudio() {
                     </div>
 
                     <div className="border-t border-slate-800 pt-3 space-y-2">
+                      <div className="flex items-center justify-between text-xs font-medium text-slate-200">
+                        <span>Smart Provider Rotation Mix</span>
+                        <span className="font-mono text-[11px] text-amber-300">
+                          Est. ${smartMixPreview.totalEstimatedProjectCostUsd.toFixed(2)} / $
+                          {smartMixPreview.budgetCapUsd.toFixed(2)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {smartMixPreview.rotationSummary}
+                        {smartMixPreview.budgetStretchActivated
+                          ? ' · Budget stretch active for maximum mixed scenes.'
+                          : ''}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                        {smartMixPreview.slots.slice(0, 8).map((slot) => (
+                          <span
+                            key={slot.sceneIndex}
+                            className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300"
+                          >
+                            S{slot.sceneIndex + 1}:{slot.videoChoice.replace('_video', '')}
+                          </span>
+                        ))}
+                        {smartMixPreview.slots.length > 8 && (
+                          <span className="px-2 py-0.5 text-slate-400">
+                            +{smartMixPreview.slots.length - 8} more
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-800 pt-3 space-y-2">
                       <div className="text-xs font-medium text-slate-300">
                         13-Stage Pipeline Execution Plan
                       </div>
@@ -2411,7 +2952,7 @@ export default function StoryFrameStudio() {
                 </h1>
                 <p className="text-xs text-slate-400 mt-1">
                   Synthesize character concepts, storyboard frames, and thumbnails for free via
-                  Cloudflare Workers AI (FLUX.1-schnell), with Leonardo AI &amp; Pexels/Pixabay
+                  Cloudflare Workers AI (FLUX.1-schnell), with Leonardo AI &amp; Pexels
                   fallback, stored directly in the R2 Asset Library.
                 </p>
               </div>
@@ -3187,28 +3728,44 @@ export default function StoryFrameStudio() {
                   <button
                     type="button"
                     onClick={async () => {
-                      const res = await fetch('/api/render', {
-                        method: 'POST',
-                        headers: {
-                          'Content-Type': 'application/json',
-                          Authorization: `Bearer ${idToken}`,
-                        },
-                        body: JSON.stringify({
-                          action: 'create_render',
-                          projectId: activeProject.id,
-                          aspectRatio: activeProject.aspectRatio,
-                          durationSec: activeProject.targetDurationSec,
-                          resolution: '1080p',
-                        }),
-                      });
-                      const data = await res.json();
-                      await fetchStudioWorkspace(idToken);
-                      setActionBanner({
-                        type: 'success',
-                        message: `Exported master for "${activeProject.title}" to Cloudflare R2 bucket "${
-                          data.r2Bucket || 'storyframe1'
-                        }" (${data.renderJob?.r2ObjectKey || 'master.webm'}).`,
-                      });
+                      try {
+                        const res = await fetch('/api/render', {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${idToken}`,
+                          },
+                          body: JSON.stringify({
+                            action: 'create_render',
+                            projectId: activeProject.id,
+                            aspectRatio: activeProject.aspectRatio,
+                            durationSec: activeProject.targetDurationSec,
+                            resolution: '1080p',
+                          }),
+                        });
+                        const data = await res.json();
+                        if (!res.ok) {
+                          setActionBanner({
+                            type: 'error',
+                            message: data.error || 'Master MP4 export failed. Please check your credits and try again.',
+                          });
+                          return;
+                        }
+                        await fetchStudioWorkspace(idToken);
+                        setActionBanner({
+                          type: 'success',
+                          message: `Exported H.264/AAC MP4 master for "${activeProject.title}" to Cloudflare R2 bucket "${
+                            data.r2BucketName || 'storyframe1'
+                          }" (${data.renderJob?.r2ObjectKey || 'master.mp4'})${
+                            data.emailAlertSent ? ' and sent Resend confirmation email.' : '.'
+                          }`,
+                        });
+                      } catch {
+                        setActionBanner({
+                          type: 'error',
+                          message: 'Network error while exporting master MP4 to Cloudflare R2.',
+                        });
+                      }
                     }}
                     className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400"
                   >
@@ -4358,37 +4915,53 @@ export default function StoryFrameStudio() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <div className="border border-slate-800 bg-slate-900/70 rounded-lg p-4">
                   <div className="text-xs text-slate-400">Cumulative Production Spend</div>
                   <div className="text-2xl font-bold text-white font-mono tabular-nums mt-1">
                     ${projects.reduce((acc, p) => acc + p.actualCostUsd, 0).toFixed(2)} USD
                   </div>
                   <div className="text-xs text-emerald-400 mt-1">
-                    Within $15.00/project budget cap
+                    Within ${settings.maxBudgetPerProjectUsd.toFixed(2)}/project budget cap
+                  </div>
+                </div>
+                <div className="border border-slate-800 bg-slate-900/70 rounded-lg p-4">
+                  <div className="text-xs text-slate-400">Live Provider API Spend</div>
+                  <div className="text-2xl font-bold text-amber-300 font-mono tabular-nums mt-1">
+                    ${providerUsage.reduce((acc, u) => acc + Number(u.costUsd || 0), 0).toFixed(4)} USD
+                  </div>
+                  <div className="text-xs text-slate-400 mt-1">
+                    {providerUsage.length} metered provider call{providerUsage.length === 1 ? '' : 's'}
                   </div>
                 </div>
                 <div className="border border-slate-800 bg-slate-900/70 rounded-lg p-4">
                   <div className="text-xs text-slate-400">Mean Agent Orchestration Latency</div>
                   <div className="text-2xl font-bold text-white font-mono tabular-nums mt-1">
                     {agentRuns.length
-                      ? Math.round(
+                      ? `${Math.round(
                           agentRuns.reduce((acc, r) => acc + r.latencyMs, 0) / agentRuns.length
-                        )
-                      : 640}
-                    ms
+                        )}ms`
+                      : providerUsage.length
+                      ? `${Math.round(
+                          providerUsage.reduce((acc, u) => acc + u.latencyMs, 0) /
+                            providerUsage.length
+                        )}ms`
+                      : '0ms'}
                   </div>
                   <div className="text-xs text-slate-400 mt-1">
-                    Parallel scene execution active
+                    {agentRuns.length > 0
+                      ? `${agentRuns.length} recorded agent runs`
+                      : 'Awaiting first live production run'}
                   </div>
                 </div>
                 <div className="border border-slate-800 bg-slate-900/70 rounded-lg p-4">
                   <div className="text-xs text-slate-400">Mean Scene QA Continuity Score</div>
                   <div className="text-2xl font-bold text-emerald-400 font-mono tabular-nums mt-1">
                     {scenes.length
-                      ? (scenes.reduce((acc, s) => acc + s.qaScore, 0) / scenes.length).toFixed(1)
-                      : '96.5'}{' '}
-                    / 100
+                      ? `${(scenes.reduce((acc, s) => acc + s.qaScore, 0) / scenes.length).toFixed(
+                          1
+                        )} / 100`
+                      : '—'}
                   </div>
                   <div className="text-xs text-slate-400 mt-1">
                     Verified by Agent 9 Quality Assurance
@@ -4398,7 +4971,7 @@ export default function StoryFrameStudio() {
 
               <div className="border border-slate-800 bg-slate-900/70 rounded-lg overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-800 text-sm font-semibold text-white">
-                  12-Agent Execution Breakdown
+                  12-Agent Execution Breakdown ({activeProjectAgentRuns.length})
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -4412,21 +4985,83 @@ export default function StoryFrameStudio() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
-                      {activeProjectAgentRuns.map((run) => (
-                        <tr key={run.id} className="hover:bg-slate-800/40">
-                          <td className="py-2.5 px-4 font-medium text-white">{run.agentName}</td>
-                          <td className="py-2.5 px-4 text-slate-300">{run.responsibility}</td>
-                          <td className="py-2.5 px-4 font-mono text-slate-300">
-                            {run.providerUsed} / {run.modelUsed}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-300">
-                            {run.latencyMs}ms
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono text-emerald-400">
-                            {run.status.toUpperCase()}
+                      {activeProjectAgentRuns.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-6 px-4 text-center text-slate-400">
+                            No agent runs recorded for this project yet. Generate a project to populate live Cloud SQL traces.
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        activeProjectAgentRuns.map((run) => (
+                          <tr key={run.id} className="hover:bg-slate-800/40">
+                            <td className="py-2.5 px-4 font-medium text-white">{run.agentName}</td>
+                            <td className="py-2.5 px-4 text-slate-300">{run.responsibility}</td>
+                            <td className="py-2.5 px-4 font-mono text-slate-300">
+                              {run.providerUsed} / {run.modelUsed}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-300">
+                              {run.latencyMs}ms
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono text-emerald-400">
+                              {run.status.toUpperCase()}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="border border-slate-800 bg-slate-900/70 rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-800 text-sm font-semibold text-white">
+                  Live Provider Usage & Cost Ledger ({providerUsage.length})
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-950/80 text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="py-2.5 px-4">Provider</th>
+                        <th className="py-2.5 px-4">Task</th>
+                        <th className="py-2.5 px-4">Model</th>
+                        <th className="py-2.5 px-4 text-right">Units</th>
+                        <th className="py-2.5 px-4 text-right">Latency</th>
+                        <th className="py-2.5 px-4 text-right">Cost</th>
+                        <th className="py-2.5 px-4 text-right">Outcome</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {providerUsage.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-6 px-4 text-center text-slate-400">
+                            No live provider calls recorded yet. Run image, voiceover, Deepgram alignment, or MP4 render jobs to log real telemetry.
+                          </td>
+                        </tr>
+                      ) : (
+                        providerUsage.map((entry) => (
+                          <tr key={entry.id} className="hover:bg-slate-800/40">
+                            <td className="py-2.5 px-4 font-mono text-white">{entry.providerName}</td>
+                            <td className="py-2.5 px-4 text-slate-300">{entry.taskType}</td>
+                            <td className="py-2.5 px-4 font-mono text-slate-300">{entry.modelName}</td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-300">
+                              {Number(entry.unitsConsumed || 0).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-300">
+                              {entry.latencyMs}ms
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-amber-300">
+                              ${Number(entry.costUsd || 0).toFixed(4)}
+                            </td>
+                            <td
+                              className={`py-2.5 px-4 text-right font-mono ${
+                                entry.success ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {entry.success ? 'OK' : 'FAILED'}
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -4604,7 +5239,7 @@ export default function StoryFrameStudio() {
                   Cost Governance & Concurrency Limits
                 </h2>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
                   <label className="block text-xs text-slate-200">
                     Max Budget Cap Per Project ($ USD)
                     <input
@@ -4652,6 +5287,22 @@ export default function StoryFrameStudio() {
                       <option value="fast_preview">Fast Preview</option>
                       <option value="standard">Standard Production</option>
                       <option value="high_quality">High Quality Master</option>
+                    </select>
+                  </label>
+
+                  <label className="block text-xs text-slate-200">
+                    Smart Video Routing Default
+                    <select
+                      value={settings.preferredVideoProvider}
+                      onChange={(e) =>
+                        setSettings({ ...settings, preferredVideoProvider: e.target.value })
+                      }
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      <option value="smart_mix">Smart Mix (Auto Rotate)</option>
+                      <option value="videogen_first">VideoGen Priority + Mix</option>
+                      <option value="everypixel_first">Everypixel Priority + Mix</option>
+                      <option value="stock_and_ai_stretch">Budget Stretch (FLUX + B-Roll)</option>
                     </select>
                   </label>
                 </div>

@@ -2,5 +2,7 @@
   "name": "StoryFrame AI",
   "description": "Autonomous Multi-Agent Image & Video Generation Studio for short-form and long-form video production.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

@@ -16,6 +16,8 @@ import { enforceRateLimit, withUserConcurrencyLock } from '@/src/lib/rate-limit.
 import { db } from '@/src/db/index.ts';
 import { projects } from '@/src/db/schema.ts';
 import { eq, and } from 'drizzle-orm';
+import { linkDiscoverIdeaToProject } from '@/src/lib/discover-repository.ts';
+import { isValidDiscoverIdeaId } from '@/src/lib/discover-handoff.ts';
 
 export async function POST(req: NextRequest) {
   try {
@@ -108,10 +110,37 @@ export async function POST(req: NextRequest) {
             targetPlatform: body.targetPlatform || (formatType === 'short_form' ? 'YouTube Shorts' : 'YouTube'),
             voiceName: body.voiceName || 'Kore',
             generateLiveAssets: Boolean(body.generateLiveAssets ?? true),
+            videoRoutingMode: body.videoRoutingMode,
+            budgetCapUsd:
+              body.budgetCapUsd !== undefined ? Number(body.budgetCapUsd) : undefined,
+            visualPacing: body.visualPacing,
+            convertImagesToVideos:
+              body.convertImagesToVideos !== undefined
+                ? Boolean(body.convertImagesToVideos)
+                : undefined,
+            customAiStyle: body.customAiStyle ? String(body.customAiStyle) : undefined,
           });
+
+          let discoverProjectLink = null;
+          if (isValidDiscoverIdeaId(body.discoverIdeaId)) {
+            try {
+              discoverProjectLink = await linkDiscoverIdeaToProject(decoded.uid, {
+                ideaId: body.discoverIdeaId,
+                projectId: result.project.id,
+                editedPrompt: prompt,
+                targetDurationSec,
+                formatType,
+                projectStatus: result.project.status,
+              });
+            } catch {
+              // Non-fatal: never abort a completed project creation if provenance linking fails
+              discoverProjectLink = null;
+            }
+          }
 
           return NextResponse.json({
             ...result,
+            discoverProjectLink,
             creditsDeducted: ledger.creditsDeducted,
             creditsRemaining: ledger.balanceAfter,
           });

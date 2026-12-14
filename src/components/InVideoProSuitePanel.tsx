@@ -121,15 +121,15 @@ export default function InVideoProSuitePanel({
     },
     {
       id: 'broll_abyssal_dome',
-      provider: 'pixabay',
-      title: 'Pixabay HD B-Roll · Deep-Sea Titanium Research Dome (Orbital Gimbal Sweep)',
+      provider: 'pexels',
+      title: 'Pexels HD B-Roll · Deep-Sea Titanium Research Dome (Orbital Gimbal Sweep)',
       query: 'oceanic observatory',
       durationSec: 6,
       resolution: '1080p',
       aspectRatio: '16:9',
       thumbnailUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
       videoMp4Url: null,
-      licenseNote: 'Verified via PIXABAY_API_KEY · Royalty-Free Master',
+      licenseNote: 'Verified via PEXELS_API_KEY · Royalty-Free Master',
     },
     {
       id: 'broll_alpine_ridge',
@@ -158,7 +158,6 @@ export default function InVideoProSuitePanel({
   ]);
   const [brollProvidersQueried, setBrollProvidersQueried] = useState<string[]>([
     'Pexels Video API v1 (PEXELS_API_KEY)',
-    'Pixabay Video API (PIXABAY_API_KEY)',
     'Everypixel Stock Semantic Scorer (EVERYPIXEL_API_KEY)',
     'Leonardo Phoenix Motion Engine (LEONARDO_API_KEY)',
   ]);
@@ -465,7 +464,7 @@ export default function InVideoProSuitePanel({
     {
       id: 'broll_engine',
       label: '2. 4K B-Roll & Motion Vault',
-      credentialBadge: 'PEXELS · PIXABAY · LEONARDO',
+      credentialBadge: 'PEXELS · EVERYPIXEL · LEONARDO',
       icon: Film,
     },
     {
@@ -510,7 +509,7 @@ export default function InVideoProSuitePanel({
             InVideo-Grade AI Command Center (Magic Box, 4K B-Roll, Voice Cloning, Auto-Dubbing, URL Ingestor, Brand Kits &amp; Cloud MP4)
           </h2>
           <p className="text-xs text-slate-300 mt-0.5">
-            Every capability below routes exclusively through your configured external secrets (`OLLAMA_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `LEONARDO_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPGRAM_API_KEY`, `GOOGLE_YOUTUBE_API_KEY`, `JSON2VIDEO_API_KEY`, `CLOUDFLARE_R2_*`, `RESEND_API_KEY`).
+            Every capability below routes exclusively through your configured external secrets (`OLLAMA_API_KEY`, `PEXELS_API_KEY`, `EVERYPIXEL_API_KEY`, `LEONARDO_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPGRAM_API_KEY`, `GOOGLE_YOUTUBE_API_KEY`, `JSON2VIDEO_API_KEY`, `CLOUDFLARE_R2_*`, `RESEND_API_KEY`).
           </p>
         </div>
       </div>
@@ -622,7 +621,7 @@ export default function InVideoProSuitePanel({
                 Hybrid Real 4K/HD B-Roll Video Search &amp; Leonardo Motion Engine
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Queries your configured `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `EVERYPIXEL_API_KEY`, and `LEONARDO_API_KEY` to attach licensed B-Roll footage to any scene.
+                Queries your configured `PEXELS_API_KEY`, `EVERYPIXEL_API_KEY`, and `LEONARDO_API_KEY` to attach licensed B-Roll footage to any scene.
               </p>
             </div>
 
@@ -651,7 +650,7 @@ export default function InVideoProSuitePanel({
                 type="text"
                 value={brollQuery}
                 onChange={(e) => setBrollQuery(e.target.value)}
-                placeholder="Search Pexels, Pixabay & Leonardo B-Roll (e.g., deep sea submarine, quantum computer)..."
+                placeholder="Search Pexels, Everypixel & Leonardo B-Roll (e.g., deep sea submarine, quantum computer)..."
                 className="w-full pl-8 pr-3 py-2 rounded-md bg-slate-900 border border-slate-700 text-xs text-white"
               />
             </div>

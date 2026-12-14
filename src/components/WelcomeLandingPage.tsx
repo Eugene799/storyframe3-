@@ -650,7 +650,7 @@ export default function WelcomeLandingPage() {
                   </h3>
                   <p className="text-sm text-slate-300 leading-relaxed">
                     Blend generated cinema stills with real licensed HD/4K stock video clips from
-                    Pexels, Pixabay, and Leonardo AI. Preview every cut at 60fps with smooth camera
+                    Pexels, VideoGen, Everypixel, and Leonardo AI. Preview every cut at 60fps with smooth camera
                     motion and synchronized word-level captions before compiling.
                   </p>
                 </div>
