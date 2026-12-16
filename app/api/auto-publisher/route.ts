@@ -19,6 +19,7 @@ import {
   dispatchDueScheduledPublishingJobs,
 } from '@/src/lib/auto-publisher.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
+import { QualityGateError } from '@/src/lib/production-quality-gate.ts';
 
 export async function POST(req: NextRequest) {
   try {
@@ -126,6 +127,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ error: `Unsupported action: ${action}` }, { status: 400 });
   } catch (error: unknown) {
+    if (error instanceof QualityGateError) {
+      return NextResponse.json(
+        { error: error.message, code: 'QUALITY_GATE_FAILED', qualityGate: error.report },
+        { status: 409 }
+      );
+    }
     return toApiErrorResponse(error, 'Auto-Publisher execution failed');
   }
 }

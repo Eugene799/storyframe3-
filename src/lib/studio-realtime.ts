@@ -6,6 +6,7 @@ export interface StudioFingerprintInput {
   renderJobsSignature: string;
   publishingJobsSignature: string;
   generationJobsCount: number;
+  generationJobsSignature?: string;
   assetsCount: number;
   providerUsageCount: number;
   creditTransactionsCount: number;
@@ -24,6 +25,7 @@ export function computeStudioStateFingerprint(input: StudioFingerprintInput): st
     input.renderJobsSignature,
     input.publishingJobsSignature,
     String(input.generationJobsCount),
+    input.generationJobsSignature || '',
     String(input.assetsCount),
     String(input.providerUsageCount),
     String(input.creditTransactionsCount),

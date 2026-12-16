@@ -300,6 +300,8 @@ export default function StoryFrameStudio() {
       estimatedCostUsd: number;
       actualCostUsd: number;
       durationMs: number;
+      retryCount?: number;
+      errorInfo?: string | null;
       createdAt: string;
     }>
   >([]);
@@ -427,6 +429,7 @@ export default function StoryFrameStudio() {
   } | null>(null);
   const [advancedSceneControl, setAdvancedSceneControl] = useState(false);
   const [isGeneratingProject, setIsGeneratingProject] = useState(false);
+  const [isControllingPipeline, setIsControllingPipeline] = useState(false);
 
   // Image Generator Form State
   const [imgPrompt, setImgPrompt] = useState('');
@@ -868,6 +871,16 @@ export default function StoryFrameStudio() {
   const activeProjectScript = scripts.find((s) => s.projectId === activeProject?.id);
   const activeProjectStoryboard = storyboards.find((s) => s.projectId === activeProject?.id);
   const activeProjectAgentRuns = agentRuns.filter((a) => a.projectId === activeProject?.id);
+  const activeProjectGenerationJobs = generationJobs
+    .filter((job) => job.projectId === activeProject?.id)
+    .sort((a, b) => a.id - b.id);
+  const activePipelineFailedStage = activeProjectGenerationJobs.find(
+    (job) => job.status === 'failed'
+  );
+  const displayGenerationJobs =
+    activeProjectGenerationJobs.length > 0
+      ? activeProjectGenerationJobs
+      : generationJobs.slice(0, 18);
 
   const syncedPubProjectId = activeProject?.id ?? null;
   const syncedPubProjectTitle = activeProject?.title ?? '';
@@ -1343,7 +1356,7 @@ export default function StoryFrameStudio() {
     setIsGeneratingProject(true);
     setActionBanner({
       type: 'success',
-      message: '12-Agent Production Graph running: Creative Director -> Scriptwriter -> Storyboard -> Scene Assets...',
+      message: 'Queuing 12-stage production for the background worker...',
     });
 
     try {
@@ -1385,11 +1398,12 @@ export default function StoryFrameStudio() {
         const mixNote = data.smartMixPlan?.rotationSummary
           ? ` Mix: ${data.smartMixPlan.rotationSummary}.`
           : '';
+        const stageCount = Array.isArray(data.jobs) ? data.jobs.length : 12;
         setActionBanner({
           type: 'success',
           message: data.discoverProjectLink
-            ? `Completed 12-Agent Production for "${data.project.title}" (${data.scenes.length} scenes) and linked provenance back to Discover Saved ideas.${mixNote}`
-            : `Completed 12-Agent Production for "${data.project.title}" (${data.scenes.length} scenes persisted to Cloud SQL).${mixNote}`,
+            ? `Queued ${stageCount}-stage production for "${data.project.title}" and linked provenance back to Discover Saved ideas. The worker will process stages in the background.${mixNote}`
+            : `Queued ${stageCount}-stage production for "${data.project.title}". The worker will process stages in the background.${mixNote}`,
         });
         setActiveTab('storyboard_studio');
       }
@@ -1397,6 +1411,44 @@ export default function StoryFrameStudio() {
       setActionBanner({ type: 'error', message: 'Network error during production pipeline.' });
     } finally {
       setIsGeneratingProject(false);
+    }
+  };
+
+  const handlePipelineControl = async (action: 'resume' | 'retry' | 'cancel') => {
+    if (!activeProject || !idToken) return;
+    setIsControllingPipeline(true);
+    try {
+      const res = await fetch('/api/projects/pipeline', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ projectId: activeProject.id, action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      await fetchStudioWorkspace(idToken);
+      if (!res.ok) {
+        setActionBanner({
+          type: 'error',
+          message: data.error || `Pipeline ${action} failed`,
+        });
+      } else {
+        const status = data.pipeline?.project?.status || 'updated';
+        setActionBanner({
+          type: 'success',
+          message:
+            action === 'cancel'
+              ? `Cancelled pipeline for "${activeProject.title}". Completed stage checkpoints were kept.`
+              : action === 'retry'
+              ? `Queued retry for "${activeProject.title}" for the background worker (project status: ${status}).`
+              : `Queued resume for "${activeProject.title}" for the background worker (project status: ${status}).`,
+        });
+      }
+    } catch {
+      setActionBanner({ type: 'error', message: `Network error during pipeline ${action}.` });
+    } finally {
+      setIsControllingPipeline(false);
     }
   };
 
@@ -4005,10 +4057,54 @@ export default function StoryFrameStudio() {
                 </div>
               </div>
 
-              {/* 13-Stage Pipeline Checkpoints */}
+              {/* 12-Stage Durable Pipeline Checkpoints */}
               <div className="border border-slate-800 bg-slate-900/70 rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-800 text-sm font-semibold text-white">
-                  Pipeline Stage Checkpoints ({generationJobs.length})
+                <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-sm font-semibold text-white">
+                    Pipeline Stage Checkpoints ({activeProjectGenerationJobs.length || generationJobs.length})
+                    {activeProject && (
+                      <span className="ml-2 text-xs font-normal text-slate-400">
+                        Project #{activeProject.id} · {activeProject.status} · {activeProject.progress}%
+                      </span>
+                    )}
+                  </div>
+                  {activeProject && activeProjectGenerationJobs.length > 0 && idToken && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activePipelineFailedStage && (
+                        <button
+                          type="button"
+                          disabled={isControllingPipeline}
+                          onClick={() => handlePipelineControl('retry')}
+                          className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500 hover:text-slate-950 font-semibold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {isControllingPipeline
+                            ? 'Working...'
+                            : `Retry failed stage: ${activePipelineFailedStage.stage}`}
+                        </button>
+                      )}
+                      {(activeProject.status === 'cancelled' ||
+                        (activeProject.status === 'failed' && !activePipelineFailedStage)) && (
+                        <button
+                          type="button"
+                          disabled={isControllingPipeline}
+                          onClick={() => handlePipelineControl('resume')}
+                          className="px-2.5 py-1 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 font-semibold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {isControllingPipeline ? 'Working...' : 'Resume from checkpoint'}
+                        </button>
+                      )}
+                      {activeProject.status !== 'completed' && activeProject.status !== 'cancelled' && (
+                        <button
+                          type="button"
+                          disabled={isControllingPipeline}
+                          onClick={() => handlePipelineControl('cancel')}
+                          className="px-2.5 py-1 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 hover:bg-rose-500 hover:text-slate-950 font-semibold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {isControllingPipeline ? 'Working...' : 'Cancel pipeline'}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="overflow-x-auto max-h-[340px]">
                   <table className="w-full text-left text-xs">
@@ -4017,20 +4113,31 @@ export default function StoryFrameStudio() {
                         <th className="py-2.5 px-4">Job ID</th>
                         <th className="py-2.5 px-4">Pipeline Stage</th>
                         <th className="py-2.5 px-4">Provider / Model</th>
+                        <th className="py-2.5 px-4 text-right">Progress</th>
                         <th className="py-2.5 px-4 text-right">Duration</th>
                         <th className="py-2.5 px-4 text-right">Cost</th>
                         <th className="py-2.5 px-4 text-right">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
-                      {generationJobs.slice(0, 18).map((job) => (
+                      {displayGenerationJobs.map((job) => (
                         <tr key={job.id} className="hover:bg-slate-800/40">
                           <td className="py-2 px-4 font-mono tabular-nums text-slate-300">
                             #JOB-{job.id}
                           </td>
-                          <td className="py-2 px-4 font-medium text-white">{job.stage}</td>
+                          <td className="py-2 px-4 font-medium text-white">
+                            {job.stage}
+                            {job.errorInfo && (
+                              <div className="text-[11px] font-normal text-rose-300 mt-0.5 max-w-[260px] truncate" title={job.errorInfo}>
+                                {job.errorInfo}
+                              </div>
+                            )}
+                          </td>
                           <td className="py-2 px-4 text-slate-300">
                             {job.providerName} ({job.modelName})
+                          </td>
+                          <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-300">
+                            {job.progress}%
                           </td>
                           <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-300">
                             {job.durationMs}ms
@@ -4038,8 +4145,21 @@ export default function StoryFrameStudio() {
                           <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-300">
                             ${job.actualCostUsd.toFixed(3)}
                           </td>
-                          <td className="py-2 px-4 text-right font-mono text-emerald-400">
+                          <td
+                            className={`py-2 px-4 text-right font-mono ${
+                              job.status === 'completed'
+                                ? 'text-emerald-400'
+                                : job.status === 'failed'
+                                ? 'text-rose-400'
+                                : job.status === 'cancelled'
+                                ? 'text-slate-400'
+                                : 'text-amber-300'
+                            }`}
+                          >
                             {job.status}
+                            {typeof job.retryCount === 'number' && job.retryCount > 0
+                              ? ` · retry ${job.retryCount}`
+                              : ''}
                           </td>
                         </tr>
                       ))}

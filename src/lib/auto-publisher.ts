@@ -19,6 +19,11 @@ import {
 } from './viral-metadata.ts';
 import { generateViralMetadataPackage } from './provider-registry.ts';
 import { executeComposioCreatorAction } from './composio-studio.ts';
+import {
+  assertProjectQualityGate,
+  evaluateProjectQualityGate,
+  qualityGateErrorMessage,
+} from './production-quality-gate.ts';
 
 export interface PlatformAdapterPublishInput {
   user_uid: string;
@@ -483,6 +488,7 @@ export async function executeAutoPublishPipeline(params: {
   recentPatterns?: TitlePattern[];
   skipLiveApis?: boolean;
 }): Promise<{ job: AutoPublishJob; dbRecordsCreated: number }> {
+  await assertProjectQualityGate(params.projectId);
   const jobId = `pubjob_${params.projectId}_${Date.now()}`;
   const platforms: ViralPlatformId[] =
     params.platforms && params.platforms.length > 0
@@ -755,6 +761,16 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
   let failedCount = 0;
 
   for (const row of dueJobs) {
+    const qualityGate = await evaluateProjectQualityGate(row.projectId);
+    if (!qualityGate.passed) {
+      failedCount++;
+      await db
+        .update(publishingJobs)
+        .set({ status: 'failed', errorMessage: qualityGateErrorMessage(qualityGate) })
+        .where(eq(publishingJobs.id, row.id));
+      continue;
+    }
+
     const meta = (row.tagsJson || {}) as {
       platform_id?: ViralPlatformId;
       tags?: string[];

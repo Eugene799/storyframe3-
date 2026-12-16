@@ -16,7 +16,7 @@ import {
   creditTransactions,
 } from '../db/schema.ts';
 import { eq, desc, and, inArray } from 'drizzle-orm';
-import { executeMultiAgentProductionPipeline } from './multi-agent-engine.ts';
+import { queueProductionPipeline } from './multi-agent-engine.ts';
 import {
   STORYFRAME_60S_SHOWCASE_TITLE,
   STORYFRAME_60S_SHOWCASE_PROMPT,
@@ -72,7 +72,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
 
     if (existingProjects.length === 0) {
       // Seed Project 1: Short-Form 60s Vertical Reel (9:16)
-      await executeMultiAgentProductionPipeline({
+      await queueProductionPipeline({
         userUid: uid,
         title: 'Quantum Horizon: Inside Autonomous Cleanrooms',
         prompt:
@@ -89,7 +89,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
       });
 
       // Seed Project 2: Long-Form 5-Minute Multi-Chapter Documentary (16:9)
-      await executeMultiAgentProductionPipeline({
+      await queueProductionPipeline({
         userUid: uid,
         title: 'Abyssal Glass: Engineering the Deep-Sea Observatory',
         prompt:
@@ -149,7 +149,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
       ]);
 
       // Seed the starter 60s showcase project on brand-new accounts only
-      await executeMultiAgentProductionPipeline({
+      await queueProductionPipeline({
         userUid: uid,
         title: STORYFRAME_60S_SHOWCASE_TITLE,
         prompt: STORYFRAME_60S_SHOWCASE_PROMPT,

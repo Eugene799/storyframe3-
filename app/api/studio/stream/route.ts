@@ -150,9 +150,22 @@ async function loadRealtimeWorkspaceSnapshot(userUid: string) {
   ]);
 
   const providers = getProviderAuditReport();
-  const latestProjectUpdatedAt = workspace.projects[0]?.updatedAt
-    ? new Date(workspace.projects[0].updatedAt).toISOString()
+  const latestProjectUpdatedAtDate = workspace.projects.reduce<Date | null>((latest, project) => {
+    if (!project.updatedAt) return latest;
+    const candidate = new Date(project.updatedAt);
+    return !latest || candidate.getTime() > latest.getTime() ? candidate : latest;
+  }, null);
+  const latestProjectUpdatedAt = latestProjectUpdatedAtDate
+    ? latestProjectUpdatedAtDate.toISOString()
     : null;
+
+  const generationJobsSignature = workspace.generationJobs
+    .slice(0, 24)
+    .map(
+      (j) =>
+        `${j.id}:${j.status}:${j.progress}:${j.actualCostUsd}:${j.durationMs}:${j.updatedAt || ''}`
+    )
+    .join(',');
 
   const renderJobsSignature = workspace.renderJobs
     .slice(0, 12)
@@ -172,6 +185,7 @@ async function loadRealtimeWorkspaceSnapshot(userUid: string) {
     renderJobsSignature,
     publishingJobsSignature,
     generationJobsCount: workspace.generationJobs.length,
+    generationJobsSignature,
     assetsCount: workspace.assets.length,
     providerUsageCount: workspace.providerUsage.length,
     creditTransactionsCount: workspace.creditTransactions.length,

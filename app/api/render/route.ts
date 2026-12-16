@@ -36,6 +36,7 @@ import { pollJson2VideoRenderStatus } from '@/src/lib/invideo-upgrade-suite.ts';
 import { getPlanById } from '@/src/lib/pricing-plans.ts';
 import { getCachedStripePriceIdForPlan } from '@/src/lib/stripe-catalog.ts';
 import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
+import { assertProjectQualityGate, QualityGateError } from '@/src/lib/production-quality-gate.ts';
 
 /**
  * GET /api/render?jobId=123
@@ -250,6 +251,7 @@ export async function POST(req: NextRequest) {
       if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
         throw new ForbiddenError('You do not have permission to render this project.');
       }
+      await assertProjectQualityGate(projectId);
 
       return await withUserConcurrencyLock({
         userUid: decoded.uid,
@@ -408,6 +410,7 @@ export async function POST(req: NextRequest) {
       if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
         throw new ForbiddenError('You do not have permission to publish this project.');
       }
+      await assertProjectQualityGate(projectId);
 
       const [currentSettings] = await db
         .select()
@@ -649,6 +652,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ error: 'Unknown action' }, { status: 400 });
   } catch (error: unknown) {
+    if (error instanceof QualityGateError) {
+      return NextResponse.json(
+        { error: error.message, code: 'QUALITY_GATE_FAILED', qualityGate: error.report },
+        { status: 409 }
+      );
+    }
     return toApiErrorResponse(error, 'Render/billing operation failed');
   }
 }

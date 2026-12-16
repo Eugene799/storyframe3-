@@ -5,7 +5,7 @@ import {
   ForbiddenError,
 } from '@/src/lib/firebase-admin.ts';
 import { ensureDirectorProfileAndSeed, verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
-import { executeMultiAgentProductionPipeline } from '@/src/lib/multi-agent-engine.ts';
+import { queueProductionPipeline } from '@/src/lib/multi-agent-engine.ts';
 import { calculateScenePlan } from '@/src/lib/scene-planner.ts';
 import {
   checkAndDeductCredits,
@@ -97,8 +97,9 @@ export async function POST(req: NextRequest) {
         });
 
         try {
-          const result = await executeMultiAgentProductionPipeline({
-            userUid: decoded.uid,
+          const result = await queueProductionPipeline(
+            {
+              userUid: decoded.uid,
             title,
             prompt,
             formatType,
@@ -118,8 +119,15 @@ export async function POST(req: NextRequest) {
               body.convertImagesToVideos !== undefined
                 ? Boolean(body.convertImagesToVideos)
                 : undefined,
-            customAiStyle: body.customAiStyle ? String(body.customAiStyle) : undefined,
-          });
+              customAiStyle: body.customAiStyle ? String(body.customAiStyle) : undefined,
+            },
+            {
+              billing: {
+                creditsDeducted: ledger.creditsDeducted,
+                operationType: 'create_project',
+              },
+            }
+          );
 
           let discoverProjectLink = null;
           if (isValidDiscoverIdeaId(body.discoverIdeaId)) {
@@ -139,6 +147,7 @@ export async function POST(req: NextRequest) {
           }
 
           return NextResponse.json({
+            queued: true,
             ...result,
             discoverProjectLink,
             creditsDeducted: ledger.creditsDeducted,
