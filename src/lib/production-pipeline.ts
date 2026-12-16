@@ -761,6 +761,32 @@ function makeLease(workerId: string, attempt: number, startedAtMs: number): Leas
   };
 }
 
+export async function renewStageLease(params: {
+  jobId: number;
+  workerId: string;
+  attempt: number;
+  attemptStartedAt: number;
+  checkpoint: StageCheckpoint;
+}): Promise<boolean> {
+  params.checkpoint.lease = makeLease(
+    params.workerId,
+    params.attempt,
+    params.attemptStartedAt
+  );
+  const [renewed] = await db
+    .update(generationJobs)
+    .set({ checkpointJson: params.checkpoint, updatedAt: new Date() })
+    .where(
+      and(
+        eq(generationJobs.id, params.jobId),
+        eq(generationJobs.status, 'running'),
+        matchesStageAttempt(params.attempt)
+      )
+    )
+    .returning({ id: generationJobs.id });
+  return Boolean(renewed);
+}
+
 async function upsertAgentRun(params: {
   projectId: number;
   agentNumber: number;
@@ -2159,32 +2185,53 @@ async function handleExport(ctx: StageContext): Promise<StageHandlerResult> {
     .orderBy(desc(publishingJobs.id))
     .limit(1);
 
+  const publishJobDetails = {
+    userUid: ctx.userUid,
+    projectId: ctx.projectId,
+    platform: ctx.input.targetPlatform,
+    title: viralMetadata.titles.primary,
+    description:
+      viralMetadata.platforms[0]?.description ||
+      `${stage1.payload.script.hookText}\n\n${stage1.payload.script.callToAction}`,
+    tagsJson: {
+      ab_test_title: viralMetadata.titles.ab_test_title,
+      thumbnail_text: viralMetadata.titles.thumbnail_text,
+      title_pattern_used: viralMetadata.titles.candidates[0]?.pattern || 'result_first',
+      ai_label_applied: true,
+      check_scores: viralMetadata.check.scores,
+      tags: viralMetadata.platforms[0]?.tags || ['StoryFrameAI'],
+      subtitles_srt_preview: subtitlesSrt.slice(0, 500),
+    },
+    privacyStatus: 'private',
+  };
+
   let publishJob = existingPublishJob;
   if (!publishJob) {
     const [inserted] = await db
       .insert(publishingJobs)
       .values({
-        userUid: ctx.userUid,
-        projectId: ctx.projectId,
-        platform: ctx.input.targetPlatform,
-        title: viralMetadata.titles.primary,
-        description:
-          viralMetadata.platforms[0]?.description ||
-          `${stage1.payload.script.hookText}\n\n${stage1.payload.script.callToAction}`,
-        tagsJson: {
-          ab_test_title: viralMetadata.titles.ab_test_title,
-          thumbnail_text: viralMetadata.titles.thumbnail_text,
-          title_pattern_used: viralMetadata.titles.candidates[0]?.pattern || 'result_first',
-          ai_label_applied: true,
-          check_scores: viralMetadata.check.scores,
-          tags: viralMetadata.platforms[0]?.tags || ['StoryFrameAI'],
-          subtitles_srt_preview: subtitlesSrt.slice(0, 500),
-        },
-        privacyStatus: 'private',
+        ...publishJobDetails,
         status: 'ready_for_export',
       })
       .returning();
     publishJob = inserted;
+  } else if (publishJob.status === 'failed') {
+    const [reset] = await db
+      .update(publishingJobs)
+      .set({
+        ...publishJobDetails,
+        status: 'ready_for_export',
+        scheduledAt: null,
+        publishedUrl: null,
+        idempotencyKey: null,
+        errorMessage: null,
+      })
+      .where(and(eq(publishingJobs.id, publishJob.id), eq(publishingJobs.status, 'failed')))
+      .returning();
+    if (!reset) {
+      throw new Error(`Could not reset failed publishing job #${publishJob.id}.`);
+    }
+    publishJob = reset;
   }
 
   const [existingVersion] = await db
@@ -2309,7 +2356,7 @@ async function updateProjectProgress(params: {
     .where(and(eq(projects.id, params.projectId), ne(projects.status, 'cancelled')));
 }
 
-async function refundPipelineBillingOnce(
+export async function refundPipelineBillingOnce(
   projectId: number,
   userUid: string,
   stage: PipelineStageName,
@@ -2577,17 +2624,7 @@ async function executeStageJob(
     }
     await startStageAgents(ctx);
     const renewLease = async (): Promise<void> => {
-      checkpoint.lease = makeLease(workerId, attempt, attemptStartedAt);
-      await db
-        .update(generationJobs)
-        .set({ checkpointJson: checkpoint, updatedAt: new Date() })
-        .where(
-          and(
-            eq(generationJobs.id, job.id),
-            eq(generationJobs.status, 'running'),
-            matchesStageAttempt(attempt)
-          )
-        );
+      await renewStageLease({ jobId: job.id, workerId, attempt, attemptStartedAt, checkpoint });
     };
     heartbeat = setInterval(() => {
       void renewLease().catch((heartbeatError) => {

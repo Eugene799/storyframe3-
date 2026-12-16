@@ -589,6 +589,137 @@ test('recoverExpiredPipelineLeases ignores active leases and requeues stale runn
   assert.ok(finalState.stages.every((stage) => stage.status === 'completed'));
 });
 
+test('worker recovers an expired lease and takes over the stale stage', async () => {
+  const queued = await pipeline.queueProductionPipeline(baseInput());
+  await drainCompletedStages(queued.project.id, 4);
+  const assetJob = await getStageJob(queued.project.id, 'asset_generation');
+  const now = Date.now();
+  const staleCheckpoint = {
+    ...(assetJob.checkpointJson as Record<string, unknown>),
+    attempt: 1,
+    accumulatedDurationMs: 333,
+    costUsd: 0.12,
+    progress: 10,
+    lease: {
+      workerId: 'stale-worker',
+      attempt: 1,
+      startedAt: new Date(now - 300_000).toISOString(),
+      expiresAt: new Date(now - 60_000).toISOString(),
+    },
+    error: null,
+    scenes: {
+      '1': {
+        sceneNumber: 1,
+        status: 'completed',
+        providerUsed: 'simulated_provider',
+        modelUsed: 'simulated-model',
+        imageUrl: '/simulated-scene-1.jpg',
+        costUsd: 0.12,
+      },
+    },
+  };
+  await db
+    .update(schema.generationJobs)
+    .set({
+      status: 'running',
+      checkpointJson: staleCheckpoint,
+      durationMs: 333,
+      actualCostUsd: 0.12,
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.generationJobs.id, assetJob.id));
+  await db
+    .update(schema.projects)
+    .set({ status: 'generating_assets', updatedAt: new Date() })
+    .where(eq(schema.projects.id, queued.project.id));
+
+  const takeover = await worker.runProductionWorkerOnce();
+  assert.equal(takeover.processed, true);
+  assert.equal(takeover.recoveredLeaseCount, 1);
+  assert.equal(takeover.stage, 'asset_generation');
+  assert.equal(takeover.status, 'completed');
+
+  const finished = await getStageJob(queued.project.id, 'asset_generation');
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.retryCount, 1);
+  const finishedCheckpoint = finished.checkpointJson as {
+    attempt: number;
+    lease: unknown;
+    scenes: Record<string, { status: string; providerUsed?: string }>;
+  };
+  assert.equal(finishedCheckpoint.attempt, 2);
+  assert.equal(finishedCheckpoint.lease, null);
+  assert.equal(finishedCheckpoint.scenes['1'].providerUsed, 'simulated_provider');
+  assert.ok(Object.keys(finishedCheckpoint.scenes).length > 1);
+  assert.ok(Object.values(finishedCheckpoint.scenes).every((scene) => scene.status === 'completed'));
+});
+
+test('lease heartbeat renewal extends a running stage lease in PostgreSQL', async () => {
+  const queued = await pipeline.queueProductionPipeline(baseInput());
+  const scriptJob = await getStageJob(queued.project.id, 'script');
+  const { renewStageLease, PIPELINE_LEASE_MS } = await import('./production-pipeline.ts');
+  const startedAtMs = Date.now() - 120_000;
+  const initialCheckpoint = {
+    ...(scriptJob.checkpointJson as Record<string, unknown>),
+    attempt: 1,
+    lease: {
+      workerId: 'heartbeat-worker',
+      attempt: 1,
+      startedAt: new Date(startedAtMs).toISOString(),
+      expiresAt: new Date(startedAtMs + PIPELINE_LEASE_MS).toISOString(),
+    },
+        error: null,
+  };
+  const initialLeaseExpiresAt = initialCheckpoint.lease.expiresAt;
+  await db
+    .update(schema.generationJobs)
+    .set({ status: 'running', checkpointJson: initialCheckpoint, updatedAt: new Date() })
+    .where(eq(schema.generationJobs.id, scriptJob.id));
+
+  const checkpoint = initialCheckpoint as unknown as Parameters<typeof renewStageLease>[0]['checkpoint'];
+  const renewalStartedAt = Date.now();
+  const renewed = await renewStageLease({
+    jobId: scriptJob.id,
+    workerId: 'heartbeat-worker',
+    attempt: 1,
+    attemptStartedAt: startedAtMs,
+    checkpoint,
+  });
+  const renewalFinishedAt = Date.now();
+  assert.equal(renewed, true);
+
+  const refreshedJob = await getStageJob(queued.project.id, 'script');
+  const refreshedCheckpoint = refreshedJob.checkpointJson as {
+    attempt: number;
+    lease: { workerId: string; attempt: number; expiresAt: string };
+  };
+  assert.equal(refreshedJob.status, 'running');
+  assert.equal(refreshedCheckpoint.attempt, 1);
+  assert.equal(refreshedCheckpoint.lease.workerId, 'heartbeat-worker');
+  assert.equal(refreshedCheckpoint.lease.attempt, 1);
+  const renewedExpiresAt = Date.parse(refreshedCheckpoint.lease.expiresAt);
+  assert.ok(
+    renewedExpiresAt > Date.parse(initialLeaseExpiresAt) + PIPELINE_LEASE_MS - 120_000
+  );
+  assert.ok(renewedExpiresAt >= renewalStartedAt + PIPELINE_LEASE_MS - 1000);
+  assert.ok(renewedExpiresAt <= renewalFinishedAt + PIPELINE_LEASE_MS + 1000);
+
+  const checkpointBeforeStale = structuredClone(refreshedJob.checkpointJson);
+  const staleCheckpoint = structuredClone(
+    refreshedCheckpoint
+  ) as unknown as Parameters<typeof renewStageLease>[0]['checkpoint'];
+  const staleRenewed = await renewStageLease({
+    jobId: scriptJob.id,
+    workerId: 'heartbeat-worker',
+    attempt: 2,
+    attemptStartedAt: startedAtMs,
+    checkpoint: staleCheckpoint,
+  });
+  assert.equal(staleRenewed, false);
+  const afterStale = await getStageJob(queued.project.id, 'script');
+  assert.deepEqual(afterStale.checkpointJson, checkpointBeforeStale);
+});
+
 test('stage failure marks job and project failed, refunds queued credits once, and retries stay free', async () => {
   const initialCredits = 2500;
   const creditsRequired = creditLedger.estimateOperationCreditCost({
@@ -629,13 +760,10 @@ test('stage failure marks job and project failed, refunds queued credits once, a
     .orderBy(schema.scenes.sceneNumber);
   assert.ok(sceneRows.length > 0);
   const firstScene = sceneRows[0];
-  const breakSceneForQualityGate = async () => {
-    await db
-      .update(schema.scenes)
-      .set({ imageUrl: null, captionCuesJson: [] })
-      .where(eq(schema.scenes.id, firstScene.id));
-  };
-  await breakSceneForQualityGate();
+  await db
+    .update(schema.scenes)
+    .set({ imageUrl: null, captionCuesJson: [] })
+    .where(eq(schema.scenes.id, firstScene.id));
 
   async function getCreditState() {
     const [profile] = await db
@@ -743,6 +871,94 @@ test('stage failure marks job and project failed, refunds queued credits once, a
   assert.equal(afterRetrySuccess.refunds.length, 1);
 });
 
+test('concurrent pipeline failure refunds deduct once even when failures race', async () => {
+  const initialCredits = 2500;
+  const creditsRequired = creditLedger.estimateOperationCreditCost({
+    operation: 'create_project',
+    qualityTier: 'fast_preview',
+    sceneCount: 10,
+  });
+  const ledger = await creditLedger.checkAndDeductCredits({
+    userUid: TEST_UID,
+    creditsRequired,
+    operationType: 'create_project',
+  });
+  const queued = await pipeline.queueProductionPipeline(
+    baseInput({ title: 'Concurrent refund test' }),
+    {
+      billing: {
+        creditsDeducted: ledger.creditsDeducted,
+        operationType: 'create_project',
+      },
+    }
+  );
+  await db
+    .update(schema.projects)
+    .set({ status: 'failed', updatedAt: new Date() })
+    .where(eq(schema.projects.id, queued.project.id));
+
+  const { refundPipelineBillingOnce } = await import('./production-pipeline.ts');
+  await Promise.all([
+    refundPipelineBillingOnce(queued.project.id, TEST_UID, 'quality_assurance', 'Concurrent failure A'),
+    refundPipelineBillingOnce(queued.project.id, TEST_UID, 'final_rendering', 'Concurrent failure B'),
+  ]);
+
+  const [profile] = await db
+    .select({ creditsRemaining: schema.profiles.creditsRemaining })
+    .from(schema.profiles)
+    .where(eq(schema.profiles.uid, TEST_UID));
+  assert.equal(profile.creditsRemaining, initialCredits);
+
+  const transactions = await db
+    .select()
+    .from(schema.creditTransactions)
+    .where(eq(schema.creditTransactions.userUid, TEST_UID));
+  assert.equal(transactions.length, 2);
+  const refunds = transactions.filter((row) => row.operationType === 'refund_create_project');
+  assert.equal(refunds.length, 1);
+  assert.equal(refunds[0].creditsDelta, creditsRequired);
+  assert.equal(refunds[0].balanceAfter, initialCredits);
+  assert.equal(refunds[0].projectId, queued.project.id);
+
+  const [failedProject] = await db
+    .select()
+    .from(schema.projects)
+    .where(eq(schema.projects.id, queued.project.id));
+  const billing = (
+    failedProject.creativeBriefJson as {
+      pipelineBilling?: { refunded?: boolean; refundedCredits?: number };
+    }
+  ).pipelineBilling!;
+  assert.equal(billing.refunded, true);
+  assert.equal(billing.refundedCredits, creditsRequired);
+});
+
+test('queueProductionPipeline rolls back project and jobs when job insertion fails', async () => {
+  await harness.pglite.exec(
+    "ALTER TABLE generation_jobs ADD CONSTRAINT fail_queue_insert CHECK (stage <> 'script')"
+  );
+  try {
+    await assert.rejects(
+      () => pipeline.queueProductionPipeline(baseInput({ title: 'Queue rollback test' })),
+      (error: unknown) => {
+        const cause = error && typeof error === 'object' ? (error as { cause?: unknown }).cause : null;
+        return /fail_queue_insert|check constraint/i.test(`${String(error)} ${String(cause)}`);
+      }
+    );
+  } finally {
+    await harness.pglite.exec(
+      'ALTER TABLE generation_jobs DROP CONSTRAINT IF EXISTS fail_queue_insert'
+    );
+  }
+
+  assert.equal((await db.select().from(schema.projects)).length, 0);
+  assert.equal((await db.select().from(schema.generationJobs)).length, 0);
+
+  const queued = await pipeline.queueProductionPipeline(baseInput({ title: 'Queue retry test' }));
+  assert.equal(queued.jobs.length, pipeline.PIPELINE_STAGE_ORDER.length);
+  assert.equal((await db.select().from(schema.projects)).length, 1);
+});
+
 test('quality gate fails quality_assurance and blocks rendering and publishing until issues are fixed', async () => {
   const queued = await pipeline.queueProductionPipeline(baseInput());
   await drainCompletedStages(queued.project.id, 9);
@@ -817,9 +1033,6 @@ test('quality gate fails quality_assurance and blocks rendering and publishing u
     .where(eq(schema.publishingJobs.idempotencyKey, 'quality-gate-due-job'));
   assert.equal(scheduledJob.status, 'failed');
   assert.match(scheduledJob.errorMessage || '', /Quality gate failed/);
-  await db
-    .delete(schema.publishingJobs)
-    .where(eq(schema.publishingJobs.idempotencyKey, 'quality-gate-due-job'));
 
   await db
     .update(schema.scenes)
@@ -846,7 +1059,14 @@ test('quality gate fails quality_assurance and blocks rendering and publishing u
   assert.deepEqual(remainingStages, ['final_rendering', 'export']);
   assert.equal((await db.select().from(schema.renderJobs)).length, 1);
   const publishingRows = await db.select().from(schema.publishingJobs);
-  assert.ok(publishingRows.some((job) => job.status === 'ready_for_export'));
+  assert.equal(publishingRows.length, 1);
+  const recoveredJob = publishingRows.find((job) => job.id === scheduledJob.id);
+  assert.ok(recoveredJob);
+  assert.equal(recoveredJob.status, 'ready_for_export');
+  assert.equal(recoveredJob.errorMessage, null);
+  assert.equal(recoveredJob.scheduledAt, null);
+  assert.equal(recoveredJob.idempotencyKey, null);
+  assert.equal(recoveredJob.publishedUrl, null);
 
   const finalGate = await qualityGate.assertProjectQualityGate(queued.project.id);
   assert.equal(finalGate.passed, true);

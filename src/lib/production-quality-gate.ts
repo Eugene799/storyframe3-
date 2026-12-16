@@ -121,7 +121,7 @@ function checkCaptionCues(
 function evaluateSceneQuality(
   scene: QualityGateSceneInput,
   liveAssets: boolean,
-  options: { checkSceneStatus?: boolean } = {}
+  checkSceneStatus = true
 ): QualityGateSceneResult {
   const sceneNumber = scene.sceneNumber;
   const issues: QualityGateIssue[] = [];
@@ -136,7 +136,7 @@ function evaluateSceneQuality(
   const captions = checkCaptionCues(scene.captionCuesJson, durationValid ? durationSec : 0);
   const hasCaptions = captions.problem === null;
 
-  if (options.checkSceneStatus !== false && scene.status === 'failed') {
+  if (checkSceneStatus && scene.status === 'failed') {
     issues.push({
       code: 'scene_failed',
       sceneNumber,
@@ -203,7 +203,7 @@ export function evaluateQualityGate(params: {
   const liveAssets = params.liveAssets !== false;
   const sortedScenes = [...params.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
   const sceneResults = sortedScenes.map((scene) =>
-    evaluateSceneQuality(scene, liveAssets, { checkSceneStatus: params.checkSceneStatus })
+    evaluateSceneQuality(scene, liveAssets, params.checkSceneStatus !== false)
   );
   const issues = sceneResults.flatMap((result) => result.issues);
 

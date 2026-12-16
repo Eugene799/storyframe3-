@@ -1501,7 +1501,10 @@ export default function StoryFrameStudio() {
     }
   };
 
-  const handlePipelineControl = async (action: 'resume' | 'retry' | 'cancel') => {
+  const handlePipelineControl = async (
+    action: 'resume' | 'retry' | 'cancel',
+    stage?: string
+  ) => {
     if (!activeProject || !idToken) return;
     setIsControllingPipeline(true);
     try {
@@ -1511,7 +1514,11 @@ export default function StoryFrameStudio() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({ projectId: activeProject.id, action }),
+        body: JSON.stringify({
+          projectId: activeProject.id,
+          action,
+          ...(action === 'retry' && stage ? { stage } : {}),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       await fetchStudioWorkspace(idToken);
@@ -4168,7 +4175,9 @@ export default function StoryFrameStudio() {
                         <button
                           type="button"
                           disabled={isControllingPipeline}
-                          onClick={() => handlePipelineControl('retry')}
+                          onClick={() =>
+                            handlePipelineControl('retry', activePipelineFailedStage.stage)
+                          }
                           className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500 hover:text-slate-950 font-semibold text-xs transition-colors cursor-pointer disabled:opacity-50"
                         >
                           {isControllingPipeline
