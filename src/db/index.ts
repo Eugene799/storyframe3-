@@ -20,6 +20,7 @@ export const createPool = () => {
       statement_timeout: 20000,
       query_timeout: 22000,
       keepAlive: true,
+      allowExitOnIdle: process.env.SQL_POOL_ALLOW_EXIT_ON_IDLE === 'true',
     });
 
     global._postgresPool.on('error', (err) => {

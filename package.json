@@ -12,7 +12,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test": "tsx --test src/lib/production-pipeline.test.ts src/lib/production-pipeline-db.test.ts",
+    "test": "node scripts/run-tests.mjs",
+    "typecheck": "tsc --noEmit",
     "clean": "next clean"
   },
   "dependencies": {
