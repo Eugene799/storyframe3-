@@ -352,7 +352,7 @@ test('Phase D4 Live Cloud SQL Integration: feedback-driven generation, trend exh
       .values({
         userUid: userA,
         title: acceptedIdea.title,
-        prompt: acceptedIdea.videoPrompt,
+        description: acceptedIdea.videoPrompt,
         formatType: 'short_form',
         targetDurationSec: 60,
         aspectRatio: '9:16',
@@ -365,7 +365,7 @@ test('Phase D4 Live Cloud SQL Integration: feedback-driven generation, trend exh
       .values({
         userUid: userB,
         title: 'User B Project',
-        prompt: 'Unrelated project prompt',
+        description: 'Unrelated project prompt',
         formatType: 'short_form',
         targetDurationSec: 60,
         aspectRatio: '9:16',

@@ -358,8 +358,7 @@ test('Phase D5 Live Cloud SQL Integration: retention purge, feedback reset, save
       .values({
         userUid: userA,
         title: ideaToSave.title,
-        prompt: ideaToSave.videoPrompt,
-        niche: ideaToSave.niche,
+        description: ideaToSave.videoPrompt,
         targetPlatform: 'YouTube Shorts',
         aspectRatio: '9:16',
         targetDurationSec: 60,

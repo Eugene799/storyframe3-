@@ -380,7 +380,7 @@ test('Phase D6 Live Cloud SQL Integration: stale requests, quota failure, cache 
       .values({
         userUid: userA,
         title: idea1.title,
-        prompt: idea1.videoPrompt,
+        description: idea1.videoPrompt,
         formatType: 'short_form',
         targetDurationSec: 60,
         aspectRatio: '9:16',

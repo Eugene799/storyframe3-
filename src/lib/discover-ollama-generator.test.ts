@@ -42,36 +42,50 @@ import {
 
 function makeEvidenceItem(overrides?: Partial<NormalizedTrendEvidenceItem>): NormalizedTrendEvidenceItem {
   const now = new Date().toISOString();
+  const queryType = overrides?.queryType || 'most_popular_chart';
   return {
     id: overrides?.id || 'devid_test_yt_1',
-    provider: 'youtube_data_api_v3',
-    queryType: overrides?.queryType || 'most_popular_chart',
+    provider: 'youtube_data_api',
+    queryType,
     queryKey: overrides?.queryKey || 'chart:US:27',
     sourceUrl: overrides?.sourceUrl || 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-    externalId: overrides?.externalId || 'dQw4w9WgXcQ',
+    sourceIdentifier: overrides?.sourceIdentifier || 'dQw4w9WgXcQ',
     titleOrTopic: overrides?.titleOrTopic || 'Why High-Yield Savings Accounts Changed in 2026',
     publishedAt: overrides?.publishedAt || now,
     retrievedAt: overrides?.retrievedAt || now,
     region: overrides?.region || 'US',
     language: overrides?.language || 'en',
     providerMetrics: overrides?.providerMetrics || {
+      source: 'youtube_data_api',
+      queryType,
       viewCount: 412000,
       likeCount: 18500,
       commentCount: 920,
       categoryId: '27',
+      categoryLabel: 'Education',
       channelTitle: 'Finance Lab',
+      durationIso: 'PT8M12S',
+      durationSec: 492,
       chartRank: 3,
     },
     metricObservedAt: overrides?.metricObservedAt || now,
     expiresAt: overrides?.expiresAt || new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     applicationAssessment: overrides?.applicationAssessment || {
+      source: 'application_derived',
+      notOfficialYouTubeMetric: true,
       evidenceLabel: 'popular_now',
       growthStatus: 'insufficient_history',
-      observationCount: 1,
+      priorObservedAt: null,
+      latestObservedAt: now,
+      elapsedMinutes: null,
       viewDelta: null,
-      hoursBetweenObservations: null,
+      viewsPerHour: null,
       honestyNote: 'Appeared on regional YouTube chart (single snapshot; growth not established).',
     },
+    retentionPurgeAt:
+      overrides?.retentionPurgeAt ||
+      new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+    isDemo: false,
   };
 }
 
@@ -188,11 +202,15 @@ test('Phase D3: validator enforces topicsToAvoid, anti-hype, anti-copying, anti-
     id: 'devid_single_pop',
     titleOrTopic: 'High Yield Savings Accounts Explained Simply For Beginners',
     applicationAssessment: {
+      source: 'application_derived',
+      notOfficialYouTubeMetric: true,
       evidenceLabel: 'popular_now',
       growthStatus: 'insufficient_history',
-      observationCount: 1,
+      priorObservedAt: null,
+      latestObservedAt: new Date().toISOString(),
+      elapsedMinutes: null,
       viewDelta: null,
-      hoursBetweenObservations: null,
+      viewsPerHour: null,
       honestyNote: 'Single observation popular chart snapshot.',
     },
   });
@@ -201,11 +219,15 @@ test('Phase D3: validator enforces topicsToAvoid, anti-hype, anti-copying, anti-
     id: 'devid_growth_ok',
     titleOrTopic: 'Zero Based Paycheck Planning Methods',
     applicationAssessment: {
+      source: 'application_derived',
+      notOfficialYouTubeMetric: true,
       evidenceLabel: 'emerging_topic',
       growthStatus: 'observed_growth',
-      observationCount: 2,
+      priorObservedAt: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(),
+      latestObservedAt: new Date().toISOString(),
+      elapsedMinutes: 360,
       viewDelta: 45000,
-      hoursBetweenObservations: 6,
+      viewsPerHour: 7500,
       honestyNote: 'Two comparable observations showed +45K views.',
     },
   });
@@ -378,7 +400,7 @@ test('Phase D3: honest ollama_unconfigured when API key missing & bounded max-1 
 });
 
 test('Phase D3 Live Cloud SQL Integration: generates & persists short-form + long-form batches under RLS, preserves saved ideas, and passes history to avoid duplicates', async () => {
-  const testUid = `test_d3_${createStableDiscoverId('u')}`;
+  const testUid = `test_d3_${createStableDiscoverId('dbatch')}`;
   const uniqueNiche = `Personal Finance Lab ${Date.now()}`;
   const seededEvidenceId = `devid_d3_live_${Date.now()}`;
   const seededRunId = `drun_d3_live_${Date.now()}`;
