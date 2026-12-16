@@ -5,6 +5,7 @@ import {
   ForbiddenError,
 } from '@/src/lib/firebase-admin.ts';
 import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
+import { assertProjectQualityGate, QualityGateError } from '@/src/lib/production-quality-gate.ts';
 import { createSignedOAuthState } from '@/src/lib/crypto-and-storage.ts';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import {
@@ -95,6 +96,7 @@ export async function POST(req: NextRequest) {
       if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
         throw new ForbiddenError('You do not have permission to execute creator actions on this project.');
       }
+      await assertProjectQualityGate(projectId);
 
       const projectTitle = String(body.projectTitle || 'StoryFrame Production Master').trim();
       const inputPayload =
@@ -148,6 +150,12 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   } catch (err: unknown) {
+    if (err instanceof QualityGateError) {
+      return NextResponse.json(
+        { error: err.message, code: 'QUALITY_GATE_FAILED', qualityGate: err.report },
+        { status: 409 }
+      );
+    }
     return toApiErrorResponse(err, 'Composio execution error');
   }
 }

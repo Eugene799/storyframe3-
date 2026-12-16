@@ -19,6 +19,7 @@ import { db } from '@/src/db/index.ts';
 import { scenes, renderJobs, providerUsage, assets, userSettings, projects } from '@/src/db/schema.ts';
 import { uploadMediaBufferToR2 } from '@/src/lib/crypto-and-storage.ts';
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
+import { assertProjectQualityGate, QualityGateError } from '@/src/lib/production-quality-gate.ts';
 import {
   runMagicBoxEditCommand,
   searchLicensedBRollVideos,
@@ -107,7 +108,9 @@ export async function POST(req: NextRequest) {
           } else if (editPlan.operation === 'update_transition_all' && editPlan.transitionType) {
             updates.transitionType = editPlan.transitionType;
           } else if (editPlan.operation === 'adjust_pacing' && editPlan.durationMultiplier) {
-            updates.durationSec = Math.max(3, Math.round(row.durationSec * editPlan.durationMultiplier));
+            const nextDuration = Math.max(3, Math.round(row.durationSec * editPlan.durationMultiplier));
+            updates.durationSec = nextDuration;
+            updates.captionCuesJson = buildCaptionCues(row.narrationText, nextDuration);
           } else if (editPlan.operation === 'apply_broll_clip') {
             const broll = await searchLicensedBRollVideos({
               query: editPlan.brollSearchQuery || commandPrompt,
@@ -411,6 +414,7 @@ export async function POST(req: NextRequest) {
       if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
         throw new ForbiddenError('You do not have permission to render this project.');
       }
+      await assertProjectQualityGate(projectId);
 
       return await withUserConcurrencyLock({
         userUid: decoded.uid,
@@ -514,6 +518,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ error: `Unsupported studio upgrade action: ${action}` }, { status: 400 });
   } catch (error: unknown) {
+    if (error instanceof QualityGateError) {
+      return NextResponse.json(
+        { error: error.message, code: 'QUALITY_GATE_FAILED', qualityGate: error.report },
+        { status: 409 }
+      );
+    }
     return toApiErrorResponse(error, 'Studio upgrade action failed');
   }
 }

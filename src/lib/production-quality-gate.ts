@@ -46,11 +46,10 @@ export interface QualityGateReport {
 }
 
 export class QualityGateError extends Error {
-  public readonly statusCode = 409;
   public readonly report: QualityGateReport;
 
-  constructor(report: QualityGateReport, message?: string) {
-    super(message || qualityGateErrorMessage(report));
+  constructor(report: QualityGateReport) {
+    super(qualityGateErrorMessage(report));
     this.name = 'QualityGateError';
     this.report = report;
   }
@@ -62,7 +61,7 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function isUsableVisual(value: unknown): value is string {
+function isUsableMediaUrl(value: unknown, dataPrefix: string): boolean {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
@@ -70,19 +69,7 @@ function isUsableVisual(value: unknown): value is string {
     trimmed.startsWith('/') ||
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
-    trimmed.startsWith('data:image/')
-  );
-}
-
-function isUsableAudio(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  return (
-    trimmed.startsWith('/') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('data:audio/')
+    trimmed.startsWith(dataPrefix)
   );
 }
 
@@ -131,7 +118,7 @@ function checkCaptionCues(
   return { cueCount: raw.length, problem: null };
 }
 
-export function evaluateSceneQuality(
+function evaluateSceneQuality(
   scene: QualityGateSceneInput,
   liveAssets: boolean,
   options: { checkSceneStatus?: boolean } = {}
@@ -140,14 +127,14 @@ export function evaluateSceneQuality(
   const issues: QualityGateIssue[] = [];
   const durationSec = Number(scene.durationSec);
   const durationValid = Number.isFinite(durationSec) && durationSec > 0;
-  const hasVisual = isUsableVisual(scene.imageUrl);
-  const hasAudioReference = isUsableAudio(scene.audioClipUrl);
+  const hasVideoClip = isUsableMediaUrl(scene.videoClipUrl, 'data:video/');
+  const hasVisual = hasVideoClip || isUsableMediaUrl(scene.imageUrl, 'data:image/');
+  const hasAudioReference = isUsableMediaUrl(scene.audioClipUrl, 'data:audio/');
   const hasAudio = liveAssets
     ? hasAudioReference
-    : scene.audioClipUrl == null || scene.audioClipUrl === '' || hasAudioReference;
+    : !scene.audioClipUrl || hasAudioReference;
   const captions = checkCaptionCues(scene.captionCuesJson, durationValid ? durationSec : 0);
   const hasCaptions = captions.problem === null;
-  const hasMotion = Boolean(scene.videoClipUrl) || hasVisual;
 
   if (options.checkSceneStatus !== false && scene.status === 'failed') {
     issues.push({
@@ -186,18 +173,17 @@ export function evaluateSceneQuality(
   }
 
   const score =
-    (hasVisual ? 40 : 0) +
+    (hasVisual ? 45 : 0) +
     (hasAudio ? 25 : 0) +
     (hasCaptions ? 20 : 0) +
-    (durationValid ? 10 : 0) +
-    (hasMotion ? 5 : 0);
+    (durationValid ? 10 : 0);
 
   const notes = [
     `Visual ${hasVisual ? 'OK' : 'missing'}`,
     `Audio ${hasAudio ? (hasAudioReference ? 'OK' : 'fallback') : 'missing'}`,
     `Captions ${captions.cueCount} cues${hasCaptions ? '' : ' (invalid)'}`,
     `Duration ${durationValid ? 'OK' : 'invalid'}`,
-    `Motion ${scene.videoClipUrl ? 'live clip' : 'FFmpeg camera motion'}`,
+    `Motion ${hasVideoClip ? 'live clip' : 'FFmpeg camera motion'}`,
   ].join(' · ');
 
   return {
@@ -269,7 +255,7 @@ export async function evaluateProjectQualityGate(projectId: number): Promise<Qua
     .orderBy(asc(scenes.sceneNumber));
 
   const [qaJob] = await db
-    .select()
+    .select({ status: generationJobs.status })
     .from(generationJobs)
     .where(
       and(
@@ -299,15 +285,6 @@ export async function evaluateProjectQualityGate(projectId: number): Promise<Qua
       sceneNumber: null,
       message: `Quality check stage is "${qaJob.status}".`,
     });
-  } else {
-    const storedGate = asRecord(asRecord(qaJob.outputMetaJson).qualityGate);
-    if (storedGate.passed === false) {
-      issues.push({
-        code: 'qa_failed',
-        sceneNumber: null,
-        message: 'Stored quality check result did not pass.',
-      });
-    }
   }
 
   return {

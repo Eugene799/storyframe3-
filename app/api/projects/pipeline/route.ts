@@ -16,6 +16,7 @@ import {
   retryProductionStage,
   type PipelineStageName,
 } from '@/src/lib/production-pipeline.ts';
+import { evaluateProjectQualityGate } from '@/src/lib/production-quality-gate.ts';
 
 function isPipelineStage(value: unknown): value is PipelineStageName {
   return (
@@ -40,8 +41,11 @@ export async function GET(req: NextRequest) {
     if (!(await verifyProjectOwnership(projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to inspect this project pipeline.');
     }
-    const pipeline = await getProductionPipelineState({ projectId, userUid: decoded.uid });
-    return NextResponse.json({ pipeline });
+    const [pipeline, qualityGate] = await Promise.all([
+      getProductionPipelineState({ projectId, userUid: decoded.uid }),
+      evaluateProjectQualityGate(projectId),
+    ]);
+    return NextResponse.json({ pipeline, qualityGate });
   } catch (error: unknown) {
     if (error instanceof PipelineControlError) {
       return NextResponse.json({ error: error.message }, { status: error.statusCode });

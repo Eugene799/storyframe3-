@@ -311,6 +311,83 @@ test('retryProductionStage requeues a failed stage and resumes from its partial 
   assert.ok(finalState.stages.every((stage) => stage.status === 'completed'));
 });
 
+test('retrying an earlier failed stage after later stages completed finalizes the project at 100%', async () => {
+  const queued = await pipeline.queueProductionPipeline(baseInput());
+  const completedStages = await finishProject(queued.project.id);
+  assert.equal(completedStages.length, pipeline.PIPELINE_STAGE_ORDER.length);
+  assert.equal(completedStages[completedStages.length - 1], 'export');
+
+  const qaJobBefore = await getStageJob(queued.project.id, 'quality_assurance');
+  const qaCheckpoint = qaJobBefore.checkpointJson as Record<string, unknown>;
+  const failureMessage = 'Simulated earlier stage failure after later stages completed.';
+  await db
+    .update(schema.generationJobs)
+    .set({
+      status: 'failed',
+      errorInfo: failureMessage,
+      checkpointJson: {
+        ...qaCheckpoint,
+        lease: null,
+        progress: 50,
+        error: failureMessage,
+      },
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.generationJobs.id, qaJobBefore.id));
+  await db
+    .update(schema.projects)
+    .set({ status: 'failed', progress: 80, updatedAt: new Date() })
+    .where(eq(schema.projects.id, queued.project.id));
+
+  const laterJobsBeforeRetry = await db
+    .select()
+    .from(schema.generationJobs)
+    .where(eq(schema.generationJobs.projectId, queued.project.id));
+  assert.ok(
+    laterJobsBeforeRetry
+      .filter((job) => job.stage === 'final_rendering' || job.stage === 'export')
+      .every((job) => job.status === 'completed')
+  );
+
+  const retried = await pipeline.retryProductionStage({
+    projectId: queued.project.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(retried.failedStage, null);
+  assert.equal(
+    retried.stages.find((stage) => stage.stage === 'quality_assurance')!.status,
+    'queued'
+  );
+
+  const retryResult = await pipeline.drainNextProductionStage({
+    projectId: queued.project.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(retryResult.processed, true);
+  assert.equal(retryResult.stage, 'quality_assurance');
+  assert.equal(retryResult.status, 'completed');
+
+  const finalState = await pipeline.getProductionPipelineState({
+    projectId: queued.project.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(finalState.project.status, 'completed');
+  assert.equal(finalState.project.progress, 100);
+  assert.equal(finalState.totalProgress, 100);
+  assert.equal(finalState.failedStage, null);
+  assert.equal(finalState.stages.length, pipeline.PIPELINE_STAGE_ORDER.length);
+  assert.ok(finalState.stages.every((stage) => stage.status === 'completed'));
+
+  const finalJobs = await db
+    .select()
+    .from(schema.generationJobs)
+    .where(eq(schema.generationJobs.projectId, queued.project.id));
+  assert.equal(finalJobs.length, pipeline.PIPELINE_STAGE_ORDER.length);
+  assert.ok(finalJobs.every((job) => job.status === 'completed'));
+  const finalQa = finalJobs.find((job) => job.stage === 'quality_assurance')!;
+  assert.equal(finalQa.retryCount, 1);
+});
+
 test('cancelProductionPipeline keeps completed stages and blocks further worker draining', async () => {
   const queued = await pipeline.queueProductionPipeline(baseInput());
   await drainCompletedStages(queued.project.id, 3);

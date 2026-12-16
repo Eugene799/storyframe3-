@@ -40,9 +40,9 @@ import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
 import { persistSceneImageToR2 } from './crypto-and-storage.ts';
 import type { CreditOperationType } from './credit-ledger.ts';
 import {
+  assertProjectQualityGate,
   evaluateQualityGate,
   qualityGateErrorMessage,
-  type QualityGateReport,
 } from './production-quality-gate.ts';
 
 export interface ProductionRunInput {
@@ -2017,43 +2017,6 @@ async function handleCaptionsAudio(ctx: StageContext): Promise<StageHandlerResul
   };
 }
 
-async function persistQualityGateReport(
-  projectId: number,
-  report: QualityGateReport
-): Promise<void> {
-  const [fresh] = await db
-    .select({ creativeBriefJson: projects.creativeBriefJson })
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .limit(1);
-  await db
-    .update(projects)
-    .set({
-      creativeBriefJson: { ...asRecord(fresh?.creativeBriefJson), qualityGate: report },
-      updatedAt: new Date(),
-    })
-    .where(eq(projects.id, projectId));
-}
-
-async function assertStageQualityGate(ctx: StageContext): Promise<void> {
-  if (!ctx.stageOutputs.quality_assurance) {
-    throw new Error('Quality check stage has not completed.');
-  }
-  const scenesList = await loadProjectScenes(ctx.projectId);
-  const report = evaluateQualityGate({
-    scenes: scenesList,
-    liveAssets: ctx.input.generateLiveAssets !== false,
-  });
-  if (!report.passed) {
-    throw new Error(qualityGateErrorMessage(report));
-  }
-  const storedGate = (ctx.stageOutputs.quality_assurance as { qualityGate?: QualityGateReport })
-    .qualityGate;
-  if (storedGate && !storedGate.passed) {
-    throw new Error(qualityGateErrorMessage(storedGate));
-  }
-}
-
 async function handleQualityAssurance(ctx: StageContext): Promise<StageHandlerResult> {
   const scenesList = await loadProjectScenes(ctx.projectId);
   ctx.setProvider('storyframe_qa_engine', 'qa-rules-v1');
@@ -2092,8 +2055,6 @@ async function handleQualityAssurance(ctx: StageContext): Promise<StageHandlerRe
     });
   }
 
-  await persistQualityGateReport(ctx.projectId, report);
-
   const issueMessages = report.issues.map((issue) => issue.message);
   await ctx.completeAgentRun(9, {
     status: report.passed ? 'completed' : 'failed',
@@ -2125,7 +2086,7 @@ async function handleQualityAssurance(ctx: StageContext): Promise<StageHandlerRe
 }
 
 async function handleFinalRendering(ctx: StageContext): Promise<StageHandlerResult> {
-  await assertStageQualityGate(ctx);
+  await assertProjectQualityGate(ctx.projectId);
   ctx.setProvider('render_queue', 'render-job-scheduler-v1');
   const [existing] = await db
     .select()
@@ -2182,7 +2143,7 @@ async function handleFinalRendering(ctx: StageContext): Promise<StageHandlerResu
 }
 
 async function handleExport(ctx: StageContext): Promise<StageHandlerResult> {
-  await assertStageQualityGate(ctx);
+  await assertProjectQualityGate(ctx.projectId);
   const stage1 = await getStageOutput<Stage1Output>(ctx, 'creative_brief');
   const stage5 = await getStageOutput<Stage5Output>(ctx, 'asset_generation');
   const viralPlan = stage1.viralPlan;
@@ -2329,13 +2290,19 @@ async function updateProjectProgress(params: {
   stageProgress: number;
   actualCostUsd: number;
   status?: string;
+  completed?: boolean;
 }): Promise<void> {
-  const progress = computeProjectProgress(params.stage, params.stageProgress);
+  const progress = params.completed
+    ? 100
+    : computeProjectProgress(params.stage, params.stageProgress);
+  const status = params.completed
+    ? 'completed'
+    : params.status || projectStatusForStage(params.stage, params.stageProgress >= 100);
   await db
     .update(projects)
     .set({
       progress,
-      status: params.status || projectStatusForStage(params.stage, params.stageProgress >= 100),
+      status,
       actualCostUsd: roundUsd(params.actualCostUsd),
       updatedAt: new Date(),
     })
@@ -2799,13 +2766,16 @@ async function executeStageJob(
     );
   }
 
+  const allJobsCompleted =
+    jobsBefore.length >= PIPELINE_STAGE_COUNT &&
+    jobsBefore.every((otherJob) => otherJob.id === job.id || otherJob.status === 'completed');
   await updateProjectProgress({
     projectId: project.id,
     stage,
     stageProgress: 100,
     actualCostUsd: otherJobsCostUsd + checkpoint.costUsd,
+    completed: allJobsCompleted,
   });
-  await finalizeCompletedProject(project.id);
 }
 
 async function buildPipelineResult(
@@ -3060,7 +3030,7 @@ export async function resumeProductionPipeline(params: {
   const refreshedJobs = await loadProjectJobs(params.projectId);
   const nextStage = refreshedJobs.find((job) => job.status !== 'completed');
   if (!nextStage) {
-    await finalizeCompletedProject(params.projectId);
+    await finalizeCompletedProject(params.projectId, refreshedJobs);
   } else {
     await setProjectStatusForStage(params.projectId, nextStage.stage as PipelineStageName, {
       allowCancelled: true,
@@ -3196,9 +3166,11 @@ export async function getProductionPipelineState(params: {
   };
 }
 
-async function finalizeCompletedProject(projectId: number): Promise<void> {
-  const jobs = await loadProjectJobs(projectId);
-  if (jobs.some((job) => job.status !== 'completed')) {
+async function finalizeCompletedProject(
+  projectId: number,
+  jobs: Array<typeof generationJobs.$inferSelect>
+): Promise<void> {
+  if (jobs.length < PIPELINE_STAGE_COUNT || jobs.some((job) => job.status !== 'completed')) {
     return;
   }
   const totalCost = roundUsd(jobs.reduce((sum, job) => sum + Number(job.actualCostUsd || 0), 0));
@@ -3277,7 +3249,7 @@ async function findNextRunnableProjectJob(options: {
     const jobs = await loadProjectJobs(project.id);
     const next = jobs.find((job) => job.status !== 'completed');
     if (!next) {
-      await finalizeCompletedProject(project.id);
+      await finalizeCompletedProject(project.id, jobs);
       return null;
     }
     return next.status === 'queued' ? { project, job: next } : null;
@@ -3302,7 +3274,7 @@ async function findNextRunnableProjectJob(options: {
     const jobs = await loadProjectJobs(projectId);
     const next = jobs.find((job) => job.status !== 'completed');
     if (!next) {
-      await finalizeCompletedProject(projectId);
+      await finalizeCompletedProject(projectId, jobs);
       continue;
     }
     if (next.status === 'queued') {

@@ -17,7 +17,9 @@ import {
   Film,
   Sparkles,
   CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
+import type { QualityGateReport } from '@/src/lib/production-quality-gate.ts';
 
 export interface SceneItem {
   id: number;
@@ -45,7 +47,14 @@ export interface SceneItem {
   qaScore: number;
   qaNotes: string;
   retryCount: number;
+  errorMessage?: string | null;
   providerUsed?: string;
+}
+
+function formatBlockerMessage(message: string, sceneNumber: number | null): string {
+  if (sceneNumber == null) return message;
+  const prefix = `Scene #${sceneNumber}:`;
+  return message.startsWith(prefix) ? message.slice(prefix.length).trim() : message;
 }
 
 interface VideoEditorProps {
@@ -63,6 +72,9 @@ interface VideoEditorProps {
   onRegenerateScene: (sceneId: number) => Promise<void>;
   onReorderScenes: (orderedIds: number[]) => Promise<void>;
   onExportRender: () => Promise<void>;
+  qualityGate: QualityGateReport | null;
+  isLoadingQualityGate?: boolean;
+  qualityGateError?: string | null;
 }
 
 export default function VideoEditorCanvas({
@@ -73,6 +85,9 @@ export default function VideoEditorCanvas({
   onRegenerateScene,
   onReorderScenes,
   onExportRender,
+  qualityGate,
+  isLoadingQualityGate = false,
+  qualityGateError = null,
 }: VideoEditorProps) {
   const sortedScenes = React.useMemo(
     () => [...scenes].sort((a, b) => a.sceneNumber - b.sceneNumber),
@@ -583,6 +598,16 @@ export default function VideoEditorCanvas({
     setStatusMessage(`Reordered Scene ${moved.sceneNumber} to position ${targetIdx + 1}.`);
   };
 
+  const focusSceneByNumber = (sceneNumber: number) => {
+    const idx = sortedScenes.findIndex((scene) => scene.sceneNumber === sceneNumber);
+    if (idx < 0) return;
+    let startCursor = 0;
+    for (let i = 0; i < idx; i += 1) startCursor += sortedScenes[i].durationSec;
+    setIsPlaying(false);
+    setSelectedSceneId(sortedScenes[idx].id);
+    setPlayheadSec(startCursor);
+  };
+
   // Real browser WebM video recording from the HTML5 Canvas compositor
   const handleRecordAndDownloadWebm = async () => {
     const canvas = canvasRef.current;
@@ -711,6 +736,84 @@ export default function VideoEditorCanvas({
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {isLoadingQualityGate && !qualityGate && (
+        <div className="flex items-center gap-2 px-4 py-2.5 rounded-md border border-slate-800 bg-slate-900/70 text-xs text-slate-300">
+          <RefreshCw className="w-4 h-4 animate-spin text-amber-400 shrink-0" />
+          Checking quality gate blockers...
+        </div>
+      )}
+
+      {qualityGateError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 px-4 py-2.5 rounded-md border border-amber-800/70 bg-amber-950/30 text-xs text-amber-100"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>Could not load quality gate blockers: {qualityGateError}</span>
+        </div>
+      )}
+
+      {qualityGate && !qualityGate.passed && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="rounded-lg border border-rose-800/70 bg-rose-950/35 p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <h3 className="text-sm font-semibold text-rose-100">
+                Quality gate blockers ({qualityGate.issues.length})
+              </h3>
+            </div>
+            <span className="text-[11px] font-mono tabular-nums text-rose-200/80">
+              QA score {qualityGate.score}/100 · {qualityGate.sceneCount} scenes
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-rose-200/80">
+            Fix all blockers before rendering or publishing. Select a scene blocker to open that
+            scene.
+          </p>
+          <ul className="mt-3 space-y-1.5">
+            {qualityGate.issues.map((issue, index) => {
+              const sceneNumber = issue.sceneNumber;
+              const sceneIndex =
+                sceneNumber != null
+                  ? sortedScenes.findIndex((scene) => scene.sceneNumber === sceneNumber)
+                  : -1;
+              const label = sceneNumber != null ? `Scene #${sceneNumber}` : 'Production';
+              const message = formatBlockerMessage(issue.message, sceneNumber);
+              const content = (
+                <>
+                  <span className="shrink-0 rounded border border-rose-500/30 bg-rose-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-rose-200">
+                    {label}
+                  </span>
+                  <span className="min-w-0 text-xs text-rose-100">{message}</span>
+                </>
+              );
+              return (
+                <li key={`${issue.code}-${sceneNumber ?? 'project'}-${index}`}>
+                  {sceneIndex >= 0 && sceneNumber != null ? (
+                    <button
+                      type="button"
+                      onClick={() => focusSceneByNumber(sceneNumber)}
+                      aria-label={`Open Scene ${sceneNumber} to fix: ${message}`}
+                      className="flex w-full items-start gap-2.5 rounded-md border border-rose-900/50 bg-rose-950/30 px-3 py-2 text-left transition-colors hover:bg-rose-900/30"
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    <div className="flex items-start gap-2.5 rounded-md border border-rose-900/50 bg-rose-950/20 px-3 py-2">
+                      {content}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </div>
       )}
 

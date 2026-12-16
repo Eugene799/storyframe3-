@@ -19,6 +19,7 @@ import {
   type PreparedDiscoverProjectHandoff,
 } from '@/src/lib/discover-handoff.ts';
 import type { StudioBrandKit } from '@/src/lib/invideo-upgrade-suite.ts';
+import type { QualityGateReport } from '@/src/lib/production-quality-gate.ts';
 import {
   LayoutDashboard,
   Compass,
@@ -430,6 +431,12 @@ export default function StoryFrameStudio() {
   const [advancedSceneControl, setAdvancedSceneControl] = useState(false);
   const [isGeneratingProject, setIsGeneratingProject] = useState(false);
   const [isControllingPipeline, setIsControllingPipeline] = useState(false);
+  const [activeProjectQualityGate, setActiveProjectQualityGate] = useState<{
+    projectId: number;
+    report: QualityGateReport;
+  } | null>(null);
+  const [isLoadingQualityGate, setIsLoadingQualityGate] = useState(false);
+  const [qualityGateLoadError, setQualityGateLoadError] = useState<string | null>(null);
 
   // Image Generator Form State
   const [imgPrompt, setImgPrompt] = useState('');
@@ -868,6 +875,86 @@ export default function StoryFrameStudio() {
       : !activeProject || activeProject.id === 100
       ? buildStoryFrame60sFallbackScenes(activeProject?.id || 100)
       : [];
+  const qualityGateProjectId =
+    activeTab === 'video_editor' && activeProject && activeProject.id !== 100
+      ? activeProject.id
+      : null;
+  const activeProjectQaJobSignature = qualityGateProjectId
+    ? generationJobs
+        .filter(
+          (job) => job.projectId === qualityGateProjectId && job.stage === 'quality_assurance'
+        )
+        .map((job) => `${job.id}:${job.status}:${job.errorInfo || ''}`)
+        .join(',')
+    : '';
+  const activeProjectGateSignature = qualityGateProjectId
+    ? `${activeProjectQaJobSignature}|${JSON.stringify(
+        activeProjectScenes.map((scene) => ({
+          sceneNumber: scene.sceneNumber,
+          status: scene.status,
+          imageUrl: scene.imageUrl ? scene.imageUrl.trim().slice(0, 24) : null,
+          videoClipUrl: scene.videoClipUrl ? scene.videoClipUrl.trim().slice(0, 24) : null,
+          audioClipUrl: scene.audioClipUrl ? scene.audioClipUrl.trim().slice(0, 24) : null,
+          captionCuesJson: scene.captionCuesJson,
+          durationSec: scene.durationSec,
+          errorMessage: 'errorMessage' in scene ? scene.errorMessage ?? null : null,
+        }))
+      )}`
+    : '';
+
+  useEffect(() => {
+    if (!qualityGateProjectId || !idToken) {
+      setActiveProjectQualityGate(null);
+      setQualityGateLoadError(null);
+      setIsLoadingQualityGate(false);
+      return;
+    }
+
+    let cancelled = false;
+    setActiveProjectQualityGate((prev) =>
+      prev && prev.projectId !== qualityGateProjectId ? null : prev
+    );
+    setIsLoadingQualityGate(true);
+    setQualityGateLoadError(null);
+
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/projects/pipeline?projectId=${encodeURIComponent(qualityGateProjectId)}`,
+          {
+            headers: { Authorization: `Bearer ${idToken}` },
+            cache: 'no-store',
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || `Quality gate request failed (${res.status}).`);
+        }
+        if (!cancelled) {
+          setActiveProjectQualityGate(
+            data.qualityGate
+              ? { projectId: qualityGateProjectId, report: data.qualityGate as QualityGateReport }
+              : null
+          );
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setQualityGateLoadError(
+            error instanceof Error ? error.message : 'Could not load quality gate blockers.'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingQualityGate(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [qualityGateProjectId, activeProjectGateSignature, idToken]);
+
   const activeProjectScript = scripts.find((s) => s.projectId === activeProject?.id);
   const activeProjectStoryboard = storyboards.find((s) => s.projectId === activeProject?.id);
   const activeProjectAgentRuns = agentRuns.filter((a) => a.projectId === activeProject?.id);
@@ -3688,6 +3775,13 @@ export default function StoryFrameStudio() {
                   });
                 }
               }}
+              qualityGate={
+                activeProjectQualityGate?.projectId === activeProject.id
+                  ? activeProjectQualityGate.report
+                  : null
+              }
+              isLoadingQualityGate={isLoadingQualityGate}
+              qualityGateError={qualityGateLoadError}
             />
           )}
 
