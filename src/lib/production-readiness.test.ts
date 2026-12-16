@@ -83,6 +83,69 @@ test('project readiness lists every scene that blocks the render', () => {
   assert.equal(readiness.blockers.length, 3);
 });
 
+test('editor readiness response lists every blocker with scene numbers on open and after an edit', () => {
+  const readyMedia = {
+    imageObjectKey: 'projects/1/scenes/scene_01_keyframe.png',
+    audioObjectKey: 'projects/1/audio/scene_01_narration.wav',
+  };
+  const initialResponse = JSON.parse(
+    JSON.stringify({
+      readiness: summarizeSceneAssessments([
+        assessSceneMedia({ sceneNumber: 1, ...readyMedia }),
+        assessSceneMedia({
+          sceneNumber: 2,
+          imageUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
+          audioObjectKey: 'projects/1/audio/scene_02_narration.wav',
+        }),
+        assessSceneMedia({
+          sceneNumber: 3,
+          imageObjectKey: 'projects/1/scenes/scene_03_keyframe.png',
+        }),
+        assessSceneMedia({ sceneNumber: 4 }),
+      ]),
+    })
+  ) as { readiness: { ready: boolean; blockers: string[] } };
+
+  assert.equal(initialResponse.readiness.ready, false);
+  assert.deepEqual(initialResponse.readiness.blockers, [
+    'Scene 2 uses a bundled placeholder keyframe. Generate a scene image.',
+    'Scene 3 has no voiceover. Generate narration audio.',
+    'Scene 4 has no keyframe. Generate a scene image.',
+    'Scene 4 has no voiceover. Generate narration audio.',
+  ]);
+
+  // Refresh the same readiness response after an edit fixes scene 2 and
+  // changes scene 1 narration, which clears scene 1's old voiceover.
+  const editedResponse = JSON.parse(
+    JSON.stringify({
+      readiness: summarizeSceneAssessments([
+        assessSceneMedia({
+          sceneNumber: 1,
+          imageObjectKey: readyMedia.imageObjectKey,
+        }),
+        assessSceneMedia({
+          sceneNumber: 2,
+          imageObjectKey: 'projects/1/scenes/scene_02_keyframe.png',
+          audioObjectKey: 'projects/1/audio/scene_02_narration.wav',
+        }),
+        assessSceneMedia({
+          sceneNumber: 3,
+          imageObjectKey: 'projects/1/scenes/scene_03_keyframe.png',
+        }),
+        assessSceneMedia({ sceneNumber: 4 }),
+      ]),
+    })
+  ) as { readiness: { ready: boolean; blockers: string[] } };
+
+  assert.equal(editedResponse.readiness.ready, false);
+  assert.deepEqual(editedResponse.readiness.blockers, [
+    'Scene 1 has no voiceover. Generate narration audio.',
+    'Scene 3 has no voiceover. Generate narration audio.',
+    'Scene 4 has no keyframe. Generate a scene image.',
+    'Scene 4 has no voiceover. Generate narration audio.',
+  ]);
+});
+
 test('an empty project cannot pass the production gate', () => {
   const readiness = summarizeSceneAssessments([]);
 

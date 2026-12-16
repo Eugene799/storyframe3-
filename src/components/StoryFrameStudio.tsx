@@ -178,6 +178,23 @@ async function waitForRenderJob(
   throw new Error('The render is still running. Open the render queue to check progress.');
 }
 
+function productionBlockerState(projectId: number, readiness: unknown) {
+  const raw = (readiness as { blockers?: unknown } | null)?.blockers;
+  const blockers = Array.isArray(raw)
+    ? raw.filter((blocker): blocker is string => typeof blocker === 'string')
+    : [];
+  return blockers.length > 0 ? { projectId, blockers } : null;
+}
+
+async function fetchProductionReadiness(projectId: number, token: string): Promise<unknown> {
+  const res = await fetch(`/api/render?projectId=${projectId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data?.readiness ?? null;
+}
+
 export default function StoryFrameStudio() {
   const [activeTab, setActiveTab] = useState<StudioTab>('dashboard');
   const [idToken, setIdToken] = useState<string>('');
@@ -760,6 +777,43 @@ export default function StoryFrameStudio() {
   // CinemaMotionPlayer handles 60fps camera motion, inter-scene transitions, and scene progression natively
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
+
+  async function runSceneAction(body: Record<string, unknown>) {
+    const projectId = activeProject?.id;
+    if (!projectId) return;
+    const res = await fetch('/api/scenes', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(body),
+    });
+    const data = res.ok ? await res.json().catch(() => null) : null;
+    await fetchStudioWorkspace(idToken);
+    if (data?.readiness) {
+      setProductionBlockers(productionBlockerState(projectId, data.readiness));
+    }
+  }
+
+  useEffect(() => {
+    const projectId = activeProject?.id;
+    if (activeTab !== 'video_editor' || !idToken || !projectId) return;
+    let cancelled = false;
+    fetchProductionReadiness(projectId, idToken)
+      .then((readiness) => {
+        if (!cancelled && readiness) {
+          setProductionBlockers(productionBlockerState(projectId, readiness));
+        }
+      })
+      .catch(() => {
+        // A readiness refresh must not break the editor.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, activeProject?.id, idToken]);
+
   const rawActiveProjectScenes = scenes.filter((s) => s.projectId === activeProject?.id);
   const activeProjectScenes =
     rawActiveProjectScenes.length > 0
@@ -3070,63 +3124,24 @@ export default function StoryFrameStudio() {
                   : []
               }
               onUpdateScene={async (sceneId, updates) => {
-                await fetch('/api/scenes', {
-                  method: 'PATCH',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({
-                    action: 'update_scene',
-                    sceneId,
-                    ...updates,
-                  }),
-                });
-                await fetchStudioWorkspace(idToken);
+                await runSceneAction({ action: 'update_scene', sceneId, ...updates });
               }}
               onSplitScene={async (sceneId) => {
-                await fetch('/api/scenes', {
-                  method: 'PATCH',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({
-                    action: 'split_scene',
-                    sceneId,
-                  }),
-                });
-                await fetchStudioWorkspace(idToken);
+                await runSceneAction({ action: 'split_scene', sceneId });
               }}
               onRegenerateScene={async (sceneId) => {
-                await fetch('/api/scenes', {
-                  method: 'PATCH',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({
-                    action: 'regenerate_scene',
-                    sceneId,
-                    aspectRatio: activeProject.aspectRatio,
-                  }),
+                await runSceneAction({
+                  action: 'regenerate_scene',
+                  sceneId,
+                  aspectRatio: activeProject.aspectRatio,
                 });
-                await fetchStudioWorkspace(idToken);
               }}
               onReorderScenes={async (orderedSceneIds) => {
-                await fetch('/api/scenes', {
-                  method: 'PATCH',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({
-                    action: 'reorder_scenes',
-                    projectId: activeProject.id,
-                    orderedSceneIds,
-                  }),
+                await runSceneAction({
+                  action: 'reorder_scenes',
+                  projectId: activeProject.id,
+                  orderedSceneIds,
                 });
-                await fetchStudioWorkspace(idToken);
               }}
               onExportRender={async () => {
                 const res = await fetch('/api/render', {

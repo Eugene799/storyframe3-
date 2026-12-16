@@ -5,16 +5,11 @@ import {
   ForbiddenError,
 } from '@/src/lib/firebase-admin.ts';
 import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
-import {
-  checkAndDeductCredits,
-  estimateOperationCreditCost,
-  processVerifiedStripeWebhookEvent,
-  refundCreditsOnFailure,
-} from '@/src/lib/credit-ledger.ts';
+import { processVerifiedStripeWebhookEvent } from '@/src/lib/credit-ledger.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
-import { renderJobs, publishingJobs, userSettings, projects } from '@/src/db/schema.ts';
-import { and, eq, inArray } from 'drizzle-orm';
+import { renderJobs, userSettings } from '@/src/db/schema.ts';
+import { and, eq } from 'drizzle-orm';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import {
   encryptOAuthToken,
@@ -24,43 +19,41 @@ import {
   verifyStripeWebhookSignature,
 } from '@/src/lib/crypto-and-storage.ts';
 import { pollJson2VideoRenderStatus } from '@/src/lib/invideo-upgrade-suite.ts';
-import { enqueueRenderJob } from '@/src/lib/render-worker.ts';
-import type { RenderJobInput } from '@/src/lib/render-job-input.ts';
 import { getPlanById } from '@/src/lib/pricing-plans.ts';
 import { resolveStripePriceIdForPlan } from '@/src/lib/stripe-catalog.ts';
+import { inspectProjectProductionReadiness } from '@/src/lib/production-readiness.ts';
 import {
-  findCompletedProductionRender,
-  inspectProjectProductionReadiness,
-} from '@/src/lib/production-readiness.ts';
+  createPublishJobForUser,
+  createRenderJobForUser,
+  toPublicRenderJob,
+} from '@/src/lib/render-actions.ts';
 
 export const maxDuration = 3600;
-
-const ALLOWED_PUBLISH_PLATFORMS = [
-  'YouTube',
-  'YouTube Shorts',
-  'TikTok',
-  'Instagram Reels',
-  'X',
-  'Farcaster',
-];
-
-/** Removes internal queue data (email, credit amount) from API responses. */
-function toPublicRenderJob<T extends { inputJson?: unknown }>(job: T): Omit<T, 'inputJson'> {
-  const { inputJson, ...publicJob } = job;
-  void inputJson;
-  return publicJob;
-}
 
 /**
  * GET /api/render?jobId=123
  * Authenticated owner-verified render status endpoint:
  * - Refreshes signed download URL for completed renders
  * - Polls JSON2Video Cloud Render Farm when an externalRenderId is present and ingests finished MP4 into R2
+ *
+ * GET /api/render?projectId=123
+ * Returns the current production readiness blockers for the editor.
  */
 export async function GET(req: NextRequest) {
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
     const { searchParams } = new URL(req.url);
+
+    const projectIdParam = searchParams.get('projectId');
+    if (projectIdParam) {
+      const projectId = Number(projectIdParam);
+      if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
+        throw new ForbiddenError('You do not have permission to inspect this project.');
+      }
+      const readiness = await inspectProjectProductionReadiness(projectId);
+      return NextResponse.json({ readiness });
+    }
+
     const jobId = Number(searchParams.get('jobId') || 0);
     if (!jobId) {
       return NextResponse.json({ error: 'jobId query parameter is required.' }, { status: 400 });
@@ -255,215 +248,11 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'create_render' || action === 'render_master') {
-      enforceRateLimit({
-        userUid: decoded.uid,
-        bucket: 'render_master',
-        maxRequests: 6,
-        windowMs: 60_000,
-        label: 'master MP4 render',
-      });
-
-      const projectId = Number(body.projectId);
-      if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
-        throw new ForbiddenError('You do not have permission to render this project.');
-      }
-
-      const preview = body.preview === true;
-      if (!preview) {
-        const readiness = await inspectProjectProductionReadiness(projectId);
-        if (!readiness.ready) {
-          const firstBlockers = readiness.blockers.slice(0, 4).join(' ');
-          const extra =
-            readiness.blockers.length > 4
-              ? ` ${readiness.blockers.length - 4} more scene(s) need attention.`
-              : '';
-          return NextResponse.json(
-            {
-              error: `Production render blocked. ${firstBlockers}${extra}`,
-              readiness,
-            },
-            { status: 409 }
-          );
-        }
-      }
-
-      const [activeRender] = await db
-        .select({ id: renderJobs.id })
-        .from(renderJobs)
-        .where(
-          and(
-            eq(renderJobs.projectId, projectId),
-            inArray(renderJobs.status, ['queued', 'rendering'])
-          )
-        )
-        .limit(1);
-      if (activeRender) {
-        return NextResponse.json(
-          {
-            error: `Render #RND-${activeRender.id} is already queued or running for this project.`,
-          },
-          { status: 409 }
-        );
-      }
-
-      const aspectRatio = String(body.aspectRatio || '16:9');
-      const resolution = String(body.resolution || '720p');
-      const [projectRows, brandSettings] = await Promise.all([
-        db
-          .select({ title: projects.title, targetDurationSec: projects.targetDurationSec })
-          .from(projects)
-          .where(eq(projects.id, projectId))
-          .limit(1),
-        db
-          .select({ brandKitJson: userSettings.brandKitJson })
-          .from(userSettings)
-          .where(eq(userSettings.userUid, decoded.uid))
-          .limit(1),
-      ]);
-      const savedBrand = (brandSettings[0]?.brandKitJson || {}) as {
-        captionPreset?: string;
-        primaryAccentHex?: string;
-        secondaryAccentHex?: string;
-      };
-
-      const creditsRequired = estimateOperationCreditCost({ operation: 'render_master' });
-      const ledger = await checkAndDeductCredits({
-        userUid: decoded.uid,
-        creditsRequired,
-        operationType: 'render_master',
-        operationLabel: 'Master MP4 Render Export',
-        projectId,
-        metadata: { resolution, aspectRatio },
-      });
-
-      try {
-        const jobInput: RenderJobInput = {
-          version: 1,
-          kind: 'master',
-          userUid: decoded.uid,
-          userEmail: decoded.email || `${decoded.uid}@users.storyframe.studio`,
-          projectId,
-          projectTitle: String(
-            body.projectTitle || projectRows[0]?.title || `Project #${projectId}`
-          ),
-          aspectRatio,
-          resolution,
-          fps: 24,
-          durationSec: Number(body.durationSec || projectRows[0]?.targetDurationSec || 60),
-          brandStyle: savedBrand,
-          creditsDeducted: ledger.creditsDeducted,
-          operationType: 'render_master',
-          skipLiveApis: true,
-          allowPlaceholderMedia: preview,
-        };
-
-        const job = await enqueueRenderJob(jobInput);
-
-        return NextResponse.json(
-          {
-            queued: true,
-            renderJob: toPublicRenderJob(job),
-            statusUrl: `/api/render?jobId=${job.id}`,
-            creditsDeducted: ledger.creditsDeducted,
-            creditsRemaining: ledger.balanceAfter,
-          },
-          { status: 202 }
-        );
-      } catch (queueError) {
-        await refundCreditsOnFailure({
-          userUid: decoded.uid,
-          creditsToRefund: ledger.creditsDeducted,
-          operationType: 'render_master',
-          projectId,
-          reason:
-            queueError instanceof Error ? queueError.message : 'Master render could not be queued',
-        });
-        throw queueError;
-      }
+      return createRenderJobForUser({ decoded, body });
     }
 
     if (action === 'create_publish_job') {
-      const projectId = Number(body.projectId);
-      if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
-        throw new ForbiddenError('You do not have permission to publish this project.');
-      }
-
-      const [readiness, completedRender] = await Promise.all([
-        inspectProjectProductionReadiness(projectId),
-        findCompletedProductionRender(projectId),
-      ]);
-      if (!readiness.ready) {
-        return NextResponse.json(
-          {
-            error: `Publishing blocked. ${readiness.blockers.slice(0, 4).join(' ')}`,
-            readiness,
-          },
-          { status: 409 }
-        );
-      }
-      if (!completedRender) {
-        return NextResponse.json(
-          { error: 'Publishing blocked. Render the master MP4 first.' },
-          { status: 409 }
-        );
-      }
-      const [currentProject] = await db
-        .select({ status: projects.status })
-        .from(projects)
-        .where(eq(projects.id, projectId))
-        .limit(1);
-      if (currentProject?.status !== 'completed') {
-        return NextResponse.json(
-          {
-            error:
-              'Publishing blocked. The scenes changed after the last render. Render the current master MP4 first.',
-          },
-          { status: 409 }
-        );
-      }
-
-      const [currentSettings] = await db
-        .select()
-        .from(userSettings)
-        .where(eq(userSettings.userUid, decoded.uid));
-
-      const hasSavedOAuthToken = Boolean(currentSettings?.encryptedYoutubeToken);
-      // Upload only needs the OAuth client + a saved token; GOOGLE_YOUTUBE_API_KEY is for read/analytics.
-      const isYoutubeReady = Boolean(
-        cfg.youtube.clientId && cfg.youtube.clientSecret && hasSavedOAuthToken
-      );
-      const requestedPlatform = String(body.platform || 'YouTube');
-      const platform = ALLOWED_PUBLISH_PLATFORMS.includes(requestedPlatform)
-        ? requestedPlatform
-        : 'YouTube';
-      const status = isYoutubeReady ? 'ready_for_upload' : 'blocked_oauth';
-      const errorMessage = isYoutubeReady
-        ? null
-        : 'Connect your YouTube Channel via Google OAuth before publishing.';
-
-      const [pubJob] = await db
-        .insert(publishingJobs)
-        .values({
-          userUid: decoded.uid,
-          projectId,
-          platform,
-          title: String(body.title || 'StoryFrame Production Export'),
-          description: String(body.description || ''),
-          tagsJson: body.tags || ['StoryFrameAI', 'AutonomousStudio'],
-          subtitlesSrt: String(body.subtitlesSrt || ''),
-          privacyStatus: body.privacyStatus || 'private',
-          status,
-          publishedUrl: null,
-          errorMessage,
-        })
-        .returning();
-
-      return NextResponse.json({
-        publishingJob: pubJob,
-        youtubeConfigured: isYoutubeReady,
-        oauthTokenStored: hasSavedOAuthToken,
-        blockerNote: errorMessage || undefined,
-      });
+      return createPublishJobForUser({ decoded, body });
     }
 
     if (action === 'update_settings') {

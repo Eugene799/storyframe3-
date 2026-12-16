@@ -12,6 +12,7 @@ import { createPool, db } from '../../src/db/index.ts';
 import {
   agentRuns,
   assets,
+  creditTransactions,
   generationJobs,
   profiles,
   projects,
@@ -25,6 +26,10 @@ import {
   refreshProjectProductionStatus,
 } from '../../src/lib/production-readiness.ts';
 import { syncPipelineAfterRender } from '../../src/lib/render-worker.ts';
+import {
+  createPublishJobForUser,
+  createRenderJobForUser,
+} from '../../src/lib/render-actions.ts';
 import type { RenderJobInput } from '../../src/lib/render-job-input.ts';
 
 const pool = createPool();
@@ -174,6 +179,66 @@ async function main() {
     'The readiness gate must name the blocked scene.'
   );
 
+  // The render route action must return every blocker and must stop before
+  // credit deduction or job creation.
+  const [profileBefore] = await db.select().from(profiles).where(eq(profiles.uid, uid));
+  const rendersBefore = await db.select().from(renderJobs).where(eq(renderJobs.projectId, project.id));
+  const renderResponse = await createRenderJobForUser({
+    decoded: { uid, email: `${uid}@ci.test` },
+    body: { projectId: project.id, preview: false },
+  });
+  assert.equal(renderResponse.status, 409);
+  const renderBody = (await renderResponse.json()) as {
+    error?: string;
+    blockers?: string[];
+    readiness?: { blockers?: string[] };
+  };
+  assert.deepEqual(renderBody.readiness?.blockers, blocked.blockers);
+  assert.deepEqual(renderBody.blockers, blocked.blockers);
+  for (const blocker of blocked.blockers) {
+    assert.ok(renderBody.error?.includes(blocker), `Render 409 must include: ${blocker}`);
+  }
+  const [profileAfter] = await db.select().from(profiles).where(eq(profiles.uid, uid));
+  assert.equal(profileAfter.creditsRemaining, profileBefore.creditsRemaining);
+  const transactions = await db
+    .select()
+    .from(creditTransactions)
+    .where(eq(creditTransactions.userUid, uid));
+  assert.equal(transactions.length, 0, 'A blocked render must not write a credit transaction.');
+  const rendersAfter = await db.select().from(renderJobs).where(eq(renderJobs.projectId, project.id));
+  assert.equal(rendersAfter.length, rendersBefore.length, 'A blocked render must not create a job.');
+
+  // The publishing route action must use the same readiness contract and must
+  // not create a publishing job for a blocked project.
+  const publishingBefore = await db
+    .select()
+    .from(publishingJobs)
+    .where(eq(publishingJobs.projectId, project.id));
+  const publishResponse = await createPublishJobForUser({
+    decoded: { uid, email: `${uid}@ci.test` },
+    body: { projectId: project.id, platform: 'YouTube Shorts' },
+  });
+  assert.equal(publishResponse.status, 409);
+  const publishBody = (await publishResponse.json()) as {
+    error?: string;
+    blockers?: string[];
+    readiness?: { blockers?: string[] };
+  };
+  assert.deepEqual(publishBody.readiness?.blockers, blocked.blockers);
+  assert.deepEqual(publishBody.blockers, blocked.blockers);
+  for (const blocker of blocked.blockers) {
+    assert.ok(publishBody.error?.includes(blocker), `Publish 409 must include: ${blocker}`);
+  }
+  const publishingAfter = await db
+    .select()
+    .from(publishingJobs)
+    .where(eq(publishingJobs.projectId, project.id));
+  assert.equal(
+    publishingAfter.length,
+    publishingBefore.length,
+    'A blocked publish request must not create a publishing job.'
+  );
+
   // 2. Stale render rejection: the project is not completed, so its old MP4
   // cannot be used for publishing.
   assert.equal(await findCompletedProductionRender(project.id), null);
@@ -302,7 +367,7 @@ async function main() {
   assert.equal(await findCompletedProductionRender(project.id), null);
 
   console.log(
-    'Production flow checks passed: readiness gate, stale render rejection, worker stage updates.'
+    'Production flow checks passed: readiness gate, render/publish 409 with every blocker, no credit deduction, stale render rejection, worker stage updates.'
   );
 }
 
