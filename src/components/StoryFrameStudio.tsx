@@ -349,6 +349,7 @@ export default function StoryFrameStudio() {
       privacyStatus: string;
       publishedUrl?: string | null;
       status: string;
+      errorMessage?: string | null;
       createdAt: string;
     }>
   >([]);
@@ -381,6 +382,7 @@ export default function StoryFrameStudio() {
   const [billingPortalUrl, setBillingPortalUrl] = useState<string | null>(null);
   const [isExportingData, setIsExportingData] = useState(false);
   const [refreshingRenderJobId, setRefreshingRenderJobId] = useState<number | null>(null);
+  const [requeuingPublishingJobId, setRequeuingPublishingJobId] = useState<number | null>(null);
   const [settings, setSettings] = useState<{
     defaultQualityTier: string;
     defaultAspectRatio: string;
@@ -5213,6 +5215,8 @@ export default function StoryFrameStudio() {
                               className={`font-mono text-[11px] ${
                                 pj.status === 'blocked_oauth' || pj.status === 'needs_review'
                                   ? 'text-amber-400'
+                                  : pj.status === 'failed'
+                                  ? 'text-rose-400'
                                   : 'text-emerald-400'
                               }`}
                             >
@@ -5228,6 +5232,52 @@ export default function StoryFrameStudio() {
                               </span>
                             )}
                           </div>
+                          {(pj.status === 'failed' || pj.status === 'blocked_oauth') && (
+                            <button
+                              type="button"
+                              disabled={requeuingPublishingJobId === pj.id}
+                              onClick={async () => {
+                                setRequeuingPublishingJobId(pj.id);
+                                try {
+                                  const res = await fetch('/api/auto-publisher', {
+                                    method: 'POST',
+                                    headers: {
+                                      'Content-Type': 'application/json',
+                                      Authorization: `Bearer ${idToken}`,
+                                    },
+                                    body: JSON.stringify({
+                                      action: 'requeue_publishing_job',
+                                      jobId: pj.id,
+                                    }),
+                                  });
+                                  const data = await res.json().catch(() => ({}));
+                                  if (!res.ok) {
+                                    setActionBanner({
+                                      type: 'error',
+                                      message:
+                                        data.error || 'Failed to requeue publishing job.',
+                                    });
+                                    return;
+                                  }
+                                  await fetchStudioWorkspace(idToken);
+                                  setActionBanner({
+                                    type: 'success',
+                                    message: `Requeued ${pj.platform} post. It will publish on the next worker pass.`,
+                                  });
+                                } catch {
+                                  setActionBanner({
+                                    type: 'error',
+                                    message: 'Failed to requeue publishing job.',
+                                  });
+                                } finally {
+                                  setRequeuingPublishingJobId(null);
+                                }
+                              }}
+                              className="mt-1.5 w-full py-1.5 px-3 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-semibold text-[11px] hover:bg-amber-500/30 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              {requeuingPublishingJobId === pj.id ? 'Requeuing...' : 'Requeue'}
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
