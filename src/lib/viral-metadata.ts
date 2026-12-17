@@ -83,6 +83,7 @@ export interface AutoPublishPlatformResult {
   idempotency_key: string;
   attempts: number;
   error?: string;
+  warnings?: string[];
 }
 
 export interface AutoPublishJob {

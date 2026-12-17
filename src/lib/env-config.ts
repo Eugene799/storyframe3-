@@ -13,8 +13,12 @@ export interface ProviderStatus {
 function isRealSecret(val: string | undefined): boolean {
   if (!val) return false;
   const trimmed = val.trim();
+  const lowered = trimmed.toLowerCase();
   if (
     trimmed === '' ||
+    lowered === 'null' ||
+    lowered === 'undefined' ||
+    lowered === 'none' ||
     trimmed.startsWith('MY_') ||
     trimmed.startsWith('example_') ||
     trimmed === '0000000000000000000000000000000000000000000000000000000000000000'
@@ -169,6 +173,13 @@ export function getServerEnvConfig() {
       apiKey: process.env.COMPOSIO_API_KEY,
       baseUrl: process.env.COMPOSIO_BASE_URL || 'https://backend.composio.dev/api',
       configured: isRealSecret(process.env.COMPOSIO_API_KEY),
+    },
+    neynar: {
+      apiKey: process.env.NEYNAR_API_KEY,
+      signerUuid: process.env.NEYNAR_SIGNER_UUID,
+      configured:
+        isRealSecret(process.env.NEYNAR_API_KEY) &&
+        isRealSecret(process.env.NEYNAR_SIGNER_UUID),
     },
   };
 }
@@ -387,6 +398,21 @@ export function getProviderAuditReport(): ProviderStatus[] {
       blockerReason: cfg.composio.configured
         ? undefined
         : 'COMPOSIO_API_KEY not set; running local verified Creator Toolkit adapter for YouTube, TikTok, Instagram, X, Drive, and Notion/Sheets.',
+    },
+    {
+      id: 'farcaster_neynar',
+      name: 'Farcaster Publishing (Neynar)',
+      category: 'publishing',
+      configured: cfg.neynar.configured,
+      status: cfg.neynar.configured ? 'ACTIVE' : 'FALLBACK_READY',
+      envKeys: ['NEYNAR_API_KEY', 'NEYNAR_SIGNER_UUID'],
+      capabilities: ['Video Cast Publishing', 'Managed Farcaster Signer', 'AI Content Disclosure'],
+      activeModelOrEndpoint: cfg.neynar.configured
+        ? 'api.neynar.com/v2/farcaster/cast'
+        : 'Awaiting Neynar Signer Configuration',
+      blockerReason: cfg.neynar.configured
+        ? undefined
+        : 'NEYNAR_API_KEY and NEYNAR_SIGNER_UUID are not set; Farcaster publishing stays blocked.',
     },
     {
       id: 'resend_notifications',

@@ -1,4 +1,5 @@
 import { drainNextProductionStage, type DrainStageResult } from './production-pipeline.ts';
+import { dispatchAllDueScheduledPublishingJobs } from './auto-publisher.ts';
 
 export interface ProductionWorkerLogEvent {
   message: string;
@@ -66,8 +67,21 @@ export async function runProductionWorker(
         if (options.maxStages && processedStages >= options.maxStages) {
           break;
         }
-        continue;
       }
+
+      // Dispatch due scheduled posts even while the production pipeline is busy.
+      const publishing = await dispatchAllDueScheduledPublishingJobs();
+      if (
+        publishing.dispatchedCount > 0 ||
+        publishing.failedCount > 0 ||
+        publishing.retriedCount > 0
+      ) {
+        log({
+          message: `Scheduled publishing: ${publishing.dispatchedCount} published, ${publishing.retriedCount} retried, ${publishing.failedCount} failed across ${publishing.usersChecked} user(s).`,
+        });
+      }
+
+      if (result.processed) continue;
     } catch (error) {
       log({
         message: `Worker iteration failed: ${

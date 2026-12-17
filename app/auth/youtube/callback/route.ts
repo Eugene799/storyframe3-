@@ -6,16 +6,7 @@ import {
   encryptOAuthToken,
   verifySignedOAuthState,
 } from '@/src/lib/crypto-and-storage.ts';
-import { getServerEnvConfig } from '@/src/lib/env-config.ts';
-
-function resolveCallbackOrigin(req: NextRequest): string {
-  const forwardedHost = req.headers.get('x-forwarded-host') || req.headers.get('host');
-  const forwardedProto = req.headers.get('x-forwarded-proto') || 'https';
-  if (forwardedHost) {
-    return `${forwardedProto}://${forwardedHost}`;
-  }
-  return getServerEnvConfig().appUrl.replace(/\/+$/, '');
-}
+import { fetchYouTubeChannelProfile } from '@/src/lib/youtube-oauth.ts';
 
 function escapeHtml(raw: string): string {
   return raw
@@ -26,6 +17,15 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function serializeForInlineScript(value: string): string {
+  return (JSON.stringify(value) ?? '""')
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 function renderOAuthErrorResponse(
   message: string,
   targetOrigin: string | null,
@@ -33,9 +33,9 @@ function renderOAuthErrorResponse(
 ): Response {
   const safeMsg = escapeHtml(message);
   const postMsgScript = targetOrigin
-    ? `if (window.opener) { window.opener.postMessage({ type: 'OAUTH_AUTH_ERROR', provider: 'youtube', error: ${JSON.stringify(
+    ? `if (window.opener) { window.opener.postMessage({ type: 'OAUTH_AUTH_ERROR', provider: 'youtube', error: ${serializeForInlineScript(
         message
-      )} }, ${JSON.stringify(targetOrigin)}); }`
+      )} }, ${serializeForInlineScript(targetOrigin)}); }`
     : '';
 
   const html = `<!DOCTYPE html>
@@ -91,8 +91,9 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const origin = resolveCallbackOrigin(req);
-  const redirectUri = `${origin}/auth/youtube/callback`;
+  // Use the origin bound into the signed OAuth state so the token exchange
+  // redirect_uri matches the authorization request behind any proxy.
+  const redirectUri = `${verifiedOrigin}/auth/youtube/callback`;
 
   // 2. Strictly require Google OAuth token exchange to succeed before marking channel connected
   let tokenData: {
@@ -114,6 +115,7 @@ export async function GET(req: NextRequest) {
         redirect_uri: redirectUri,
         grant_type: 'authorization_code',
       }),
+      signal: AbortSignal.timeout(15_000),
     });
     tokenData = await tokenResponse.json().catch(() => ({}));
     if (!tokenResponse.ok || !tokenData.access_token) {
@@ -133,13 +135,21 @@ export async function GET(req: NextRequest) {
     );
   }
 
+  const expiresIn = Number(tokenData.expires_in) || 3600;
+  const channelProfile = await fetchYouTubeChannelProfile(tokenData.access_token).catch(
+    () => null
+  );
+  const channelTitle = channelProfile?.title || 'Connected YouTube Channel';
+
   const encryptedToken = encryptOAuthToken(
     JSON.stringify({
       access_token: tokenData.access_token,
       refresh_token: tokenData.refresh_token || null,
-      expires_in: tokenData.expires_in || 3600,
+      expires_in: expiresIn,
+      expiresAt: Date.now() + expiresIn * 1000,
       scope: tokenData.scope || 'youtube.upload youtube.readonly',
       connectedAt: new Date().toISOString(),
+      channelId: channelProfile?.channelId || null,
     })
   );
 
@@ -153,7 +163,7 @@ export async function GET(req: NextRequest) {
       .update(userSettings)
       .set({
         encryptedYoutubeToken: encryptedToken,
-        youtubeChannelTitle: 'Connected YouTube Channel',
+        youtubeChannelTitle: channelTitle,
         updatedAt: new Date(),
       })
       .where(eq(userSettings.userUid, uid));
@@ -163,7 +173,7 @@ export async function GET(req: NextRequest) {
       defaultQualityTier: 'fast_preview',
       defaultAspectRatio: '9:16',
       encryptedYoutubeToken: encryptedToken,
-      youtubeChannelTitle: 'Connected YouTube Channel',
+      youtubeChannelTitle: channelTitle,
     });
   }
 
@@ -180,7 +190,7 @@ export async function GET(req: NextRequest) {
     </div>
     <script>
       if (window.opener) {
-        window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', provider: 'youtube' }, ${JSON.stringify(
+        window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', provider: 'youtube' }, ${serializeForInlineScript(
           verifiedOrigin
         )});
         window.close();

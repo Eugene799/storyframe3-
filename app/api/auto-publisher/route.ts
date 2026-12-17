@@ -17,6 +17,7 @@ import { generateViralMetadataPackage } from '@/src/lib/provider-registry.ts';
 import {
   executeAutoPublishPipeline,
   dispatchDueScheduledPublishingJobs,
+  requeueScheduledPublishingJob,
 } from '@/src/lib/auto-publisher.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { QualityGateError } from '@/src/lib/production-quality-gate.ts';
@@ -38,6 +39,29 @@ export async function POST(req: NextRequest) {
     if (action === 'dispatch_due_jobs') {
       const dispatchSummary = await dispatchDueScheduledPublishingJobs(decoded.uid);
       return NextResponse.json({ dispatchSummary });
+    }
+
+    if (action === 'requeue_publishing_job') {
+      const jobId = Number(body.jobId || 0);
+      if (!Number.isInteger(jobId) || jobId <= 0) {
+        return NextResponse.json({ error: 'jobId is required.' }, { status: 400 });
+      }
+      const result = await requeueScheduledPublishingJob({ jobId, userUid: decoded.uid });
+      if (result.status === 'not_found') {
+        return NextResponse.json(
+          { error: 'Publishing job not found.' },
+          { status: 404 }
+        );
+      }
+      if (result.status === 'invalid_status') {
+        return NextResponse.json(
+          {
+            error: `Only failed or OAuth-blocked jobs can be requeued. Current status: ${result.currentStatus}.`,
+          },
+          { status: 409 }
+        );
+      }
+      return NextResponse.json({ job: result.job });
     }
 
     const title = String(body.title || 'Autonomous Studio Master').trim();
@@ -103,6 +127,10 @@ export async function POST(req: NextRequest) {
 
       const manualReviewMode =
         action === 'approve_review_job' ? false : Boolean(body.manualReviewMode);
+      const privacyStatus =
+        body.privacyStatus === 'private' || body.privacyStatus === 'unlisted'
+          ? body.privacyStatus
+          : 'public';
 
       const { job, dbRecordsCreated } = await executeAutoPublishPipeline({
         projectId,
@@ -117,6 +145,7 @@ export async function POST(req: NextRequest) {
         selectedTitlePattern: body.selectedTitlePattern as TitlePattern | undefined,
         recentPatterns: Array.isArray(body.recentPatterns) ? body.recentPatterns : [],
         skipLiveApis: Boolean(body.skipLiveApis),
+        privacyStatus,
       });
 
       return NextResponse.json({

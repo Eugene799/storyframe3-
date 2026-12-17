@@ -1,12 +1,20 @@
-import { and, eq, inArray, lte } from 'drizzle-orm';
+import { and, desc, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { publishingJobs, userSettings, renderJobs } from '../db/schema.ts';
+import { projects, publishingJobs, userSettings, renderJobs } from '../db/schema.ts';
 import { getServerEnvConfig } from './env-config.ts';
 import {
   decryptOAuthToken,
+  encryptOAuthToken,
+  generateSignedMediaUrl,
   readObjectFromR2OrLocalVault,
   validateSafeExternalUrl,
 } from './crypto-and-storage.ts';
+import {
+  isStoredYouTubeTokenExpired,
+  parseStoredYouTubeOAuthToken,
+  refreshYouTubeAccessToken,
+  type StoredYouTubeOAuthToken,
+} from './youtube-oauth.ts';
 import { type ViralPlan } from './viral-planner.ts';
 import {
   type ViralMetadata,
@@ -40,6 +48,7 @@ export interface PlatformAdapterPublishInput {
   idempotency_key: string;
   scheduled_delay_min: number;
   skip_live_apis?: boolean;
+  privacy_status?: 'public' | 'unlisted' | 'private';
 }
 
 export interface PlatformAdapterPublishOutput {
@@ -48,6 +57,7 @@ export interface PlatformAdapterPublishOutput {
   status: 'published' | 'scheduled_staggered' | 'blocked_oauth' | 'failed';
   ai_label_applied: boolean;
   error?: string;
+  warnings?: string[];
 }
 
 export interface PlatformAdapter {
@@ -57,6 +67,12 @@ export interface PlatformAdapter {
 
 // Exponential backoff schedule: 1m, 5m, 20m
 export const RETRY_BACKOFF_MINUTES = [1, 5, 20] as const;
+
+// Initial scheduled publish attempt plus up to 3 backoff retries.
+const MAX_SCHEDULED_DISPATCH_ATTEMPTS = RETRY_BACKOFF_MINUTES.length + 1;
+
+// A claimed job left in `uploading` longer than this is treated as interrupted.
+const STALE_UPLOADING_CLAIM_MS = 10 * 60 * 1000;
 
 /**
  * Generates staggered post delays (5 to 45 minutes between each platform).
@@ -113,6 +129,153 @@ async function findExistingPublishedIdempotencyRecord(
   };
 }
 
+function normalizePrivacyStatus(raw: unknown): 'public' | 'unlisted' | 'private' {
+  return raw === 'private' || raw === 'unlisted' ? raw : 'public';
+}
+
+function buildYouTubeCaptionMultipart(
+  boundary: string,
+  videoId: string,
+  srt: string
+): Buffer {
+  const metadata = JSON.stringify({
+    snippet: { videoId, language: 'en', name: 'English', isDraft: false },
+  });
+  return Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n`,
+      'utf8'
+    ),
+    Buffer.from(
+      `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+      'utf8'
+    ),
+    Buffer.from(srt, 'utf8'),
+    Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+  ]);
+}
+
+async function uploadYouTubeCaptions(
+  accessToken: string,
+  videoId: string,
+  srt: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!srt.trim()) return { ok: true };
+  const boundary = `storyframe_${Date.now().toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2)}`;
+  try {
+    const body = buildYouTubeCaptionMultipart(boundary, videoId, srt);
+    const res = await fetch(
+      'https://www.googleapis.com/upload/youtube/v3/captions?uploadType=multipart&part=snippet',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+          'Content-Length': String(body.byteLength),
+        },
+        body: new Uint8Array(body),
+        signal: AbortSignal.timeout(20_000),
+      }
+    );
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        error:
+          (errBody as { error?: { message?: string } })?.error?.message ||
+          `YouTube caption upload returned HTTP ${res.status}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'YouTube caption upload failed.',
+    };
+  }
+}
+
+async function uploadYouTubeThumbnail(
+  accessToken: string,
+  videoId: string,
+  thumbnailUrl: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!thumbnailUrl) return { ok: true };
+  try {
+    let bytes: Buffer | null = null;
+    let contentType = 'image/jpeg';
+
+    if (thumbnailUrl.startsWith('data:')) {
+      const match = /^data:([^;]+);base64,(.+)$/i.exec(thumbnailUrl);
+      if (!match) return { ok: false, error: 'Thumbnail data URL is malformed.' };
+      contentType = (match[1] || '').toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        return { ok: false, error: 'Thumbnail data URL must be an image.' };
+      }
+      bytes = Buffer.from(match[2], 'base64');
+    } else {
+      let fetchUrl = thumbnailUrl;
+      if (fetchUrl.startsWith('/')) {
+        const appUrl = getServerEnvConfig().appUrl.replace(/\/+$/, '');
+        fetchUrl = `${appUrl}${fetchUrl}`;
+      }
+      const safeCheck = validateSafeExternalUrl(fetchUrl);
+      if (!safeCheck.valid) {
+        return { ok: false, error: `Thumbnail URL rejected: ${safeCheck.reason}` };
+      }
+      const dl = await fetch(fetchUrl, { signal: AbortSignal.timeout(12_000) });
+      if (!dl.ok) {
+        return { ok: false, error: `Thumbnail download returned HTTP ${dl.status}` };
+      }
+      const headerType = (dl.headers.get('content-type') || 'image/jpeg')
+        .split(';')[0]
+        .trim();
+      contentType = headerType.startsWith('image/') ? headerType : 'image/jpeg';
+      bytes = Buffer.from(await dl.arrayBuffer());
+    }
+
+    if (!bytes || bytes.byteLength === 0) {
+      return { ok: false, error: 'Thumbnail image is empty.' };
+    }
+    if (bytes.byteLength > 2 * 1024 * 1024) {
+      return { ok: false, error: 'Thumbnail exceeds the YouTube 2MB limit.' };
+    }
+
+    const res = await fetch(
+      `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(
+        videoId
+      )}&uploadType=media`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': contentType,
+          'Content-Length': String(bytes.byteLength),
+        },
+        body: new Uint8Array(bytes),
+        signal: AbortSignal.timeout(20_000),
+      }
+    );
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        error:
+          (errBody as { error?: { message?: string } })?.error?.message ||
+          `YouTube thumbnail upload returned HTTP ${res.status}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'YouTube thumbnail upload failed.',
+    };
+  }
+}
+
 /**
  * Attempts a real YouTube Data API v3 upload using the user's decrypted Google OAuth token.
  */
@@ -129,15 +292,11 @@ async function tryDirectYouTubeOAuthUpload(
     return null;
   }
 
-  let accessToken = '';
+  let storedToken: StoredYouTubeOAuthToken;
   try {
-    const raw = decryptOAuthToken(settingsRow.encryptedYoutubeToken);
-    if (raw.startsWith('{')) {
-      const parsed = JSON.parse(raw) as { access_token?: string; refresh_token?: string };
-      accessToken = parsed.access_token || '';
-    } else {
-      accessToken = raw;
-    }
+    storedToken = parseStoredYouTubeOAuthToken(
+      decryptOAuthToken(settingsRow.encryptedYoutubeToken)
+    );
   } catch {
     return {
       post_id: '',
@@ -146,6 +305,40 @@ async function tryDirectYouTubeOAuthUpload(
       ai_label_applied: input.ai_disclosure,
       error: 'Saved YouTube OAuth token could not be decrypted. Reconnect your YouTube channel.',
     };
+  }
+
+  let accessToken = storedToken.access_token || '';
+  const refreshToken = storedToken.refresh_token || '';
+
+  const refreshAndPersist = async (): Promise<boolean> => {
+    if (!refreshToken) return false;
+    const refreshed = await refreshYouTubeAccessToken(refreshToken);
+    if (!refreshed) return false;
+    accessToken = refreshed.accessToken;
+    storedToken = {
+      ...storedToken,
+      access_token: accessToken,
+      expiresAt: refreshed.expiresAt,
+    };
+    try {
+      await db
+        .update(userSettings)
+        .set({
+          encryptedYoutubeToken: encryptOAuthToken(JSON.stringify(storedToken)),
+          updatedAt: new Date(),
+        })
+        .where(eq(userSettings.userUid, input.user_uid));
+    } catch (error) {
+      console.error(
+        'Failed to persist refreshed YouTube OAuth token:',
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+    return true;
+  };
+
+  if ((!accessToken || isStoredYouTubeTokenExpired(storedToken)) && refreshToken) {
+    await refreshAndPersist();
   }
 
   if (!accessToken) {
@@ -180,33 +373,40 @@ async function tryDirectYouTubeOAuthUpload(
   }
 
   try {
-    // Step 1: Initiate YouTube Resumable Upload session
-    const initRes = await fetch(
-      'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json; charset=UTF-8',
-          'X-Upload-Content-Length': String(videoBuffer.byteLength),
-          'X-Upload-Content-Type': 'video/mp4',
-        },
-        signal: AbortSignal.timeout(10000),
-        body: JSON.stringify({
-          snippet: {
-            title: input.title.slice(0, 100),
-            description: input.description.slice(0, 4900),
-            tags: (input.tags || []).slice(0, 15),
-            categoryId: '28',
+    const privacyStatus = normalizePrivacyStatus(input.privacy_status);
+    const initiateResumableUpload = () =>
+      fetch(
+        'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json; charset=UTF-8',
+            'X-Upload-Content-Length': String(videoBuffer.byteLength),
+            'X-Upload-Content-Type': 'video/mp4',
           },
-          status: {
-            privacyStatus: 'private',
-            selfDeclaredMadeForKids: false,
-            containsSyntheticMedia: input.ai_disclosure,
-          },
-        }),
-      }
-    );
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            snippet: {
+              title: input.title.slice(0, 100),
+              description: input.description.slice(0, 4900),
+              tags: (input.tags || []).slice(0, 15),
+              categoryId: '28',
+            },
+            status: {
+              privacyStatus,
+              selfDeclaredMadeForKids: false,
+              containsSyntheticMedia: input.ai_disclosure,
+            },
+          }),
+        }
+      );
+
+    // Step 1: Initiate YouTube Resumable Upload session (refresh once on auth failure)
+    let initRes = await initiateResumableUpload();
+    if ((initRes.status === 401 || initRes.status === 403) && (await refreshAndPersist())) {
+      initRes = await initiateResumableUpload();
+    }
 
     const uploadLocation = initRes.headers.get('location');
     if (!initRes.ok || !uploadLocation) {
@@ -228,7 +428,7 @@ async function tryDirectYouTubeOAuthUpload(
         'Content-Type': 'video/mp4',
         'Content-Length': String(videoBuffer.byteLength),
       },
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(300_000),
       body: new Uint8Array(videoBuffer),
     });
 
@@ -243,11 +443,33 @@ async function tryDirectYouTubeOAuthUpload(
       };
     }
 
+    const videoId = String(videoData.id);
+    const warnings: string[] = [];
+
+    // Step 3: Upload SRT captions and custom thumbnail (non-fatal warnings on failure)
+    const captionResult = await uploadYouTubeCaptions(
+      accessToken,
+      videoId,
+      input.subtitles_srt || ''
+    );
+    if (!captionResult.ok) {
+      warnings.push(`Captions not uploaded: ${captionResult.error || 'unknown error'}`);
+    }
+    const thumbnailResult = await uploadYouTubeThumbnail(
+      accessToken,
+      videoId,
+      input.thumbnail_url || ''
+    );
+    if (!thumbnailResult.ok) {
+      warnings.push(`Thumbnail not uploaded: ${thumbnailResult.error || 'unknown error'}`);
+    }
+
     return {
-      post_id: String(videoData.id),
-      url: `https://www.youtube.com/watch?v=${videoData.id}`,
+      post_id: videoId,
+      url: `https://www.youtube.com/watch?v=${videoId}`,
       status: 'published',
       ai_label_applied: input.ai_disclosure,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   } catch (err) {
     return {
@@ -443,13 +665,114 @@ export const xAdapter: PlatformAdapter = {
 export const farcasterAdapter: PlatformAdapter = {
   platform: 'farcaster',
   async publish(input: PlatformAdapterPublishInput): Promise<PlatformAdapterPublishOutput> {
-    return {
-      post_id: '',
-      url: '',
-      status: 'blocked_oauth',
-      ai_label_applied: input.ai_disclosure,
-      error: 'Connect a Farcaster (Neynar) signer account to publish casts live.',
-    };
+    if (input.skip_live_apis) {
+      return {
+        post_id: '',
+        url: '',
+        status: 'blocked_oauth',
+        ai_label_applied: false,
+        error: 'Live publishing skipped for Farcaster.',
+      };
+    }
+
+    const cfg = getServerEnvConfig();
+    const neynarApiKey = (cfg.neynar.apiKey || '').trim();
+    const neynarSignerUuid = (cfg.neynar.signerUuid || '').trim();
+    if (!cfg.neynar.configured || !neynarApiKey || !neynarSignerUuid) {
+      return {
+        post_id: '',
+        url: '',
+        status: 'blocked_oauth',
+        ai_label_applied: false,
+        error:
+          'Farcaster publishing is not configured. Set NEYNAR_API_KEY and NEYNAR_SIGNER_UUID to publish casts.',
+      };
+    }
+    if (!input.video_url) {
+      return {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: false,
+        error: 'Compile a Master MP4 render first before publishing to Farcaster.',
+      };
+    }
+    const safeVideoUrl = validateSafeExternalUrl(input.video_url);
+    if (!safeVideoUrl.valid) {
+      return {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: false,
+        error: `Farcaster video URL rejected: ${safeVideoUrl.reason || 'invalid URL'}`,
+      };
+    }
+
+    const disclosure = input.ai_disclosure ? '\n\nAI-generated with StoryFrame AI.' : '';
+    const bodyText = [input.title, input.description, (input.hashtags || []).join(' ')]
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+    // Always keep the AI disclosure inside the cast length limit.
+    const text = `${bodyText.slice(0, Math.max(0, 1000 - disclosure.length)).trimEnd()}${disclosure}`;
+
+    try {
+      const res = await fetch('https://api.neynar.com/v2/farcaster/cast', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': neynarApiKey,
+        },
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({
+          signer_uuid: neynarSignerUuid,
+          text,
+          embeds: [{ url: input.video_url }],
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        cast?: { hash?: string; author?: { username?: string } };
+        message?: string;
+      };
+      if (!res.ok || !data.cast?.hash) {
+        const credentialsRejected = res.status === 401 || res.status === 403;
+        return {
+          post_id: '',
+          url: '',
+          status: credentialsRejected ? 'blocked_oauth' : 'failed',
+          ai_label_applied: false,
+          error:
+            data.message ||
+            (credentialsRejected
+              ? `Neynar rejected the Farcaster credentials (HTTP ${res.status}). Check NEYNAR_API_KEY and NEYNAR_SIGNER_UUID.`
+              : res.ok
+              ? 'Neynar returned a response without a cast hash.'
+              : `Neynar cast API returned HTTP ${res.status}`),
+        };
+      }
+      const hash = String(data.cast.hash);
+      const username = data.cast.author?.username;
+      const url = username
+        ? `https://warpcast.com/${username}/${hash.slice(0, 10)}`
+        : `https://warpcast.com/~/conversations/${hash}`;
+      return {
+        post_id: hash,
+        url,
+        status: 'published',
+        ai_label_applied: false,
+      };
+    } catch (err) {
+      return {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: false,
+        error:
+          err instanceof Error
+            ? `Farcaster cast publishing failed: ${err.message}`
+            : 'Farcaster cast publishing failed.',
+      };
+    }
   },
 };
 
@@ -487,6 +810,7 @@ export async function executeAutoPublishPipeline(params: {
   selectedTitlePattern?: TitlePattern;
   recentPatterns?: TitlePattern[];
   skipLiveApis?: boolean;
+  privacyStatus?: 'public' | 'unlisted' | 'private';
 }): Promise<{ job: AutoPublishJob; dbRecordsCreated: number }> {
   await assertProjectQualityGate(params.projectId);
   const jobId = `pubjob_${params.projectId}_${Date.now()}`;
@@ -496,13 +820,16 @@ export async function executeAutoPublishPipeline(params: {
       : ['youtube', 'youtube_shorts', 'tiktok', 'instagram_reels', 'x', 'farcaster'];
   const manualReviewMode = Boolean(params.manualReviewMode);
   const aiDisclosureEnabled = params.aiDisclosureEnabled !== false;
+  const privacyStatus = normalizePrivacyStatus(params.privacyStatus);
 
   // Resolve latest compiled MP4 object key for this project (if rendered)
-  const latestRenders = await db
+  const [latestRenderRow] = await db
     .select()
     .from(renderJobs)
-    .where(and(eq(renderJobs.projectId, params.projectId), eq(renderJobs.status, 'completed')));
-  const latestRender = latestRenders[latestRenders.length - 1] || null;
+    .where(and(eq(renderJobs.projectId, params.projectId), eq(renderJobs.status, 'completed')))
+    .orderBy(desc(renderJobs.createdAt))
+    .limit(1);
+  const latestRender = latestRenderRow || null;
   const resolvedVideoUrl = params.videoUrl || latestRender?.outputUrl || '';
 
   // Step 2: Run Viral Metadata Writer (or validate provided metadata)
@@ -613,6 +940,22 @@ export async function executeAutoPublishPipeline(params: {
       const scheduledTimestamp = new Date(Date.now() + delayMin * 60000);
       const idempotencyKey = `sf_idem_u${params.userUid.slice(0, 8)}_p${params.projectId}_${platformId}_${Buffer.from(platformMeta.title).toString('hex').slice(0, 8)}`;
 
+      // Stagger later platforms instead of posting everything at once.
+      if (delayMin > 0) {
+        return {
+          platform: platformId,
+          status: 'scheduled_staggered',
+          post_id: '',
+          url: '',
+          published_at: scheduledTimestamp.toISOString(),
+          scheduled_delay_min: delayMin,
+          title_pattern_used: winningPattern,
+          ai_label_applied: aiDisclosureEnabled,
+          idempotency_key: idempotencyKey,
+          attempts: 0,
+        };
+      }
+
       const { output, attempts } = await executeAdapterWithRetryAndIdempotency(adapter, {
         user_uid: params.userUid,
         project_id: params.projectId,
@@ -628,6 +971,7 @@ export async function executeAutoPublishPipeline(params: {
         idempotency_key: idempotencyKey,
         scheduled_delay_min: delayMin,
         skip_live_apis: params.skipLiveApis,
+        privacy_status: privacyStatus,
       });
 
       return {
@@ -642,6 +986,7 @@ export async function executeAutoPublishPipeline(params: {
         idempotency_key: idempotencyKey,
         attempts,
         error: output.error,
+        warnings: output.warnings,
       };
     })
   );
@@ -701,8 +1046,16 @@ export async function executeAutoPublishPipeline(params: {
         hashtags: platformMeta?.hashtags || [],
         chapters: platformMeta?.chapters || [],
         check_scores: metadata.check.scores,
+        warnings: r.warnings || [],
+        // Payload needed when a scheduled job is dispatched later by the worker.
+        video_url: resolvedVideoUrl,
+        r2_object_key: latestRender?.r2ObjectKey || null,
+        thumbnail_url: params.thumbnailUrl,
+        subtitles_srt: subtitlesSrt,
+        privacy_status: privacyStatus,
+        skip_live_apis: Boolean(params.skipLiveApis),
       },
-      privacyStatus: 'public',
+      privacyStatus,
       scheduledAt: new Date(r.published_at),
       publishedUrl: r.url || null,
       status: dbStatus,
@@ -738,14 +1091,298 @@ export async function executeAutoPublishPipeline(params: {
   };
 }
 
+type ScheduledPublishMeta = {
+  platform_id?: ViralPlatformId;
+  tags?: string[];
+  hashtags?: string[];
+  ai_label_applied?: boolean;
+  r2_object_key?: string | null;
+  video_url?: string;
+  thumbnail_url?: string;
+  subtitles_srt?: string;
+  privacy_status?: 'public' | 'unlisted' | 'private';
+  skip_live_apis?: boolean;
+  dispatch_attempts?: number;
+  dispatch_claimed_at?: string;
+  dispatch_last_error?: string;
+  dispatch_next_retry_at?: string;
+  post_id?: string;
+  warnings?: string[];
+} & Record<string, unknown>;
+
+const PLATFORM_ID_BY_DISPLAY_NAME: Record<string, ViralPlatformId> = {
+  youtube: 'youtube',
+  'youtube shorts': 'youtube_shorts',
+  tiktok: 'tiktok',
+  'instagram reels': 'instagram_reels',
+  x: 'x',
+  'x (twitter)': 'x',
+  twitter: 'x',
+  farcaster: 'farcaster',
+};
+
+function normalizeScheduledMeta(raw: unknown): ScheduledPublishMeta {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return { ...(raw as Record<string, unknown>) } as ScheduledPublishMeta;
+  }
+  return {};
+}
+
+function resolveScheduledPlatformId(
+  meta: ScheduledPublishMeta,
+  platformLabel: string
+): ViralPlatformId | null {
+  const raw = meta.platform_id;
+  if (
+    typeof raw === 'string' &&
+    Object.prototype.hasOwnProperty.call(PLATFORM_ADAPTER_REGISTRY, raw)
+  ) {
+    return raw as ViralPlatformId;
+  }
+  const normalizedLabel = platformLabel.trim().toLowerCase();
+  return PLATFORM_ID_BY_DISPLAY_NAME[normalizedLabel] || null;
+}
+
+async function resolveScheduledVideoUrl(meta: ScheduledPublishMeta): Promise<string> {
+  if (meta.r2_object_key) {
+    try {
+      const signed = await generateSignedMediaUrl({
+        objectKey: meta.r2_object_key,
+        operation: 'get',
+        contentType: 'video/mp4',
+        expiresInSec: 3600,
+      });
+      const appUrl = getServerEnvConfig().appUrl.replace(/\/+$/, '');
+      return signed.signedUrl.startsWith('/') ? `${appUrl}${signed.signedUrl}` : signed.signedUrl;
+    } catch {
+      // Fall through to the stored video URL when fresh signing is unavailable.
+    }
+  }
+  return typeof meta.video_url === 'string' ? meta.video_url : '';
+}
+
+function buildDispatchTags(
+  meta: ScheduledPublishMeta,
+  attempts: number,
+  errorMessage: string,
+  nextRetryAt: Date | null
+): ScheduledPublishMeta {
+  const nextMeta: ScheduledPublishMeta = {
+    ...meta,
+    dispatch_attempts: attempts,
+    dispatch_last_error: errorMessage,
+  };
+  delete nextMeta.dispatch_claimed_at;
+  if (nextRetryAt) {
+    nextMeta.dispatch_next_retry_at = nextRetryAt.toISOString();
+  } else {
+    delete nextMeta.dispatch_next_retry_at;
+  }
+  return nextMeta;
+}
+
+/**
+ * Matches the exact `uploading` claim token in `tagsJson.dispatch_claimed_at`.
+ * Old workers can only write back while their own claim is still current.
+ */
+function matchesUploadClaim(expectedClaimedAt: string | null) {
+  return and(
+    eq(publishingJobs.status, 'uploading'),
+    sql`${publishingJobs.tagsJson}->>'dispatch_claimed_at' is not distinct from ${expectedClaimedAt}`
+  );
+}
+
+async function markScheduledDispatchFailure(
+  jobId: number,
+  meta: ScheduledPublishMeta,
+  attempts: number,
+  errorMessage: string,
+  expectedClaimedAt?: string | null
+): Promise<'retry_scheduled' | 'failed' | 'skipped'> {
+  const shouldRetry = attempts < MAX_SCHEDULED_DISPATCH_ATTEMPTS;
+  const retryDelayMinutes = shouldRetry
+    ? RETRY_BACKOFF_MINUTES[Math.min(attempts - 1, RETRY_BACKOFF_MINUTES.length - 1)]
+    : 0;
+  const nextRetryAt = shouldRetry ? new Date(Date.now() + retryDelayMinutes * 60_000) : null;
+  const nextMeta = buildDispatchTags(meta, attempts, errorMessage, nextRetryAt);
+  const guard =
+    expectedClaimedAt === undefined
+      ? inArray(publishingJobs.status, ['scheduled', 'uploading'])
+      : matchesUploadClaim(expectedClaimedAt);
+
+  const updatedRows = await db
+    .update(publishingJobs)
+    .set({
+      status: shouldRetry ? 'scheduled' : 'failed',
+      scheduledAt: nextRetryAt,
+      errorMessage: shouldRetry
+        ? `Attempt ${attempts}/${MAX_SCHEDULED_DISPATCH_ATTEMPTS} failed. Retry in ${retryDelayMinutes} minute(s): ${errorMessage}`
+        : errorMessage,
+      tagsJson: nextMeta,
+    })
+    .where(and(eq(publishingJobs.id, jobId), guard))
+    .returning({ id: publishingJobs.id });
+
+  if (updatedRows.length === 0) return 'skipped';
+  return shouldRetry ? 'retry_scheduled' : 'failed';
+}
+
+async function markScheduledDispatchBlocked(
+  jobId: number,
+  meta: ScheduledPublishMeta,
+  attempts: number,
+  errorMessage: string,
+  expectedClaimedAt: string | null
+): Promise<boolean> {
+  const nextMeta = buildDispatchTags(meta, attempts, errorMessage, null);
+  const updatedRows = await db
+    .update(publishingJobs)
+    .set({
+      status: 'blocked_oauth',
+      scheduledAt: null,
+      errorMessage,
+      tagsJson: nextMeta,
+    })
+    .where(and(eq(publishingJobs.id, jobId), matchesUploadClaim(expectedClaimedAt)))
+    .returning({ id: publishingJobs.id });
+  return updatedRows.length > 0;
+}
+
+/**
+ * Recovers scheduled jobs stuck in `uploading` after a worker crash or restart.
+ */
+async function recoverStaleUploadingPublishingJobs(
+  userUid: string
+): Promise<{ retriedCount: number; failedCount: number }> {
+  const uploadingJobs = await db
+    .select()
+    .from(publishingJobs)
+    .where(and(eq(publishingJobs.userUid, userUid), eq(publishingJobs.status, 'uploading')));
+
+  let retriedCount = 0;
+  let failedCount = 0;
+  const now = Date.now();
+
+  for (const row of uploadingJobs) {
+    const meta = normalizeScheduledMeta(row.tagsJson);
+    const claimedAtMs =
+      typeof meta.dispatch_claimed_at === 'string'
+        ? Date.parse(meta.dispatch_claimed_at)
+        : Number.NaN;
+    if (Number.isFinite(claimedAtMs) && now - claimedAtMs < STALE_UPLOADING_CLAIM_MS) {
+      continue;
+    }
+
+    const attempts = Math.max(1, Number(meta.dispatch_attempts) || 1);
+    const outcome = await markScheduledDispatchFailure(
+      row.id,
+      meta,
+      attempts,
+      'The previous publish attempt did not finish. The job was recovered.',
+      typeof meta.dispatch_claimed_at === 'string' ? meta.dispatch_claimed_at : null
+    );
+    if (outcome === 'retry_scheduled') retriedCount++;
+    else if (outcome === 'failed') failedCount++;
+  }
+
+  return { retriedCount, failedCount };
+}
+
+export type RequeueScheduledJobResult =
+  | { status: 'requeued'; job: typeof publishingJobs.$inferSelect }
+  | { status: 'not_found' }
+  | { status: 'invalid_status'; currentStatus: string };
+
+/**
+ * Requeues a failed or OAuth-blocked publishing job owned by the given user.
+ * Resets the dispatch retry count so the job gets a fresh set of attempts.
+ */
+export async function requeueScheduledPublishingJob(params: {
+  jobId: number;
+  userUid: string;
+}): Promise<RequeueScheduledJobResult> {
+  if (!Number.isInteger(params.jobId) || params.jobId <= 0 || !params.userUid) {
+    return { status: 'not_found' };
+  }
+
+  const [ownedRow] = await db
+    .select({ job: publishingJobs })
+    .from(publishingJobs)
+    .innerJoin(projects, eq(projects.id, publishingJobs.projectId))
+    .where(
+      and(
+        eq(publishingJobs.id, params.jobId),
+        eq(publishingJobs.userUid, params.userUid),
+        eq(projects.userUid, params.userUid)
+      )
+    )
+    .limit(1);
+
+  if (!ownedRow) {
+    return { status: 'not_found' };
+  }
+
+  const current = ownedRow.job;
+  if (current.status !== 'failed' && current.status !== 'blocked_oauth') {
+    return { status: 'invalid_status', currentStatus: current.status };
+  }
+
+  const meta = normalizeScheduledMeta(current.tagsJson);
+  const requeuedMeta: ScheduledPublishMeta = { ...meta, dispatch_attempts: 0 };
+  delete requeuedMeta.dispatch_claimed_at;
+  delete requeuedMeta.dispatch_last_error;
+  delete requeuedMeta.dispatch_next_retry_at;
+
+  const [requeued] = await db
+    .update(publishingJobs)
+    .set({
+      status: 'scheduled',
+      scheduledAt: new Date(),
+      errorMessage: null,
+      tagsJson: requeuedMeta,
+    })
+    .where(
+      and(
+        eq(publishingJobs.id, params.jobId),
+        eq(publishingJobs.userUid, params.userUid),
+        inArray(publishingJobs.status, ['failed', 'blocked_oauth'])
+      )
+    )
+    .returning();
+
+  if (!requeued) {
+    const [latest] = await db
+      .select({ status: publishingJobs.status })
+      .from(publishingJobs)
+      .where(
+        and(
+          eq(publishingJobs.id, params.jobId),
+          eq(publishingJobs.userUid, params.userUid)
+        )
+      )
+      .limit(1);
+    return latest
+      ? { status: 'invalid_status', currentStatus: latest.status }
+      : { status: 'not_found' };
+  }
+
+  return { status: 'requeued', job: requeued };
+}
+
 /**
  * Dispatches any scheduled publishing jobs whose `scheduledAt <= NOW()` for a given user.
+ * Claims each job atomically, isolates job errors, and retries transient failures with backoff.
  */
 export async function dispatchDueScheduledPublishingJobs(userUid: string): Promise<{
   checkedCount: number;
   dispatchedCount: number;
   failedCount: number;
+  retriedCount: number;
 }> {
+  const recovered = await recoverStaleUploadingPublishingJobs(userUid);
+  let failedCount = recovered.failedCount;
+  let retriedCount = recovered.retriedCount;
+
   const dueJobs = await db
     .select()
     .from(publishingJobs)
@@ -758,63 +1395,174 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
     );
 
   let dispatchedCount = 0;
-  let failedCount = 0;
 
   for (const row of dueJobs) {
-    const qualityGate = await evaluateProjectQualityGate(row.projectId);
-    if (!qualityGate.passed) {
-      failedCount++;
-      await db
-        .update(publishingJobs)
-        .set({ status: 'failed', errorMessage: qualityGateErrorMessage(qualityGate) })
-        .where(eq(publishingJobs.id, row.id));
-      continue;
-    }
+    const meta = normalizeScheduledMeta(row.tagsJson);
+    try {
+      const qualityGate = await evaluateProjectQualityGate(row.projectId);
+      if (!qualityGate.passed) {
+        const updatedRows = await db
+          .update(publishingJobs)
+          .set({
+            status: 'failed',
+            scheduledAt: null,
+            errorMessage: qualityGateErrorMessage(qualityGate),
+          })
+          .where(
+            and(eq(publishingJobs.id, row.id), eq(publishingJobs.status, 'scheduled'))
+          )
+          .returning({ id: publishingJobs.id });
+        if (updatedRows.length > 0) failedCount++;
+        continue;
+      }
 
-    const meta = (row.tagsJson || {}) as {
-      platform_id?: ViralPlatformId;
-      tags?: string[];
-      hashtags?: string[];
-      ai_label_applied?: boolean;
-    };
-    const platformId = meta.platform_id || 'youtube';
-    const adapter = PLATFORM_ADAPTER_REGISTRY[platformId];
-    if (!adapter) continue;
+      const platformId = resolveScheduledPlatformId(meta, row.platform);
+      if (!platformId) {
+        const updatedRows = await db
+          .update(publishingJobs)
+          .set({
+            status: 'failed',
+            scheduledAt: null,
+            errorMessage: `Scheduled publish failed: unsupported platform "${row.platform}".`,
+          })
+          .where(
+            and(eq(publishingJobs.id, row.id), eq(publishingJobs.status, 'scheduled'))
+          )
+          .returning({ id: publishingJobs.id });
+        if (updatedRows.length > 0) failedCount++;
+        continue;
+      }
 
-    const output = await adapter.publish({
-      user_uid: userUid,
-      project_id: row.projectId,
-      video_url: '',
-      thumbnail_url: '',
-      title: row.title,
-      description: row.description,
-      tags: meta.tags,
-      hashtags: meta.hashtags,
-      subtitles_srt: '',
-      ai_disclosure: meta.ai_label_applied !== false,
-      idempotency_key: row.idempotencyKey || `due_${row.id}`,
-      scheduled_delay_min: 0,
-    });
+      const adapter = PLATFORM_ADAPTER_REGISTRY[platformId];
+      const previousAttempts = Number(meta.dispatch_attempts) || 0;
+      const attempt = previousAttempts + 1;
+      const claimedMeta: ScheduledPublishMeta = {
+        ...meta,
+        platform_id: platformId,
+        dispatch_attempts: attempt,
+        dispatch_claimed_at: new Date().toISOString(),
+      };
 
-    if (output.status === 'published') {
-      dispatchedCount++;
-      await db
+      const claimedRows = await db
         .update(publishingJobs)
-        .set({
-          status: 'published',
-          publishedUrl: output.url || null,
-          errorMessage: null,
-        })
-        .where(eq(publishingJobs.id, row.id));
-    } else {
-      failedCount++;
-      await db
-        .update(publishingJobs)
-        .set({
-          status: output.status === 'blocked_oauth' ? 'blocked_oauth' : 'failed',
-          errorMessage: output.error || 'Scheduled publish failed.',
-        })
-        .where(eq(publishingJobs.id, row.id));
+        .set({ status: 'uploading', tagsJson: claimedMeta })
+        .where(
+          and(eq(publishingJobs.id, row.id), eq(publishingJobs.status, 'scheduled'))
+        )
+        .returning({ id: publishingJobs.id });
+      if (claimedRows.length === 0) continue;
+      const claimToken = claimedMeta.dispatch_claimed_at as string;
+
+      let output: PlatformAdapterPublishOutput;
+      try {
+        const videoUrl = await resolveScheduledVideoUrl(claimedMeta);
+        output = await adapter.publish({
+          user_uid: userUid,
+          project_id: row.projectId,
+          video_url: videoUrl,
+          r2_object_key: meta.r2_object_key || null,
+          thumbnail_url: typeof meta.thumbnail_url === 'string' ? meta.thumbnail_url : '',
+          title: row.title,
+          description: row.description,
+          tags: Array.isArray(meta.tags) ? meta.tags : undefined,
+          hashtags: Array.isArray(meta.hashtags) ? meta.hashtags : undefined,
+          subtitles_srt: typeof meta.subtitles_srt === 'string' ? meta.subtitles_srt : '',
+          ai_disclosure: meta.ai_label_applied !== false,
+          idempotency_key: row.idempotencyKey || `due_${row.id}`,
+          scheduled_delay_min: 0,
+          privacy_status: normalizePrivacyStatus(meta.privacy_status ?? row.privacyStatus),
+          skip_live_apis: meta.skip_live_apis === true,
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Scheduled publish failed with an unknown error.';
+        const outcome = await markScheduledDispatchFailure(
+          row.id,
+          claimedMeta,
+          attempt,
+          message,
+          claimToken
+        );
+        if (outcome === 'retry_scheduled') retriedCount++;
+        else if (outcome === 'failed') failedCount++;
+        continue;
+      }
+
+      if (output.status === 'published') {
+        const publishedMeta: ScheduledPublishMeta = {
+          ...claimedMeta,
+          post_id: output.post_id || '',
+          warnings: output.warnings || [],
+        };
+        delete publishedMeta.dispatch_claimed_at;
+        delete publishedMeta.dispatch_last_error;
+        delete publishedMeta.dispatch_next_retry_at;
+        const updatedRows = await db
+          .update(publishingJobs)
+          .set({
+            status: 'published',
+            publishedUrl: output.url || null,
+            errorMessage: null,
+            tagsJson: publishedMeta,
+          })
+          .where(and(eq(publishingJobs.id, row.id), matchesUploadClaim(claimToken)))
+          .returning({ id: publishingJobs.id });
+        if (updatedRows.length > 0) dispatchedCount++;
+      } else if (output.status === 'blocked_oauth') {
+        const blocked = await markScheduledDispatchBlocked(
+          row.id,
+          claimedMeta,
+          attempt,
+          output.error || 'Platform authorization is required before publishing.',
+          claimToken
+        );
+        if (blocked) failedCount++;
+      } else {
+        const outcome = await markScheduledDispatchFailure(
+          row.id,
+          claimedMeta,
+          attempt,
+          output.error || 'Scheduled publish failed.',
+          claimToken
+        );
+        if (outcome === 'retry_scheduled') retriedCount++;
+        else if (outcome === 'failed') failedCount++;
+      }
+    } catch (err) {
+      // Keep one bad job from blocking other due jobs or users.
+      const message =
+        err instanceof Error ? err.message : 'Scheduled publish failed with an unknown error.';
+      try {
+        const [current] = await db
+          .select()
+          .from(publishingJobs)
+          .where(eq(publishingJobs.id, row.id))
+          .limit(1);
+        if (!current || (current.status !== 'scheduled' && current.status !== 'uploading')) {
+          continue;
+        }
+        const currentMeta = normalizeScheduledMeta(current.tagsJson);
+        const recordedAttempts = Number(currentMeta.dispatch_attempts) || 0;
+        const attempt =
+          current.status === 'uploading'
+            ? Math.max(1, recordedAttempts)
+            : recordedAttempts + 1;
+        const outcome = await markScheduledDispatchFailure(
+          row.id,
+          currentMeta,
+          attempt,
+          message,
+          current.status === 'uploading'
+            ? typeof currentMeta.dispatch_claimed_at === 'string'
+              ? currentMeta.dispatch_claimed_at
+              : null
+            : undefined
+        );
+        if (outcome === 'retry_scheduled') retriedCount++;
+        else if (outcome === 'failed') failedCount++;
+      } catch {
+        failedCount++;
+      }
     }
   }
 
@@ -822,5 +1570,50 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
     checkedCount: dueJobs.length,
     dispatchedCount,
     failedCount,
+    retriedCount,
   };
+}
+
+/**
+ * Dispatches due scheduled publishing jobs for every user. Used by the background worker.
+ */
+export async function dispatchAllDueScheduledPublishingJobs(): Promise<{
+  usersChecked: number;
+  dispatchedCount: number;
+  failedCount: number;
+  retriedCount: number;
+}> {
+  const dueUsers = await db
+    .selectDistinct({ userUid: publishingJobs.userUid })
+    .from(publishingJobs)
+    .where(
+      or(
+        and(
+          eq(publishingJobs.status, 'scheduled'),
+          lte(publishingJobs.scheduledAt, new Date())
+        ),
+        eq(publishingJobs.status, 'uploading')
+      )
+    )
+    .limit(100);
+
+  let dispatchedCount = 0;
+  let failedCount = 0;
+  let retriedCount = 0;
+  for (const row of dueUsers) {
+    try {
+      const summary = await dispatchDueScheduledPublishingJobs(row.userUid);
+      dispatchedCount += summary.dispatchedCount;
+      failedCount += summary.failedCount;
+      retriedCount += summary.retriedCount;
+    } catch (error) {
+      // Continue dispatching other users even if one user's queue fails.
+      console.error(
+        `[auto-publisher] Scheduled dispatch failed for user ${row.userUid}:`,
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+  }
+
+  return { usersChecked: dueUsers.length, dispatchedCount, failedCount, retriedCount };
 }
