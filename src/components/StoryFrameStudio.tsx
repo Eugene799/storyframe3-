@@ -10,6 +10,7 @@ import CinemaMotionPlayer from './CinemaMotionPlayer.tsx';
 import InVideoProSuitePanel, {
   CLIENT_DEFAULT_STUDIO_BRAND_KIT,
 } from './InVideoProSuitePanel.tsx';
+import StudioOperationsPanel from './StudioOperationsPanel.tsx';
 import WelcomeLandingPage from './WelcomeLandingPage.tsx';
 import DiscoverIdeasWorkspace, {
   type DiscoverIdeaCreateHandoff,
@@ -50,6 +51,7 @@ import {
   ArrowRight,
   Download,
   ShieldCheck,
+  Activity,
 } from 'lucide-react';
 
 import {
@@ -94,6 +96,7 @@ import {
 
 type StudioTab =
   | 'dashboard'
+  | 'production_ops'
   | 'discover_ideas'
   | 'create_video'
   | 'image_generator'
@@ -1638,6 +1641,7 @@ export default function StoryFrameStudio() {
 
   const sidebarItems: Array<{ id: StudioTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'production_ops', label: 'Production Ops', icon: Activity },
     { id: 'discover_ideas', label: 'Discover Ideas', icon: Compass },
     { id: 'create_video', label: 'Create Video', icon: Clapperboard },
     { id: 'image_generator', label: 'Image Generator', icon: ImageIcon },
@@ -1784,7 +1788,7 @@ export default function StoryFrameStudio() {
         <aside className="w-full lg:w-64 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/50 p-4 flex flex-col justify-between shrink-0">
           <div className="space-y-1">
             <div className="px-2.5 pb-2 text-xs font-medium text-slate-400">
-              Studio Workspaces (14 Modules)
+              Studio Workspaces (15 Modules)
             </div>
             <div className="flex lg:flex-col gap-1 overflow-x-auto pb-2 lg:pb-0">
               {sidebarItems.map((item) => {
@@ -1932,6 +1936,24 @@ export default function StoryFrameStudio() {
                 Close
               </button>
             </div>
+          )}
+
+          {activeTab === 'production_ops' && (
+            <StudioOperationsPanel
+              idToken={idToken}
+              activeProjectId={
+                activeProject && activeProject.id !== 100 ? activeProject.id : null
+              }
+              activeProjectTitle={
+                activeProject && activeProject.id !== 100
+                  ? activeProject.title
+                  : STORYFRAME_60S_SHOWCASE_TITLE
+              }
+              onRefreshWorkspace={async () => {
+                await fetchStudioWorkspace(idToken);
+              }}
+              onShowBanner={(type, message) => setActionBanner({ type, message })}
+            />
           )}
 
           {/* PAGE 1: DASHBOARD */}

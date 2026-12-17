@@ -256,9 +256,292 @@ CREATE TABLE stripe_webhook_events (
   credits_delta integer DEFAULT 0 NOT NULL,
   processed_at timestamp DEFAULT now() NOT NULL
 );
+
+CREATE TABLE studio_brand_kits (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  name text NOT NULL,
+  brand_kit_json jsonb NOT NULL,
+  is_default boolean DEFAULT false NOT NULL,
+  created_at timestamp DEFAULT now() NOT NULL,
+  updated_at timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE studio_style_references (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  name text NOT NULL,
+  description text DEFAULT '' NOT NULL,
+  reference_image_url text,
+  visual_style_prompt text DEFAULT '' NOT NULL,
+  color_palette_json jsonb,
+  is_default boolean DEFAULT false NOT NULL,
+  created_at timestamp DEFAULT now() NOT NULL,
+  updated_at timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE studio_voice_presets (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  name text NOT NULL,
+  voice_name text NOT NULL,
+  style_prompt text DEFAULT '' NOT NULL,
+  voice_profile_json jsonb,
+  is_default boolean DEFAULT false NOT NULL,
+  created_at timestamp DEFAULT now() NOT NULL,
+  updated_at timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE publishing_presets (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  name text NOT NULL,
+  platform text NOT NULL,
+  aspect_ratio text NOT NULL,
+  resolution text NOT NULL,
+  captions_enabled boolean DEFAULT true NOT NULL,
+  caption_style text DEFAULT 'kinetic_bold' NOT NULL,
+  thumbnail_strategy text DEFAULT 'lead_frame' NOT NULL,
+  metadata_template_json jsonb,
+  compliance_checklist_json jsonb,
+  created_at timestamp DEFAULT now() NOT NULL,
+  updated_at timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE review_items (
+  id serial PRIMARY KEY,
+  project_id integer NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  target_type text NOT NULL,
+  target_id integer,
+  status text DEFAULT 'pending_review' NOT NULL,
+  submitted_by_uid text NOT NULL,
+  decided_by_uid text,
+  decision_note text,
+  created_at timestamp DEFAULT now() NOT NULL,
+  updated_at timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE review_comments (
+  id serial PRIMARY KEY,
+  project_id integer NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  review_item_id integer REFERENCES review_items(id) ON DELETE CASCADE,
+  target_type text NOT NULL,
+  target_id integer,
+  author_uid text NOT NULL,
+  body text NOT NULL,
+  created_at timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE review_audit_events (
+  id serial PRIMARY KEY,
+  project_id integer NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  review_item_id integer REFERENCES review_items(id) ON DELETE CASCADE,
+  target_type text NOT NULL,
+  target_id integer,
+  actor_uid text NOT NULL,
+  action text NOT NULL,
+  from_status text,
+  to_status text,
+  note text,
+  created_at timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE observability_events (
+  id serial PRIMARY KEY,
+  level text DEFAULT 'info' NOT NULL,
+  category text NOT NULL,
+  message text NOT NULL,
+  request_id text,
+  job_id text,
+  project_id integer REFERENCES projects(id) ON DELETE SET NULL,
+  user_uid text REFERENCES profiles(uid) ON DELETE SET NULL,
+  latency_ms integer,
+  success boolean DEFAULT true NOT NULL,
+  error_code text,
+  metadata_json jsonb,
+  created_at timestamp DEFAULT now() NOT NULL
+);
+
+
+CREATE TABLE "discover_evidence_cache_runs" (
+	"id" text PRIMARY KEY NOT NULL,
+	"cache_key" text NOT NULL,
+	"provider" text NOT NULL,
+	"query_type" text NOT NULL,
+	"region" text DEFAULT 'US' NOT NULL,
+	"language" text DEFAULT 'en' NOT NULL,
+	"category_id" text,
+	"normalized_query" text,
+	"status" text DEFAULT 'ok' NOT NULL,
+	"item_count" integer DEFAULT 0 NOT NULL,
+	"etag" text,
+	"error_code" text,
+	"error_message" text,
+	"retrieved_at" timestamp DEFAULT now() NOT NULL,
+	"expires_at" timestamp NOT NULL,
+	"retention_purge_at" timestamp NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "discover_evidence_observations" (
+	"id" text PRIMARY KEY NOT NULL,
+	"provider" text NOT NULL,
+	"source_identifier" text NOT NULL,
+	"region" text DEFAULT 'US' NOT NULL,
+	"view_count" integer,
+	"like_count" integer,
+	"comment_count" integer,
+	"observed_at" timestamp DEFAULT now() NOT NULL,
+	"retention_purge_at" timestamp NOT NULL
+);
+
+CREATE TABLE "discover_evidence_references" (
+	"id" text PRIMARY KEY NOT NULL,
+	"user_uid" text,
+	"provider" text NOT NULL,
+	"query_type" text DEFAULT 'demo' NOT NULL,
+	"query_key" text DEFAULT '' NOT NULL,
+	"source_url" text,
+	"source_identifier" text NOT NULL,
+	"title_or_topic" text NOT NULL,
+	"published_at" timestamp,
+	"retrieved_at" timestamp DEFAULT now() NOT NULL,
+	"region" text DEFAULT 'US' NOT NULL,
+	"language" text DEFAULT 'en' NOT NULL,
+	"metrics_json" jsonb,
+	"assessment_json" jsonb,
+	"metric_observed_at" timestamp,
+	"expires_at" timestamp,
+	"retention_purge_at" timestamp,
+	"is_demo" boolean DEFAULT true NOT NULL,
+	"created_at" timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "discover_idea_batches" (
+	"id" text PRIMARY KEY NOT NULL,
+	"user_uid" text NOT NULL,
+	"format_type" text DEFAULT 'short_form' NOT NULL,
+	"preference_fingerprint" text NOT NULL,
+	"status" text DEFAULT 'active' NOT NULL,
+	"is_demo" boolean DEFAULT true NOT NULL,
+	"evidence_freshness_label" text DEFAULT 'demo_content' NOT NULL,
+	"evidence_checked_at" timestamp,
+	"created_at" timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "discover_idea_feedback" (
+	"id" text PRIMARY KEY NOT NULL,
+	"user_uid" text NOT NULL,
+	"idea_id" text NOT NULL,
+	"feedback_type" text NOT NULL,
+	"topic_note" text,
+	"created_at" timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "discover_idea_proposals" (
+	"id" text PRIMARY KEY NOT NULL,
+	"batch_id" text NOT NULL,
+	"user_uid" text NOT NULL,
+	"format_type" text DEFAULT 'short_form' NOT NULL,
+	"status" text DEFAULT 'active' NOT NULL,
+	"is_demo" boolean DEFAULT true NOT NULL,
+	"title" text NOT NULL,
+	"opening_hook" text NOT NULL,
+	"original_angle" text NOT NULL,
+	"audience_fit" text NOT NULL,
+	"suggested_duration_sec" integer DEFAULT 45 NOT NULL,
+	"content_goal" text DEFAULT 'educate' NOT NULL,
+	"niche" text NOT NULL,
+	"region" text DEFAULT 'US' NOT NULL,
+	"language" text DEFAULT 'en' NOT NULL,
+	"video_prompt" text NOT NULL,
+	"outline_json" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"long_form_meta_json" jsonb,
+	"evidence_ids_json" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"evidence_status" text DEFAULT 'demo_content' NOT NULL,
+	"evidence_note" text DEFAULT '' NOT NULL,
+	"evidence_checked_at" timestamp,
+	"preference_fingerprint" text NOT NULL,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "discover_preferences" (
+	"id" text PRIMARY KEY NOT NULL,
+	"user_uid" text NOT NULL,
+	"primary_niche" text NOT NULL,
+	"subniches_json" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"audience" text NOT NULL,
+	"region" text DEFAULT 'US' NOT NULL,
+	"language" text DEFAULT 'en' NOT NULL,
+	"preferred_platforms_json" jsonb DEFAULT '["YouTube Shorts","YouTube"]'::jsonb NOT NULL,
+	"content_goal" text DEFAULT 'educate' NOT NULL,
+	"tone" text DEFAULT 'Clear explanations without hype' NOT NULL,
+	"short_form_duration_sec" integer DEFAULT 45 NOT NULL,
+	"long_form_duration_sec" integer DEFAULT 360 NOT NULL,
+	"topics_to_avoid_json" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"preference_fingerprint" text NOT NULL,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL,
+	CONSTRAINT "discover_preferences_user_uid_unique" UNIQUE("user_uid")
+);
+
+CREATE TABLE "discover_product_events" (
+	"id" text PRIMARY KEY NOT NULL,
+	"user_uid" text NOT NULL,
+	"event_type" text NOT NULL,
+	"idea_id" text,
+	"project_id" integer,
+	"format_type" text,
+	"evidence_status" text,
+	"metadata_json" jsonb,
+	"created_at" timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "discover_project_links" (
+	"id" text PRIMARY KEY NOT NULL,
+	"user_uid" text NOT NULL,
+	"idea_id" text NOT NULL,
+	"saved_idea_id" text,
+	"project_id" integer,
+	"edited_prompt" text NOT NULL,
+	"evidence_snapshot_json" jsonb,
+	"provenance_json" jsonb,
+	"created_at" timestamp DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "discover_saved_ideas" (
+	"id" text PRIMARY KEY NOT NULL,
+	"user_uid" text NOT NULL,
+	"idea_id" text NOT NULL,
+	"snapshot_json" jsonb NOT NULL,
+	"edited_prompt" text,
+	"notes" text,
+	"status" text DEFAULT 'saved' NOT NULL,
+	"saved_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL
+);
 `;
 
 const TABLE_NAMES = [
+  'discover_evidence_cache_runs',
+  'discover_evidence_observations',
+  'discover_evidence_references',
+  'discover_idea_batches',
+  'discover_idea_feedback',
+  'discover_idea_proposals',
+  'discover_preferences',
+  'discover_product_events',
+  'discover_project_links',
+  'discover_saved_ideas',
+  'observability_events',
+  'review_audit_events',
+  'review_comments',
+  'review_items',
+  'publishing_presets',
+  'studio_voice_presets',
+  'studio_style_references',
+  'studio_brand_kits',
   'stripe_webhook_events',
   'credit_transactions',
   'publishing_jobs',

@@ -32,7 +32,10 @@ export async function PUT(req: NextRequest) {
       ...result.workspace,
     });
   } catch (error) {
-    if (error instanceof Error && error.message.includes('required')) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('required') || error.message.includes('Select at least one'))
+    ) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
     return toApiErrorResponse(error, 'Failed to save Discover Ideas preferences.');

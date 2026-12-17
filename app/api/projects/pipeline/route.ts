@@ -17,6 +17,7 @@ import {
   type PipelineStageName,
 } from '@/src/lib/production-pipeline.ts';
 import { evaluateProjectQualityGate } from '@/src/lib/production-quality-gate.ts';
+import { getRequestId, recordObservabilityEvent } from '@/src/lib/observability.ts';
 
 function isPipelineStage(value: unknown): value is PipelineStageName {
   return (
@@ -84,6 +85,16 @@ export async function POST(req: NextRequest) {
 
     if (action === 'cancel') {
       const pipeline = await cancelProductionPipeline({ projectId, userUid: decoded.uid });
+      await recordObservabilityEvent({
+        level: 'warn',
+        category: 'api.pipeline_control',
+        message: `Pipeline cancelled for project ${projectId}.`,
+        requestId: getRequestId(req),
+        projectId,
+        userUid: decoded.uid,
+        success: true,
+        metadata: { action },
+      }).catch(() => undefined);
       return NextResponse.json({ pipeline });
     }
 
@@ -99,6 +110,16 @@ export async function POST(req: NextRequest) {
             userUid: decoded.uid,
           }),
       });
+      await recordObservabilityEvent({
+        level: 'info',
+        category: 'api.pipeline_control',
+        message: `Pipeline resumed for project ${projectId}.`,
+        requestId: getRequestId(req),
+        projectId,
+        userUid: decoded.uid,
+        success: true,
+        metadata: { action },
+      }).catch(() => undefined);
       return NextResponse.json({ pipeline });
     }
 
@@ -119,6 +140,16 @@ export async function POST(req: NextRequest) {
             ...(stage ? { stage } : {}),
           }),
       });
+      await recordObservabilityEvent({
+        level: 'info',
+        category: 'api.pipeline_control',
+        message: `Pipeline retry queued for project ${projectId}${stage ? ` stage ${stage}` : ''}.`,
+        requestId: getRequestId(req),
+        projectId,
+        userUid: decoded.uid,
+        success: true,
+        metadata: { action, stage: stage || null },
+      }).catch(() => undefined);
       return NextResponse.json({ pipeline });
     }
 

@@ -12,7 +12,8 @@ import {
 } from '@/src/lib/credit-ledger.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
-import { scenes, agentRuns, projectVersions, projects } from '@/src/db/schema.ts';
+import { scenes, agentRuns, projects } from '@/src/db/schema.ts';
+import { createProjectVersionSnapshot } from '@/src/lib/project-versions.ts';
 import { and, eq } from 'drizzle-orm';
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
 import {
@@ -250,11 +251,10 @@ export async function PATCH(req: NextRequest) {
       .returning();
 
     if (body.saveVersionSnapshot) {
-      await db.insert(projectVersions).values({
+      await createProjectVersionSnapshot({
         projectId: existingScene.projectId,
-        versionNumber: Math.floor(Date.now() / 1000) % 10000,
+        userUid: decoded.uid,
         label: `Timeline Autosave — Scene ${existingScene.sceneNumber} Edited`,
-        snapshotJson: { sceneId: updated.id, durationSec: updated.durationSec, textOverlay: updated.textOverlay },
       });
     }
 

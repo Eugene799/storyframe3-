@@ -696,6 +696,181 @@ export const discoverProductEvents = pgTable(
   ]
 );
 
+// 24. Studio workflow tables (versions/reviews/creative controls/presets/observability)
+export const studioBrandKits = pgTable(
+  'studio_brand_kits',
+  {
+    id: serial('id').primaryKey(),
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    brandKitJson: jsonb('brand_kit_json').notNull(),
+    isDefault: boolean('is_default').default(false).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_studio_brand_kits_user').on(table.userUid),
+  ]
+);
+
+export const studioStyleReferences = pgTable(
+  'studio_style_references',
+  {
+    id: serial('id').primaryKey(),
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    description: text('description').default('').notNull(),
+    referenceImageUrl: text('reference_image_url'),
+    visualStylePrompt: text('visual_style_prompt').default('').notNull(),
+    colorPaletteJson: jsonb('color_palette_json'),
+    isDefault: boolean('is_default').default(false).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_studio_style_references_user').on(table.userUid),
+  ]
+);
+
+export const studioVoicePresets = pgTable(
+  'studio_voice_presets',
+  {
+    id: serial('id').primaryKey(),
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    voiceName: text('voice_name').notNull(),
+    stylePrompt: text('style_prompt').default('').notNull(),
+    voiceProfileJson: jsonb('voice_profile_json'),
+    isDefault: boolean('is_default').default(false).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_studio_voice_presets_user').on(table.userUid),
+  ]
+);
+
+export const publishingPresets = pgTable(
+  'publishing_presets',
+  {
+    id: serial('id').primaryKey(),
+    userUid: text('user_uid')
+      .references(() => profiles.uid, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    platform: text('platform').notNull(),
+    aspectRatio: text('aspect_ratio').notNull(),
+    resolution: text('resolution').notNull(),
+    captionsEnabled: boolean('captions_enabled').default(true).notNull(),
+    captionStyle: text('caption_style').default('kinetic_bold').notNull(),
+    thumbnailStrategy: text('thumbnail_strategy').default('lead_frame').notNull(),
+    metadataTemplateJson: jsonb('metadata_template_json'),
+    complianceChecklistJson: jsonb('compliance_checklist_json'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_publishing_presets_user').on(table.userUid),
+  ]
+);
+
+export const reviewItems = pgTable(
+  'review_items',
+  {
+    id: serial('id').primaryKey(),
+    projectId: integer('project_id')
+      .references(() => projects.id, { onDelete: 'cascade' })
+      .notNull(),
+    targetType: text('target_type').notNull(), // script | scene | final_cut
+    targetId: integer('target_id'),
+    status: text('status').default('pending_review').notNull(), // pending_review | approved | changes_requested | rejected
+    submittedByUid: text('submitted_by_uid').notNull(),
+    decidedByUid: text('decided_by_uid'),
+    decisionNote: text('decision_note'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_review_items_project_target').on(table.projectId, table.targetType, table.targetId),
+    index('idx_review_items_project_status').on(table.projectId, table.status),
+  ]
+);
+
+export const reviewComments = pgTable(
+  'review_comments',
+  {
+    id: serial('id').primaryKey(),
+    projectId: integer('project_id')
+      .references(() => projects.id, { onDelete: 'cascade' })
+      .notNull(),
+    reviewItemId: integer('review_item_id').references(() => reviewItems.id, {
+      onDelete: 'cascade',
+    }),
+    targetType: text('target_type').notNull(),
+    targetId: integer('target_id'),
+    authorUid: text('author_uid').notNull(),
+    body: text('body').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_review_comments_project_created').on(table.projectId, table.createdAt),
+  ]
+);
+
+export const reviewAuditEvents = pgTable(
+  'review_audit_events',
+  {
+    id: serial('id').primaryKey(),
+    projectId: integer('project_id')
+      .references(() => projects.id, { onDelete: 'cascade' })
+      .notNull(),
+    reviewItemId: integer('review_item_id').references(() => reviewItems.id, {
+      onDelete: 'cascade',
+    }),
+    targetType: text('target_type').notNull(),
+    targetId: integer('target_id'),
+    actorUid: text('actor_uid').notNull(),
+    action: text('action').notNull(),
+    fromStatus: text('from_status'),
+    toStatus: text('to_status'),
+    note: text('note'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_review_audit_project_created').on(table.projectId, table.createdAt),
+  ]
+);
+
+export const observabilityEvents = pgTable(
+  'observability_events',
+  {
+    id: serial('id').primaryKey(),
+    level: text('level').default('info').notNull(), // info | warn | error
+    category: text('category').notNull(),
+    message: text('message').notNull(),
+    requestId: text('request_id'),
+    jobId: text('job_id'),
+    projectId: integer('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    userUid: text('user_uid').references(() => profiles.uid, { onDelete: 'set null' }),
+    latencyMs: integer('latency_ms'),
+    success: boolean('success').default(true).notNull(),
+    errorCode: text('error_code'),
+    metadataJson: jsonb('metadata_json'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_observability_events_user_created').on(table.userUid, table.createdAt),
+    index('idx_observability_events_category_created').on(table.category, table.createdAt),
+    index('idx_observability_events_project_created').on(table.projectId, table.createdAt),
+  ]
+);
+
 // Relations
 export const profilesRelations = relations(profiles, ({ many, one }) => ({
   projects: many(projects),

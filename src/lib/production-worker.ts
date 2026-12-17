@@ -1,5 +1,6 @@
 import { drainNextProductionStage, type DrainStageResult } from './production-pipeline.ts';
 import { dispatchAllDueScheduledPublishingJobs } from './auto-publisher.ts';
+import { recordObservabilityEvent } from './observability.ts';
 
 export interface ProductionWorkerLogEvent {
   message: string;
@@ -64,6 +65,16 @@ export async function runProductionWorker(
             result.error ? ` (${result.error})` : ''
           }`,
         });
+        await recordObservabilityEvent({
+          level: result.status === 'failed' ? 'error' : 'info',
+          category: 'worker.pipeline',
+          message: `Stage ${result.stage} for project ${result.projectId} -> ${result.status}`,
+          jobId: result.projectId ? `${result.projectId}:${result.stage}` : null,
+          projectId: result.projectId ?? null,
+          success: result.status === 'completed',
+          errorCode: result.status === 'failed' ? 'STAGE_FAILED' : null,
+          metadata: { stage: result.stage || null },
+        }).catch(() => undefined);
         if (options.maxStages && processedStages >= options.maxStages) {
           break;
         }
@@ -79,15 +90,26 @@ export async function runProductionWorker(
         log({
           message: `Scheduled publishing: ${publishing.dispatchedCount} published, ${publishing.retriedCount} retried, ${publishing.failedCount} failed across ${publishing.usersChecked} user(s).`,
         });
+        await recordObservabilityEvent({
+          level: publishing.failedCount > 0 ? 'warn' : 'info',
+          category: 'worker.publishing',
+          message: `Scheduled publishing: ${publishing.dispatchedCount} published, ${publishing.retriedCount} retried, ${publishing.failedCount} failed across ${publishing.usersChecked} user(s).`,
+          success: publishing.failedCount === 0,
+          metadata: { ...publishing },
+        }).catch(() => undefined);
       }
 
       if (result.processed) continue;
     } catch (error) {
-      log({
-        message: `Worker iteration failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      });
+      const message = error instanceof Error ? error.message : String(error);
+      log({ message: `Worker iteration failed: ${message}` });
+      await recordObservabilityEvent({
+        level: 'error',
+        category: 'worker.iteration',
+        message: `Worker iteration failed: ${message}`,
+        success: false,
+        errorCode: 'WORKER_ITERATION_FAILED',
+      }).catch(() => undefined);
     }
     await sleep(pollIntervalMs, options.signal);
   }

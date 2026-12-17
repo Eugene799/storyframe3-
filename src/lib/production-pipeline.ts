@@ -44,6 +44,8 @@ import {
   evaluateQualityGate,
   qualityGateErrorMessage,
 } from './production-quality-gate.ts';
+import { createProjectVersionSnapshot } from './project-versions.ts';
+import { recordObservabilityEvent } from './observability.ts';
 
 export interface ProductionRunInput {
   userUid: string;
@@ -315,16 +317,19 @@ export interface ProductionPipelineState {
   jobs: Array<typeof generationJobs.$inferSelect>;
   stages: Array<{
     stage: PipelineStageName;
+    jobId: number;
     status: string;
     progress: number;
     attempt: number;
     retryCount: number;
     durationMs: number;
+    elapsedMs: number;
     actualCostUsd: number;
     estimatedCostUsd: number;
     providerName: string;
     modelName: string;
     errorInfo: string | null;
+    actionableError: string | null;
     completedScenes: number;
     totalScenes: number;
     sceneCheckpoints: SceneCheckpoint[];
@@ -2242,16 +2247,18 @@ async function handleExport(ctx: StageContext): Promise<StageHandlerResult> {
     )
     .limit(1);
   if (!existingVersion) {
-    await db.insert(projectVersions).values({
-      projectId: ctx.projectId,
-      versionNumber: 1,
-      label: 'Initial 12-Agent Production Master',
-      snapshotJson: {
-        sceneCount: ctx.totalScenes,
-        targetDurationSec: ctx.plan.validatedDurationSec,
-        qualityTier: ctx.input.qualityTier,
-      },
-    });
+    try {
+      await createProjectVersionSnapshot({
+        projectId: ctx.projectId,
+        userUid: ctx.userUid,
+        label: 'Initial 12-Agent Production Master',
+      });
+    } catch (versionError) {
+      console.error(
+        `Failed to capture full project snapshot during export for project ${ctx.projectId}:`,
+        versionError
+      );
+    }
   }
 
   const scenesList = await loadProjectScenes(ctx.projectId);
@@ -2653,6 +2660,18 @@ async function executeStageJob(
         success: false,
         errorMessage: 'Cancelled by user before stage completion.',
       });
+      await recordObservabilityEvent({
+        level: 'warn',
+        category: 'pipeline.stage',
+        message: `Stage "${stage}" cancelled by user.`,
+        jobId: job.id,
+        projectId: project.id,
+        userUid,
+        latencyMs: elapsedMs,
+        success: false,
+        errorCode: 'PIPELINE_CANCELLED',
+        metadata: { stage, attempt },
+      }).catch(() => undefined);
       throw error;
     }
     const elapsedMs = previousDurationMs + (Date.now() - attemptStartedAt);
@@ -2720,6 +2739,23 @@ async function executeStageJob(
       success: false,
       errorMessage: message,
     });
+    await recordObservabilityEvent({
+      level: 'error',
+      category: 'pipeline.stage',
+      message: `Stage "${stage}" failed: ${message}`,
+      jobId: job.id,
+      projectId: project.id,
+      userUid,
+      latencyMs: elapsedMs,
+      success: false,
+      errorCode: 'PIPELINE_STAGE_FAILED',
+      metadata: {
+        stage,
+        attempt,
+        providerName: providerNames.join(' + ') || latestProviderName,
+        retryCount: job.retryCount,
+      },
+    }).catch(() => undefined);
     throw new PipelineStageExecutionError(stage, project.id, message, { cause: error });
   } finally {
     if (heartbeat) clearInterval(heartbeat);
@@ -2813,6 +2849,25 @@ async function executeStageJob(
     actualCostUsd: otherJobsCostUsd + checkpoint.costUsd,
     completed: allJobsCompleted,
   });
+  await recordObservabilityEvent({
+    level: 'info',
+    category: 'pipeline.stage',
+    message: `Stage "${stage}" completed via ${providerName}.`,
+    jobId: job.id,
+    projectId: project.id,
+    userUid,
+    latencyMs: finalDurationMs,
+    success: true,
+    metadata: {
+      stage,
+      attempt,
+      providerName,
+      modelName,
+      costUsd: checkpoint.costUsd,
+      retryCount: job.retryCount,
+      allJobsCompleted,
+    },
+  }).catch(() => undefined);
 }
 
 async function buildPipelineResult(
@@ -3166,18 +3221,30 @@ export async function getProductionPipelineState(params: {
     const sceneCheckpoints = Object.values(checkpoint.scenes).sort(
       (a, b) => a.sceneNumber - b.sceneNumber
     );
+    const elapsedMs =
+      job.status === 'running' && checkpoint.lease
+        ? Math.max(0, Number(checkpoint.accumulatedDurationMs || 0)) +
+          Math.max(0, Date.now() - new Date(checkpoint.lease.startedAt).getTime())
+        : Number(job.durationMs || 0);
     return {
       stage,
+      jobId: job.id,
       status: job.status,
       progress: job.progress,
       attempt: checkpoint.attempt,
       retryCount: job.retryCount,
       durationMs: job.durationMs,
+      elapsedMs,
       actualCostUsd: Number(job.actualCostUsd || 0),
       estimatedCostUsd: Number(job.estimatedCostUsd || 0),
       providerName: job.providerName,
       modelName: job.modelName,
       errorInfo: job.errorInfo,
+      actionableError: job.errorInfo
+        ? job.status === 'cancelled'
+          ? `${job.errorInfo} Resume the pipeline to continue from this stage without restarting completed stages.`
+          : `${job.errorInfo} Retry this stage without restarting completed stages.`
+        : null,
       completedScenes: sceneCheckpoints.filter((scene) => scene.status === 'completed').length,
       totalScenes: SCENE_STAGES.has(stage) ? totalSceneCount : 0,
       sceneCheckpoints,
