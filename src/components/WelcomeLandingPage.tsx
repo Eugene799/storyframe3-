@@ -376,7 +376,7 @@ export default function WelcomeLandingPage() {
                     </h2>
                     <p className="text-xs text-slate-400 leading-relaxed">
                       {authMode === 'signup'
-                        ? 'Includes 100 starter Studio Credits, pre-loaded showcase projects, and instant access to the 12-agent pipeline.'
+                        ? 'Includes 100 starter Studio Credits, a clean workspace, interactive producer guide, and instant access to automated prompt-to-MP4 creation.'
                         : 'Access your saved projects, storyboard checkpoints, rendered MP4 library, and connected publishing channels.'}
                     </p>
                   </div>

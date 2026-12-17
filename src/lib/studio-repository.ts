@@ -15,14 +15,43 @@ import {
   projectVersions,
   creditTransactions,
 } from '../db/schema.ts';
-import { eq, desc, and, inArray } from 'drizzle-orm';
-import { executeMultiAgentProductionPipeline } from './multi-agent-engine.ts';
+import { eq, desc, and, inArray, sql } from 'drizzle-orm';
 import {
-  STORYFRAME_60S_SHOWCASE_TITLE,
-  STORYFRAME_60S_SHOWCASE_PROMPT,
-} from './storyframe-showcase.ts';
+  INLINE_MEDIA_PLACEHOLDER,
+  createSignedInlineMediaUrl,
+} from './crypto-and-storage.ts';
 
 import { INITIAL_STUDIO_ADMIN_EMAIL } from './firebase-admin.ts';
+
+function isTransientDbReadError(error: unknown): boolean {
+  const err = error as { message?: string; code?: string; cause?: { message?: string; code?: string } } | null;
+  const msg = `${err?.message || ''} ${err?.cause?.message || ''}`.toLowerCase();
+  const code = `${err?.code || ''} ${err?.cause?.code || ''}`.toUpperCase();
+  return (
+    msg.includes('query read timeout') ||
+    msg.includes('connection terminated') ||
+    msg.includes('timeout expired') ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === '57014'
+  );
+}
+
+async function withDbReadRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (attempt < maxRetries && isTransientDbReadError(error)) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, 250 * attempt));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
 
 export async function ensureDirectorProfileAndSeed(uid: string, email: string, displayName?: string) {
   try {
@@ -63,108 +92,7 @@ export async function ensureDirectorProfileAndSeed(uid: string, email: string, d
         target: userSettings.userUid,
       });
 
-    // 3. Check if user has any projects; if zero, seed 2 rich studio productions + the 60s StoryFrame AI Showcase
-    const existingProjects = await db
-      .select({ id: projects.id, title: projects.title })
-      .from(projects)
-      .where(eq(projects.userUid, uid))
-      .limit(50);
-
-    if (existingProjects.length === 0) {
-      // Seed Project 1: Short-Form 60s Vertical Reel (9:16)
-      await executeMultiAgentProductionPipeline({
-        userUid: uid,
-        title: 'Quantum Horizon: Inside Autonomous Cleanrooms',
-        prompt:
-          'A fast-paced 60-second vertical documentary exploring next-generation photonic quantum laboratories, glowing holographic diagnostics, and precision robotics.',
-        formatType: 'short_form',
-        generationMode: 'text_to_video',
-        targetDurationSec: 60,
-        aspectRatio: '9:16',
-        visualStyle: 'Leica 35mm Editorial Documentary',
-        qualityTier: 'fast_preview',
-        targetPlatform: 'YouTube Shorts',
-        voiceName: 'Kore',
-        generateLiveAssets: false,
-      });
-
-      // Seed Project 2: Long-Form 5-Minute Multi-Chapter Documentary (16:9)
-      await executeMultiAgentProductionPipeline({
-        userUid: uid,
-        title: 'Abyssal Glass: Engineering the Deep-Sea Observatory',
-        prompt:
-          'A 5-minute multi-chapter documentary chronicling the structural engineering of a bioluminescent deep-ocean glass research station and alpine telemetry relay.',
-        formatType: 'long_form',
-        generationMode: 'script_to_video',
-        targetDurationSec: 300,
-        aspectRatio: '16:9',
-        visualStyle: 'Cinematic Architectural Realism',
-        qualityTier: 'fast_preview',
-        targetPlatform: 'YouTube',
-        voiceName: 'Charon',
-        generateLiveAssets: false,
-      });
-
-      // Also seed curated studio assets in the Asset Library
-      await db.insert(assets).values([
-        {
-          userUid: uid,
-          title: 'Alpine Ridge Sunrise Expedition Frame',
-          assetType: 'image',
-          storageProvider: 'cloudflare_r2',
-          objectKey: 'vault/scenes/scene_alpine_expedition.jpg',
-          mediaUrl: '/assets/images/scene_alpine_expedition_1796698005532.jpg',
-          mimeType: 'image/jpeg',
-          aspectRatio: '16:9',
-          sizeBytes: 412000,
-          promptUsed: 'High-contrast documentary editorial photo of an expedition researcher on an alpine ridge at sunrise',
-          providerName: 'leonardo_ai',
-        },
-        {
-          userUid: uid,
-          title: 'Deep-Sea Bioluminescent Observatory Interior',
-          assetType: 'image',
-          storageProvider: 'cloudflare_r2',
-          objectKey: 'vault/scenes/scene_oceanic_observatory.jpg',
-          mediaUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
-          mimeType: 'image/jpeg',
-          aspectRatio: '16:9',
-          sizeBytes: 398000,
-          promptUsed: 'Clean architectural interior of a deep-sea glass observatory looking into bioluminescent water',
-          providerName: 'leonardo_ai',
-        },
-        {
-          userUid: uid,
-          title: 'Tokyo Kinetic Brutalist Facade (Vertical 9:16)',
-          assetType: 'image',
-          storageProvider: 'cloudflare_r2',
-          objectKey: 'vault/scenes/scene_vertical_kinetic_architecture.jpg',
-          mediaUrl: '/assets/images/scene_vertical_kinetic_architecture_1796698007282.jpg',
-          mimeType: 'image/jpeg',
-          aspectRatio: '9:16',
-          sizeBytes: 356000,
-          promptUsed: 'Vertical 9:16 editorial photograph of modern kinetic brutalist architecture in Tokyo',
-          providerName: 'leonardo_ai',
-        },
-      ]);
-
-      // Seed the starter 60s showcase project on brand-new accounts only
-      await executeMultiAgentProductionPipeline({
-        userUid: uid,
-        title: STORYFRAME_60S_SHOWCASE_TITLE,
-        prompt: STORYFRAME_60S_SHOWCASE_PROMPT,
-        formatType: 'short_form',
-        generationMode: 'text_to_video',
-        targetDurationSec: 60,
-        aspectRatio: '16:9',
-        visualStyle: 'Leica 35mm Editorial Documentary',
-        qualityTier: 'fast_preview',
-        targetPlatform: 'YouTube',
-        voiceName: 'Kore',
-        generateLiveAssets: false,
-      });
-    }
-
+    // Clean fresh start: do not auto-seed demo projects or placeholder stock items on new or cleared workspaces.
     return profile;
   } catch (error) {
     console.error('Failed to initialize director profile and seed:', error);
@@ -183,63 +111,135 @@ export function sanitizeSettingsForClient<
   };
 }
 
+function redactInlineDataColumn<T extends string | null>(
+  col: Parameters<typeof sql>[1]
+) {
+  return sql<T>`CASE WHEN ${col} LIKE 'data:%' THEN ${INLINE_MEDIA_PLACEHOLDER} ELSE ${col} END`;
+}
+
 export async function getStudioBootstrapData(uid: string) {
   try {
-    // 1. Fetch tenant-scoped projects and user-owned records first using indexed queries
-    const [
-      userProjects,
-      userAssets,
-      userJobs,
-      userRenders,
-      userPublications,
-      userUsage,
-      userCreditLedger,
-      settingsList,
-    ] = await Promise.all([
-      db
-        .select()
-        .from(projects)
-        .where(eq(projects.userUid, uid))
-        .orderBy(desc(projects.createdAt))
-        .limit(50),
-      db
-        .select()
-        .from(assets)
-        .where(eq(assets.userUid, uid))
-        .orderBy(desc(assets.createdAt))
-        .limit(150),
-      db
-        .select()
-        .from(generationJobs)
-        .where(eq(generationJobs.userUid, uid))
-        .orderBy(desc(generationJobs.createdAt))
-        .limit(150),
-      db
-        .select()
-        .from(renderJobs)
-        .where(eq(renderJobs.userUid, uid))
-        .orderBy(desc(renderJobs.createdAt))
-        .limit(80),
-      db
-        .select()
-        .from(publishingJobs)
-        .where(eq(publishingJobs.userUid, uid))
-        .orderBy(desc(publishingJobs.createdAt))
-        .limit(100),
-      db
-        .select()
-        .from(providerUsage)
-        .where(eq(providerUsage.userUid, uid))
-        .orderBy(desc(providerUsage.createdAt))
-        .limit(150),
-      db
-        .select()
-        .from(creditTransactions)
-        .where(eq(creditTransactions.userUid, uid))
-        .orderBy(desc(creditTransactions.createdAt))
-        .limit(50),
-      db.select().from(userSettings).where(eq(userSettings.userUid, uid)).limit(1),
-    ]);
+    // 1. Fetch tenant-scoped projects & assets without transferring multi-megabyte inline data: URIs over SQL,
+    //    and stagger into bounded 4-query batches so Cloud SQL pool connections stay responsive.
+    const [rawProjects, rawAssets, userJobs, settingsList] = await withDbReadRetry(() =>
+      Promise.all([
+        db
+          .select({
+            id: projects.id,
+            userUid: projects.userUid,
+            title: projects.title,
+            description: projects.description,
+            formatType: projects.formatType,
+            generationMode: projects.generationMode,
+            targetDurationSec: projects.targetDurationSec,
+            aspectRatio: projects.aspectRatio,
+            visualStyle: projects.visualStyle,
+            qualityTier: projects.qualityTier,
+            targetPlatform: projects.targetPlatform,
+            status: projects.status,
+            progress: projects.progress,
+            creativeBriefJson: projects.creativeBriefJson,
+            timelineStateJson: projects.timelineStateJson,
+            estimatedCostUsd: projects.estimatedCostUsd,
+            actualCostUsd: projects.actualCostUsd,
+            thumbnailUrl: redactInlineDataColumn<string | null>(projects.thumbnailUrl),
+            finalVideoUrl: projects.finalVideoUrl,
+            isShared: projects.isShared,
+            createdAt: projects.createdAt,
+            updatedAt: projects.updatedAt,
+          })
+          .from(projects)
+          .where(eq(projects.userUid, uid))
+          .orderBy(desc(projects.createdAt))
+          .limit(35),
+        db
+          .select({
+            id: assets.id,
+            userUid: assets.userUid,
+            projectId: assets.projectId,
+            sceneId: assets.sceneId,
+            title: assets.title,
+            assetType: assets.assetType,
+            storageProvider: assets.storageProvider,
+            objectKey: assets.objectKey,
+            mediaUrl: redactInlineDataColumn<string>(assets.mediaUrl),
+            mimeType: assets.mimeType,
+            aspectRatio: assets.aspectRatio,
+            durationSec: assets.durationSec,
+            sizeBytes: assets.sizeBytes,
+            promptUsed: assets.promptUsed,
+            providerName: assets.providerName,
+            metadataJson: assets.metadataJson,
+            createdAt: assets.createdAt,
+          })
+          .from(assets)
+          .where(eq(assets.userUid, uid))
+          .orderBy(desc(assets.createdAt))
+          .limit(150),
+        db
+          .select()
+          .from(generationJobs)
+          .where(eq(generationJobs.userUid, uid))
+          .orderBy(desc(generationJobs.createdAt))
+          .limit(150),
+        db.select().from(userSettings).where(eq(userSettings.userUid, uid)).limit(1),
+      ])
+    );
+
+    const [userRenders, userPublications, userUsage, userCreditLedger] = await withDbReadRetry(() =>
+      Promise.all([
+        db
+          .select()
+          .from(renderJobs)
+          .where(eq(renderJobs.userUid, uid))
+          .orderBy(desc(renderJobs.createdAt))
+          .limit(80),
+        db
+          .select()
+          .from(publishingJobs)
+          .where(eq(publishingJobs.userUid, uid))
+          .orderBy(desc(publishingJobs.createdAt))
+          .limit(100),
+        db
+          .select()
+          .from(providerUsage)
+          .where(eq(providerUsage.userUid, uid))
+          .orderBy(desc(providerUsage.createdAt))
+          .limit(150),
+        db
+          .select()
+          .from(creditTransactions)
+          .where(eq(creditTransactions.userUid, uid))
+          .orderBy(desc(creditTransactions.createdAt))
+          .limit(50),
+      ])
+    );
+
+    const userProjects = rawProjects.map((proj) => ({
+      ...proj,
+      thumbnailUrl:
+        proj.thumbnailUrl === INLINE_MEDIA_PLACEHOLDER
+          ? createSignedInlineMediaUrl({
+              table: 'projects',
+              col: 'thumbnail_url',
+              id: proj.id,
+              uid,
+            })
+          : proj.thumbnailUrl,
+    }));
+
+    const userAssets = rawAssets.map((asset) => ({
+      ...asset,
+      mediaUrl:
+        asset.mediaUrl === INLINE_MEDIA_PLACEHOLDER
+          ? createSignedInlineMediaUrl({
+              table: 'assets',
+              col: 'media_url',
+              id: asset.id,
+              uid,
+            })
+          : asset.mediaUrl,
+    }));
 
     const safeSettings = sanitizeSettingsForClient(settingsList[0]);
     const projectIds = userProjects.map((p) => p.id);
@@ -263,43 +263,107 @@ export async function getStudioBootstrapData(uid: string) {
       };
     }
 
-    const [
-      userScenes,
-      userScripts,
-      userStoryboards,
-      userAgentRuns,
-      versionsList,
-    ] = await Promise.all([
-      db
-        .select()
-        .from(scenes)
-        .where(inArray(scenes.projectId, projectIds))
-        .orderBy(scenes.sceneNumber),
-      db
-        .select()
-        .from(scripts)
-        .where(inArray(scripts.projectId, projectIds))
-        .orderBy(desc(scripts.createdAt))
-        .limit(100),
-      db
-        .select()
-        .from(storyboards)
-        .where(inArray(storyboards.projectId, projectIds))
-        .orderBy(desc(storyboards.createdAt))
-        .limit(100),
-      db
-        .select()
-        .from(agentRuns)
-        .where(inArray(agentRuns.projectId, projectIds))
-        .orderBy(agentRuns.agentNumber)
-        .limit(300),
-      db
-        .select()
-        .from(projectVersions)
-        .where(inArray(projectVersions.projectId, projectIds))
-        .orderBy(desc(projectVersions.createdAt))
-        .limit(100),
-    ]);
+    const [rawScenes, userScripts, userStoryboards] = await withDbReadRetry(() =>
+      Promise.all([
+        db
+          .select({
+            id: scenes.id,
+            projectId: scenes.projectId,
+            storyboardId: scenes.storyboardId,
+            sceneNumber: scenes.sceneNumber,
+            chapterTitle: scenes.chapterTitle,
+            title: scenes.title,
+            narrationText: scenes.narrationText,
+            visualDescription: scenes.visualDescription,
+            imagePrompt: scenes.imagePrompt,
+            videoPrompt: scenes.videoPrompt,
+            cameraMovement: scenes.cameraMovement,
+            lightingNotes: scenes.lightingNotes,
+            transitionType: scenes.transitionType,
+            durationSec: scenes.durationSec,
+            trimStartSec: scenes.trimStartSec,
+            trimEndSec: scenes.trimEndSec,
+            textOverlay: scenes.textOverlay,
+            captionCuesJson: scenes.captionCuesJson,
+            imageUrl: redactInlineDataColumn<string | null>(scenes.imageUrl),
+            videoClipUrl: redactInlineDataColumn<string | null>(scenes.videoClipUrl),
+            audioClipUrl: redactInlineDataColumn<string | null>(scenes.audioClipUrl),
+            voiceName: scenes.voiceName,
+            status: scenes.status,
+            qaScore: scenes.qaScore,
+            qaNotes: scenes.qaNotes,
+            retryCount: scenes.retryCount,
+            errorMessage: scenes.errorMessage,
+            providerUsed: scenes.providerUsed,
+            createdAt: scenes.createdAt,
+            updatedAt: scenes.updatedAt,
+          })
+          .from(scenes)
+          .where(inArray(scenes.projectId, projectIds))
+          .orderBy(scenes.sceneNumber)
+          .limit(400),
+        db
+          .select()
+          .from(scripts)
+          .where(inArray(scripts.projectId, projectIds))
+          .orderBy(desc(scripts.createdAt))
+          .limit(100),
+        db
+          .select()
+          .from(storyboards)
+          .where(inArray(storyboards.projectId, projectIds))
+          .orderBy(desc(storyboards.createdAt))
+          .limit(100),
+      ])
+    );
+
+    const [userAgentRuns, versionsList] = await withDbReadRetry(() =>
+      Promise.all([
+        db
+          .select()
+          .from(agentRuns)
+          .where(inArray(agentRuns.projectId, projectIds))
+          .orderBy(agentRuns.agentNumber)
+          .limit(300),
+        db
+          .select()
+          .from(projectVersions)
+          .where(inArray(projectVersions.projectId, projectIds))
+          .orderBy(desc(projectVersions.createdAt))
+          .limit(100),
+      ])
+    );
+
+    const userScenes = rawScenes.map((sc) => ({
+      ...sc,
+      imageUrl:
+        sc.imageUrl === INLINE_MEDIA_PLACEHOLDER
+          ? createSignedInlineMediaUrl({
+              table: 'scenes',
+              col: 'image_url',
+              id: sc.id,
+              uid,
+            })
+          : sc.imageUrl,
+      videoClipUrl:
+        sc.videoClipUrl === INLINE_MEDIA_PLACEHOLDER
+          ? createSignedInlineMediaUrl({
+              table: 'scenes',
+              col: 'video_clip_url',
+              id: sc.id,
+              uid,
+            })
+          : sc.videoClipUrl,
+      audioClipUrl:
+        sc.audioClipUrl === INLINE_MEDIA_PLACEHOLDER
+          ? createSignedInlineMediaUrl({
+              table: 'scenes',
+              col: 'audio_clip_url',
+              id: sc.id,
+              uid,
+            })
+          : sc.audioClipUrl,
+    }));
 
     return {
       projects: userProjects,

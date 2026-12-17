@@ -614,3 +614,90 @@ export function verifySignedOAuthState(
     return { valid: false, reason: 'Unable to parse OAuth state token.' };
   }
 }
+
+export const INLINE_MEDIA_PLACEHOLDER = '__inline_media__';
+
+export type InlineMediaTable = 'projects' | 'scenes' | 'assets';
+export type InlineMediaColumn =
+  | 'thumbnail_url'
+  | 'image_url'
+  | 'audio_clip_url'
+  | 'video_clip_url'
+  | 'media_url';
+
+const VALID_INLINE_TABLE_COLS: Record<InlineMediaTable, ReadonlySet<InlineMediaColumn>> = {
+  projects: new Set<InlineMediaColumn>(['thumbnail_url']),
+  scenes: new Set<InlineMediaColumn>(['image_url', 'audio_clip_url', 'video_clip_url']),
+  assets: new Set<InlineMediaColumn>(['media_url']),
+};
+
+export function isAllowedInlineMediaTarget(
+  table: string,
+  col: string
+): table is InlineMediaTable {
+  if (!(table in VALID_INLINE_TABLE_COLS)) return false;
+  return VALID_INLINE_TABLE_COLS[table as InlineMediaTable].has(col as InlineMediaColumn);
+}
+
+export function decodeDataUriBinary(
+  dataUri: string
+): { buffer: Buffer; mimeType: string } | null {
+  const trimmed = (dataUri || '').trim();
+  const commaIdx = trimmed.indexOf(',');
+  if (!trimmed.startsWith('data:') || commaIdx === -1) return null;
+  const header = trimmed.slice(5, commaIdx);
+  if (!/;base64$/i.test(header)) return null;
+  const mimeType = header.replace(/;base64$/i, '').trim().toLowerCase() || 'application/octet-stream';
+  if (!/^[a-z0-9/+.-]+$/i.test(mimeType)) return null;
+  const b64Payload = trimmed.slice(commaIdx + 1).replace(/\s+/g, '');
+  if (!b64Payload) return null;
+  return {
+    buffer: Buffer.from(b64Payload, 'base64'),
+    mimeType,
+  };
+}
+
+export function createSignedInlineMediaUrl(params: {
+  table: InlineMediaTable;
+  col: InlineMediaColumn;
+  id: number;
+  uid: string;
+  expiresInSec?: number;
+}): string {
+  const ttlSec = params.expiresInSec ?? 24 * 3600;
+  const exp = Math.floor(Date.now() / 1000) + ttlSec;
+  const payload = `inline-media:${params.table}:${params.col}:${params.id}:${params.uid}:${exp}`;
+  const sig = crypto.createHmac('sha256', getDerivedEncryptionKey()).update(payload).digest('hex');
+  return `/api/studio/media?table=${encodeURIComponent(params.table)}&col=${encodeURIComponent(
+    params.col
+  )}&id=${params.id}&uid=${encodeURIComponent(params.uid)}&exp=${exp}&sig=${sig}`;
+}
+
+export function verifySignedInlineMediaUrl(params: {
+  table: string;
+  col: string;
+  id: string;
+  uid: string;
+  exp: string;
+  sig: string;
+}): boolean {
+  if (!isAllowedInlineMediaTarget(params.table, params.col)) return false;
+  const idNum = Number(params.id);
+  const expNum = Number(params.exp);
+  if (!Number.isInteger(idNum) || idNum <= 0 || !params.uid || !expNum) return false;
+  if (Math.floor(Date.now() / 1000) > expNum) return false;
+
+  const payload = `inline-media:${params.table}:${params.col}:${idNum}:${params.uid}:${expNum}`;
+  const expectedSig = crypto
+    .createHmac('sha256', getDerivedEncryptionKey())
+    .update(payload)
+    .digest('hex');
+
+  try {
+    const a = Buffer.from(params.sig, 'hex');
+    const b = Buffer.from(expectedSig, 'hex');
+    return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}

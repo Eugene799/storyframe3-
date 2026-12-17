@@ -15,9 +15,9 @@ export const createPool = () => {
       database: process.env.SQL_DB_NAME,
       max: 15,
       idleTimeoutMillis: 15000,
-      connectionTimeoutMillis: 8000,
-      statement_timeout: 20000,
-      query_timeout: 22000,
+      connectionTimeoutMillis: 12000,
+      statement_timeout: 30000,
+      query_timeout: 35000,
       keepAlive: true,
     });
 
@@ -37,6 +37,6 @@ export function getPoolHealthMetrics() {
     idleConnections: pool.idleCount,
     waitingRequests: pool.waitingCount,
     maxConnections: 15,
-    statementTimeoutMs: 20000,
+    statementTimeoutMs: 30000,
   };
 }
