@@ -58,6 +58,8 @@ export interface PlatformAdapterPublishOutput {
   ai_label_applied: boolean;
   error?: string;
   warnings?: string[];
+  /** Set to false when retrying the same request cannot succeed. */
+  retryable?: boolean;
 }
 
 export interface PlatformAdapter {
@@ -67,6 +69,34 @@ export interface PlatformAdapter {
 
 // Exponential backoff schedule: 1m, 5m, 20m
 export const RETRY_BACKOFF_MINUTES = [1, 5, 20] as const;
+
+// Permanent failure messages that will not be fixed by retrying.
+const PERMANENT_FAILURE_PATTERNS = [
+  /compile a master mp4 render first/i,
+  /url rejected/i,
+  /must be an image/i,
+  /data url is malformed/i,
+  /exceeds the .* limit/i,
+  /unsupported platform/i,
+  /missing video/i,
+];
+
+/**
+ * Returns false for permanent failures such as missing video, rejected URLs,
+ * or client errors. Unknown failures stay retryable to avoid losing posts.
+ */
+export function isRetryablePublishFailure(output: PlatformAdapterPublishOutput): boolean {
+  if (output.status !== 'failed') return false;
+  if (typeof output.retryable === 'boolean') return output.retryable;
+  const message = output.error || '';
+  const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(message);
+  if (httpMatch) {
+    const code = Number(httpMatch[1]);
+    if (code >= 400 && code < 500 && code !== 408 && code !== 429) return false;
+  }
+  if (PERMANENT_FAILURE_PATTERNS.some((pattern) => pattern.test(message))) return false;
+  return true;
+}
 
 // Initial scheduled publish attempt plus up to 3 backoff retries.
 const MAX_SCHEDULED_DISPATCH_ATTEMPTS = RETRY_BACKOFF_MINUTES.length + 1;
@@ -368,6 +398,7 @@ async function tryDirectYouTubeOAuthUpload(
       url: '',
       status: 'failed',
       ai_label_applied: input.ai_disclosure,
+      retryable: false,
       error: 'Compile a Master MP4 render first before uploading directly to YouTube.',
     };
   }
@@ -508,6 +539,9 @@ async function executeAdapterWithRetryAndIdempotency(
         return { output, attempts: attempt };
       }
       if (output.status === 'blocked_oauth') {
+        return { output, attempts: attempt };
+      }
+      if (output.status === 'failed' && !isRetryablePublishFailure(output)) {
         return { output, attempts: attempt };
       }
       lastOutput = output;
@@ -694,6 +728,7 @@ export const farcasterAdapter: PlatformAdapter = {
         url: '',
         status: 'failed',
         ai_label_applied: false,
+        retryable: false,
         error: 'Compile a Master MP4 render first before publishing to Farcaster.',
       };
     }
@@ -704,6 +739,7 @@ export const farcasterAdapter: PlatformAdapter = {
         url: '',
         status: 'failed',
         ai_label_applied: false,
+        retryable: false,
         error: `Farcaster video URL rejected: ${safeVideoUrl.reason || 'invalid URL'}`,
       };
     }
@@ -1228,9 +1264,10 @@ async function markScheduledDispatchFailure(
   meta: ScheduledPublishMeta,
   attempts: number,
   errorMessage: string,
-  expectedClaimedAt?: string | null
+  expectedClaimedAt?: string | null,
+  permanent = false
 ): Promise<'retry_scheduled' | 'failed' | 'skipped'> {
-  const shouldRetry = attempts < MAX_SCHEDULED_DISPATCH_ATTEMPTS;
+  const shouldRetry = !permanent && attempts < MAX_SCHEDULED_DISPATCH_ATTEMPTS;
   const retryDelayMinutes = shouldRetry
     ? RETRY_BACKOFF_MINUTES[Math.min(attempts - 1, RETRY_BACKOFF_MINUTES.length - 1)]
     : 0;
@@ -1580,12 +1617,14 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
         );
         if (blocked) failedCount++;
       } else {
+        const permanent = !isRetryablePublishFailure(output);
         const outcome = await markScheduledDispatchFailure(
           row.id,
           submittedMeta,
           attempt,
           output.error || 'Scheduled publish failed.',
-          claimToken
+          claimToken,
+          permanent
         );
         if (outcome === 'retry_scheduled') retriedCount++;
         else if (outcome === 'failed') failedCount++;

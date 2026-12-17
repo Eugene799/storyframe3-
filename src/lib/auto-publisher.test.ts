@@ -1041,3 +1041,113 @@ test('a worker crash after platform acceptance does not post again on recovery',
     autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok = originalTiktok;
   }
 });
+
+test('permanent scheduled publish failures stop while temporary errors retry', async () => {
+  const project = await seedPublishableProject();
+  const originalTiktok = autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok;
+  const callsByKey = new Map<string, number>();
+
+  autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok = {
+    platform: 'tiktok',
+    async publish(input) {
+      const count = (callsByKey.get(input.idempotency_key) || 0) + 1;
+      callsByKey.set(input.idempotency_key, count);
+      if (input.idempotency_key === 'sf_idem_perm_missing_video') {
+        return {
+          post_id: '',
+          url: '',
+          status: 'failed',
+          ai_label_applied: true,
+          error: 'Compile a Master MP4 render first before publishing to Farcaster.',
+        };
+      }
+      if (input.idempotency_key === 'sf_idem_perm_rejected_url') {
+        return {
+          post_id: '',
+          url: '',
+          status: 'failed',
+          ai_label_applied: true,
+          error: 'Farcaster video URL rejected: private network host',
+        };
+      }
+      return {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: true,
+        error: 'temporary platform outage',
+      };
+    },
+  };
+
+  try {
+    const missingVideoJob = await insertScheduledJob({
+      projectId: project.id,
+      platform: 'TikTok',
+      platformId: 'tiktok',
+      scheduledAt: new Date(Date.now() - 60_000),
+      idempotencyKey: 'sf_idem_perm_missing_video',
+    });
+    const rejectedUrlJob = await insertScheduledJob({
+      projectId: project.id,
+      platform: 'TikTok',
+      platformId: 'tiktok',
+      scheduledAt: new Date(Date.now() - 60_000),
+      idempotencyKey: 'sf_idem_perm_rejected_url',
+    });
+    const temporaryJob = await insertScheduledJob({
+      projectId: project.id,
+      platform: 'TikTok',
+      platformId: 'tiktok',
+      scheduledAt: new Date(Date.now() - 60_000),
+      idempotencyKey: 'sf_idem_temp_outage',
+    });
+
+    const first = await autoPublisher.dispatchDueScheduledPublishingJobs(TEST_UID);
+    assert.equal(first.checkedCount, 3);
+    assert.equal(first.dispatchedCount, 0);
+    assert.equal(first.failedCount, 2);
+    assert.equal(first.retriedCount, 1);
+    assert.equal(callsByKey.get('sf_idem_perm_missing_video'), 1);
+    assert.equal(callsByKey.get('sf_idem_perm_rejected_url'), 1);
+    assert.equal(callsByKey.get('sf_idem_temp_outage'), 1);
+
+    for (const job of [missingVideoJob, rejectedUrlJob]) {
+      const [row] = await db
+        .select()
+        .from(schema.publishingJobs)
+        .where(eq(schema.publishingJobs.id, job.id));
+      assert.equal(row.status, 'failed');
+      assert.equal(row.scheduledAt, null);
+      assert.doesNotMatch(row.errorMessage || '', /Retry in/);
+      const meta = readMeta(row.tagsJson);
+      assert.equal(meta.dispatch_attempts, 1);
+      assert.equal(meta.dispatch_next_retry_at, undefined);
+      assert.equal(meta.dispatch_claimed_at, undefined);
+    }
+
+    const [tempAfterFirst] = await db
+      .select()
+      .from(schema.publishingJobs)
+      .where(eq(schema.publishingJobs.id, temporaryJob.id));
+    assert.equal(tempAfterFirst.status, 'scheduled');
+    assert.ok(tempAfterFirst.scheduledAt && tempAfterFirst.scheduledAt.getTime() > Date.now());
+    assert.match(tempAfterFirst.errorMessage || '', /Attempt 1\/4 failed\. Retry in 1 minute/);
+
+    // Make the temporary job due again and dispatch. Permanent jobs stay untouched.
+    await db
+      .update(schema.publishingJobs)
+      .set({ scheduledAt: new Date(Date.now() - 60_000) })
+      .where(eq(schema.publishingJobs.id, temporaryJob.id));
+
+    const second = await autoPublisher.dispatchDueScheduledPublishingJobs(TEST_UID);
+    assert.equal(second.checkedCount, 1);
+    assert.equal(second.retriedCount, 1);
+    assert.equal(second.failedCount, 0);
+    assert.equal(callsByKey.get('sf_idem_perm_missing_video'), 1);
+    assert.equal(callsByKey.get('sf_idem_perm_rejected_url'), 1);
+    assert.equal(callsByKey.get('sf_idem_temp_outage'), 2);
+  } finally {
+    autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok = originalTiktok;
+  }
+});
