@@ -40,6 +40,7 @@ export interface QualityGateSceneInput {
     averageLuminance?: number | null;
     darkPixelRatio?: number | null;
   } | null;
+  audioAnalysis?: WavAudioAnalysis;
 }
 
 export interface QualityGateSceneResult {
@@ -461,7 +462,10 @@ function evaluateSceneQuality(
 
   // Automated audio review: detect silent or clipped PCM narration.
   if (hasAudioReference) {
-    const audio = analyzeWavDataUri(scene.audioClipUrl);
+    const audio =
+      scene.audioAnalysis !== undefined
+        ? scene.audioAnalysis
+        : analyzeWavDataUri(scene.audioClipUrl);
     if (audio.analyzed) {
       if (audio.peak < 0.01 || audio.rms < 0.0015) {
         issues.push({
@@ -481,7 +485,11 @@ function evaluateSceneQuality(
 
   // Automated visual review: detect black frames from PNG data or metadata.
   let frameAnalysis = scene.frameAnalysis || null;
-  if (!frameAnalysis && typeof scene.imageUrl === 'string' && scene.imageUrl.startsWith('data:image/png')) {
+  if (
+    scene.frameAnalysis === undefined &&
+    typeof scene.imageUrl === 'string' &&
+    scene.imageUrl.startsWith('data:image/png')
+  ) {
     const png = analyzePngDataUri(scene.imageUrl);
     if (png.analyzed) {
       frameAnalysis = {

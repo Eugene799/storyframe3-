@@ -334,7 +334,7 @@ export async function runSceneContinuityCheck(params: {
     .from(projects)
     .where(and(eq(projects.id, params.projectId), eq(projects.userUid, params.userUid)))
     .limit(1);
-  if (!project) throw new CreativeControlError('Project not found or access denied.', 404);
+  if (!project) throw new CreativeControlError('Project not found or access denied.', 403);
 
   const [projectScenes, settingsRows] = await Promise.all([
     db

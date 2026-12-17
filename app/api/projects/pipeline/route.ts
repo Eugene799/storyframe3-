@@ -1,15 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  verifyBearerToken,
-  toApiErrorResponse,
-  ForbiddenError,
-} from '@/src/lib/firebase-admin.ts';
-import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
+import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.ts';
 import { enforceRateLimit, withUserConcurrencyLock } from '@/src/lib/rate-limit.ts';
 import {
   PIPELINE_STAGE_ORDER,
   PipelineControlError,
-  PipelineStageExecutionError,
   cancelProductionPipeline,
   getProductionPipelineState,
   resumeProductionPipeline,
@@ -39,13 +33,8 @@ export async function GET(req: NextRequest) {
     if (!projectId) {
       return NextResponse.json({ error: 'projectId query parameter is required.' }, { status: 400 });
     }
-    if (!(await verifyProjectOwnership(projectId, decoded.uid))) {
-      throw new ForbiddenError('You do not have permission to inspect this project pipeline.');
-    }
-    const [pipeline, qualityGate] = await Promise.all([
-      getProductionPipelineState({ projectId, userUid: decoded.uid }),
-      evaluateProjectQualityGate(projectId),
-    ]);
+    const pipeline = await getProductionPipelineState({ projectId, userUid: decoded.uid });
+    const qualityGate = await evaluateProjectQualityGate(projectId);
     return NextResponse.json({ pipeline, qualityGate });
   } catch (error: unknown) {
     if (error instanceof PipelineControlError) {
@@ -78,9 +67,6 @@ export async function POST(req: NextRequest) {
     const projectId = Number(body.projectId || 0);
     if (!projectId) {
       return NextResponse.json({ error: 'projectId is required.' }, { status: 400 });
-    }
-    if (!(await verifyProjectOwnership(projectId, decoded.uid))) {
-      throw new ForbiddenError('You do not have permission to control this project pipeline.');
     }
 
     if (action === 'cancel') {
@@ -155,22 +141,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ error: `Unsupported action: ${action || '(none)'}` }, { status: 400 });
   } catch (error: unknown) {
-    if (error instanceof PipelineStageExecutionError) {
-      let pipeline = null;
-      try {
-        const decoded = await verifyBearerToken(req.headers.get('authorization'));
-        pipeline = await getProductionPipelineState({
-          projectId: error.projectId,
-          userUid: decoded.uid,
-        });
-      } catch {
-        pipeline = null;
-      }
-      return NextResponse.json(
-        { error: error.message, stage: error.stage, pipeline },
-        { status: 500 }
-      );
-    }
     if (error instanceof PipelineControlError) {
       return NextResponse.json({ error: error.message }, { status: error.statusCode });
     }

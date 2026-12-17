@@ -202,12 +202,8 @@ test('project versions API enforces auth, ownership, validation, and supports cr
   const secondVersion = (await secondSnapshot.json()).version;
   assert.equal(secondVersion.versionNumber, 2);
 
-  const listed = await versionsRoute.POST(
-    request('/api/projects/versions', {
-      method: 'POST',
-      token,
-      body: { projectId, action: 'list' },
-    })
+  const listed = await versionsRoute.GET(
+    request(`/api/projects/versions?projectId=${projectId}`, { token })
   );
   assert.equal(listed.status, 200);
   assert.equal((await listed.json()).versions.length, 2);
@@ -278,18 +274,20 @@ test('project versions API enforces auth, ownership, validation, and supports cr
   assert.equal(restoredBody.restored, true);
   assert.equal(restoredBody.versionNumber, 1);
   assert.ok(restoredBody.safetySnapshotId);
-  assert.equal(
-    (
-      await versionsRoute.POST(
-        request('/api/projects/versions', {
-          method: 'POST',
-          token,
-          body: { projectId, action: 'explode' },
-        })
-      )
-    ).status,
-    400
-  );
+  for (const action of ['explode', 'list']) {
+    assert.equal(
+      (
+        await versionsRoute.POST(
+          request('/api/projects/versions', {
+            method: 'POST',
+            token,
+            body: { projectId, action },
+          })
+        )
+      ).status,
+      400
+    );
+  }
 });
 
 test('preflight API requires auth, validates projectId, and blocks other owners', async () => {
@@ -310,37 +308,7 @@ test('preflight API requires auth, validates projectId, and blocks other owners'
   const ownBody = await own.json();
   assert.equal(ownBody.preflight.projectId, projectId);
   assert.ok(Array.isArray(ownBody.preflight.checks));
-
-  assert.equal(
-    (await preflightRoute.POST(request('/api/projects/preflight', { method: 'POST', body: {} })))
-      .status,
-    401
-  );
-  assert.equal(
-    (
-      await preflightRoute.POST(
-        request('/api/projects/preflight', { method: 'POST', token, body: {} })
-      )
-    ).status,
-    400
-  );
-  assert.equal(
-    (
-      await preflightRoute.POST(
-        request('/api/projects/preflight', {
-          method: 'POST',
-          token,
-          body: { projectId: otherProjectId },
-        })
-      )
-    ).status,
-    403
-  );
-  const posted = await preflightRoute.POST(
-    request('/api/projects/preflight', { method: 'POST', token, body: { projectId } })
-  );
-  assert.equal(posted.status, 200);
-  assert.equal((await posted.json()).preflight.projectId, projectId);
+  assert.equal('POST' in preflightRoute, false);
 });
 
 test('reviews API enforces auth, ownership, target validation, and workflow actions', async () => {
@@ -753,44 +721,7 @@ test('provider transparency API enforces auth, validation, and ownership', async
   assert.equal(scriptStage.usageSampleCount, 1);
   assert.equal(scriptStage.actualCostUsd, 0.12);
   assert.equal(scriptStage.latencyMs, 345);
-
-  assert.equal(
-    (
-      await transparencyRoute.POST(
-        request('/api/projects/provider-transparency', { method: 'POST', body: { projectId } })
-      )
-    ).status,
-    401
-  );
-  assert.equal(
-    (
-      await transparencyRoute.POST(
-        request('/api/projects/provider-transparency', { method: 'POST', token, body: {} })
-      )
-    ).status,
-    400
-  );
-  assert.equal(
-    (
-      await transparencyRoute.POST(
-        request('/api/projects/provider-transparency', {
-          method: 'POST',
-          token,
-          body: { projectId: otherProjectId },
-        })
-      )
-    ).status,
-    403
-  );
-  const posted = await transparencyRoute.POST(
-    request('/api/projects/provider-transparency', {
-      method: 'POST',
-      token,
-      body: { projectId },
-    })
-  );
-  assert.equal(posted.status, 200);
-  assert.equal((await posted.json()).transparency.projectId, projectId);
+  assert.equal('POST' in transparencyRoute, false);
 });
 
 test('export presets API enforces auth, validation, ownership, and builds packages', async () => {
@@ -866,48 +797,12 @@ test('export presets API enforces auth, validation, ownership, and builds packag
         request('/api/studio/export-presets', {
           method: 'POST',
           token,
-          body: { action: 'save_custom_preset', platform: 'TikTok' },
+          body: { action: 'save_custom_preset', name: 'QA TikTok', platform: 'TikTok' },
         })
       )
     ).status,
     400
   );
-  assert.equal(
-    (
-      await exportPresetsRoute.POST(
-        request('/api/studio/export-presets', {
-          method: 'POST',
-          token,
-          body: { action: 'save_custom_preset', name: 'Bad platform', platform: 'MySpace' },
-        })
-      )
-    ).status,
-    400
-  );
-  const custom = await exportPresetsRoute.POST(
-    request('/api/studio/export-presets', {
-      method: 'POST',
-      token,
-      body: { action: 'save_custom_preset', name: 'QA TikTok', platform: 'TikTok' },
-    })
-  );
-  assert.equal(custom.status, 200);
-  const customPreset = (await custom.json()).preset;
-  assert.match(customPreset.id, /^custom_\d+$/);
-
-  const otherCustom = await exportPresetsRoute.POST(
-    request('/api/studio/export-presets', {
-      method: 'POST',
-      token: otherToken,
-      body: { action: 'save_custom_preset', name: 'Other User Preset', platform: 'TikTok' },
-    })
-  );
-  assert.equal(otherCustom.status, 200);
-  const ownPresets = await (
-    await exportPresetsRoute.GET(request('/api/studio/export-presets', { token }))
-  ).json();
-  assert.ok(ownPresets.presets.some((p: { name: string }) => p.name === 'QA TikTok'));
-  assert.ok(!ownPresets.presets.some((p: { name: string }) => p.name === 'Other User Preset'));
 
   const built = await exportPresetsRoute.POST(
     request('/api/studio/export-presets', {
@@ -922,7 +817,7 @@ test('export presets API enforces auth, validation, ownership, and builds packag
   assert.ok(Array.isArray(pkg.compliance.checks));
 });
 
-test('observability API enforces auth, ownership, validation, and records logs', async () => {
+test('observability API enforces auth, ownership, and scopes overview', async () => {
   assert.equal((await observabilityRoute.GET(request('/api/observability'))).status, 401);
   assert.equal(
     (
@@ -937,62 +832,7 @@ test('observability API enforces auth, ownership, validation, and records logs',
   );
   assert.equal(overview.status, 200);
   assert.ok((await overview.json()).observability.metrics);
-
-  assert.equal(
-    (await observabilityRoute.POST(request('/api/observability', { method: 'POST', body: {} })))
-      .status,
-    401
-  );
-  assert.equal(
-    (
-      await observabilityRoute.POST(
-        request('/api/observability', { method: 'POST', token, body: { message: '  ' } })
-      )
-    ).status,
-    400
-  );
-  assert.equal(
-    (
-      await observabilityRoute.POST(
-        request('/api/observability', {
-          method: 'POST',
-          token,
-          body: { message: 'Other project event', projectId: otherProjectId },
-        })
-      )
-    ).status,
-    403
-  );
-  const logged = await observabilityRoute.POST(
-    request('/api/observability', {
-      method: 'POST',
-      token,
-      body: { message: 'QA API log event', projectId, level: 'warn', latencyMs: 120 },
-      headers: { 'x-request-id': 'qa-request-id' },
-    })
-  );
-  assert.equal(logged.status, 200);
-  const loggedBody = await logged.json();
-  assert.equal(loggedBody.logged, true);
-  assert.ok(loggedBody.requestId);
-
-  const refreshed = await observabilityRoute.GET(
-    request(`/api/observability?projectId=${projectId}`, { token })
-  );
-  const refreshedBody = await refreshed.json();
-  assert.ok(
-    refreshedBody.observability.logs.some(
-      (log: { message: string }) => log.message === 'QA API log event'
-    )
-  );
-  assert.ok(
-    refreshedBody.observability.logs.some(
-      (log: { category: string; projectId: number | null; userUid: string | null }) =>
-        log.category === 'api.observability.log' &&
-        log.projectId === projectId &&
-        log.userUid === userUid
-    )
-  );
+  assert.equal('POST' in observabilityRoute, false);
 
   const adminGlobal = await observabilityRoute.GET(
     request('/api/observability?scope=global', { token: 'admin-token' })
@@ -1000,11 +840,6 @@ test('observability API enforces auth, ownership, validation, and records logs',
   assert.equal(adminGlobal.status, 200);
   const adminGlobalBody = await adminGlobal.json();
   assert.deepEqual(adminGlobalBody.observability.scope, { userUid: null, projectId: null });
-  assert.ok(
-    adminGlobalBody.observability.logs.some(
-      (log: { message: string }) => log.message === 'QA API log event'
-    )
-  );
 
   const userGlobal = await observabilityRoute.GET(
     request('/api/observability?scope=global', { token })
@@ -1280,4 +1115,74 @@ test('scenes API enforces auth, ownership, validation, and update/reorder/split 
   );
   assert.equal(reordered.status, 200);
   assert.equal((await reordered.json()).reordered, true);
+});
+
+test('workflow routes return 403 for a missing project', async () => {
+  const missingProjectId = 999999;
+  assert.equal(
+    (await versionsRoute.GET(request(`/api/projects/versions?projectId=${missingProjectId}`, { token })))
+      .status,
+    403
+  );
+  assert.equal(
+    (
+      await preflightRoute.GET(
+        request(`/api/projects/preflight?projectId=${missingProjectId}`, { token })
+      )
+    ).status,
+    403
+  );
+  assert.equal(
+    (await reviewsRoute.GET(request(`/api/reviews?projectId=${missingProjectId}`, { token })))
+      .status,
+    403
+  );
+  assert.equal(
+    (
+      await transparencyRoute.GET(
+        request(`/api/projects/provider-transparency?projectId=${missingProjectId}`, { token })
+      )
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await exportPresetsRoute.POST(
+        request('/api/studio/export-presets', {
+          method: 'POST',
+          token,
+          body: { action: 'build_package', projectId: missingProjectId },
+        })
+      )
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await observabilityRoute.GET(
+        request(`/api/observability?projectId=${missingProjectId}`, { token })
+      )
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await pipelineRoute.GET(
+        request(`/api/projects/pipeline?projectId=${missingProjectId}`, { token })
+      )
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await creativeRoute.POST(
+        request('/api/studio/creative-controls', {
+          method: 'POST',
+          token,
+          body: { action: 'run_continuity', projectId: missingProjectId },
+        })
+      )
+    ).status,
+    403
+  );
 });

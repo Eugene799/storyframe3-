@@ -13,6 +13,16 @@ import {
   evaluateQualityGate,
 } from './production-quality-gate.ts';
 
+export class PreflightError extends Error {
+  public readonly statusCode: number;
+
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = 'PreflightError';
+    this.statusCode = statusCode;
+  }
+}
+
 export type PreflightStatus = 'pass' | 'warn' | 'fail';
 
 export interface PreflightCheck {
@@ -60,6 +70,18 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function memoizeByUrl<T>(analyze: (url: string) => T): (url: string) => T {
+  const cache = new Map<string, T>();
+  return (url) => {
+    let value = cache.get(url);
+    if (value === undefined) {
+      value = analyze(url);
+      cache.set(url, value);
+    }
+    return value;
+  };
+}
+
 function usableMediaUrl(value: unknown, prefix: string): boolean {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
@@ -77,17 +99,15 @@ function usableMediaUrl(value: unknown, prefix: string): boolean {
  */
 export async function runProjectPreflight(params: {
   projectId: number;
-  userUid?: string;
+  userUid: string;
 }): Promise<PreflightReport> {
-  const [project] = params.userUid
-    ? await db
-        .select()
-        .from(projects)
-        .where(and(eq(projects.id, params.projectId), eq(projects.userUid, params.userUid)))
-        .limit(1)
-    : await db.select().from(projects).where(eq(projects.id, params.projectId)).limit(1);
+  const [project] = await db
+    .select()
+    .from(projects)
+    .where(and(eq(projects.id, params.projectId), eq(projects.userUid, params.userUid)))
+    .limit(1);
   if (!project) {
-    throw new Error('Project not found or access denied.');
+    throw new PreflightError('Project not found or access denied.', 403);
   }
 
   const [projectScenes, latestPublishJob, qaJob, settings] = await Promise.all([
@@ -155,7 +175,10 @@ export async function runProjectPreflight(params: {
   let blackFrameScenes: number[] = [];
   let mediaSizeWarnings: string[] = [];
 
-  for (const scene of sortedScenes) {
+  const getAudioAnalysis = memoizeByUrl(analyzeWavDataUri);
+  const getPngAnalysis = memoizeByUrl(analyzePngDataUri);
+
+  const preparedScenes = sortedScenes.map((scene) => {
     const hasVisual =
       usableMediaUrl(scene.videoClipUrl, 'data:video/') ||
       usableMediaUrl(scene.imageUrl, 'data:image/');
@@ -169,17 +192,22 @@ export async function runProjectPreflight(params: {
     const cues = Array.isArray(scene.captionCuesJson) ? scene.captionCuesJson : [];
     if (cues.length === 0) missingCaptionScenes.push(scene.sceneNumber);
 
-    if (usableMediaUrl(scene.audioClipUrl, 'data:audio/')) {
-      const audio = analyzeWavDataUri(scene.audioClipUrl);
-      if (audio.analyzed) {
-        if (audio.peak < 0.01 || audio.rms < 0.0015) silentScenes.push(scene.sceneNumber);
-        if (audio.clippedRatio > 0.02 || audio.peak > 1.05) clippedScenes.push(scene.sceneNumber);
+    const audioUrl = usableMediaUrl(scene.audioClipUrl, 'data:audio/')
+      ? String(scene.audioClipUrl)
+      : null;
+    const audioAnalysis = audioUrl ? getAudioAnalysis(audioUrl) : undefined;
+    if (audioAnalysis?.analyzed) {
+      if (audioAnalysis.peak < 0.01 || audioAnalysis.rms < 0.0015) {
+        silentScenes.push(scene.sceneNumber);
+      }
+      if (audioAnalysis.clippedRatio > 0.02 || audioAnalysis.peak > 1.05) {
+        clippedScenes.push(scene.sceneNumber);
       }
     }
 
-    let frameAnalysis: { averageLuminance?: number; darkPixelRatio?: number } | null = null;
+    let frameAnalysis: { averageLuminance: number; darkPixelRatio: number } | null = null;
     if (typeof scene.imageUrl === 'string' && scene.imageUrl.startsWith('data:image/png')) {
-      const png = analyzePngDataUri(scene.imageUrl);
+      const png = getPngAnalysis(scene.imageUrl);
       if (png.analyzed) {
         frameAnalysis = {
           averageLuminance: png.averageLuminance,
@@ -201,7 +229,9 @@ export async function runProjectPreflight(params: {
     if (typeof scene.audioClipUrl === 'string' && scene.audioClipUrl.startsWith('data:audio/')) {
       mediaSizeWarnings.push(`Scene #${scene.sceneNumber} stores inline audio data.`);
     }
-  }
+
+    return { ...scene, frameAnalysis, audioAnalysis };
+  });
 
   add(
     'assets_visual',
@@ -237,7 +267,7 @@ export async function runProjectPreflight(params: {
   );
 
   const missingCueOverlaps = evaluateQualityGate({
-    scenes: sortedScenes,
+    scenes: preparedScenes,
     liveAssets,
   }).issues.filter(
     (issue) => issue.code === 'subtitle_overlap' || issue.code === 'caption_problem'

@@ -92,16 +92,16 @@ async function requireOwnedProject(projectId: number, userUid: string) {
     .where(and(eq(projects.id, projectId), eq(projects.userUid, userUid)))
     .limit(1);
   if (!project) {
-    throw new VersionControlError('Project not found or access denied.', 404);
+    throw new VersionControlError('Project not found or access denied.', 403);
   }
   return project;
 }
 
-export async function captureProjectSnapshot(
-  projectId: number,
+async function buildProjectSnapshot(
+  project: typeof projects.$inferSelect,
   userUid: string
 ): Promise<ProjectSnapshot> {
-  const project = await requireOwnedProject(projectId, userUid);
+  const projectId = project.id;
   const [projectScripts, projectStoryboards, projectScenes] = await Promise.all([
     db.select().from(scripts).where(eq(scripts.projectId, projectId)).orderBy(scripts.id),
     db
@@ -178,16 +178,24 @@ export async function captureProjectSnapshot(
   };
 }
 
-export async function createProjectVersionSnapshot(params: {
-  projectId: number;
-  userUid: string;
-  label?: string;
-}): Promise<typeof projectVersions.$inferSelect> {
-  const snapshot = await captureProjectSnapshot(params.projectId, params.userUid);
+export async function captureProjectSnapshot(
+  projectId: number,
+  userUid: string
+): Promise<ProjectSnapshot> {
+  const project = await requireOwnedProject(projectId, userUid);
+  return buildProjectSnapshot(project, userUid);
+}
+
+async function insertProjectVersionSnapshot(
+  project: typeof projects.$inferSelect,
+  userUid: string,
+  label?: string
+): Promise<typeof projectVersions.$inferSelect> {
+  const snapshot = await buildProjectSnapshot(project, userUid);
   const [latest] = await db
     .select({ versionNumber: projectVersions.versionNumber })
     .from(projectVersions)
-    .where(eq(projectVersions.projectId, params.projectId))
+    .where(eq(projectVersions.projectId, project.id))
     .orderBy(desc(projectVersions.versionNumber))
     .limit(1);
   const nextVersionNumber = (latest?.versionNumber || 0) + 1;
@@ -195,13 +203,22 @@ export async function createProjectVersionSnapshot(params: {
   const [inserted] = await db
     .insert(projectVersions)
     .values({
-      projectId: params.projectId,
+      projectId: project.id,
       versionNumber: nextVersionNumber,
-      label: (params.label || `Snapshot v${nextVersionNumber}`).slice(0, 160),
+      label: (label || `Snapshot v${nextVersionNumber}`).slice(0, 160),
       snapshotJson: snapshot,
     })
     .returning();
   return inserted;
+}
+
+export async function createProjectVersionSnapshot(params: {
+  projectId: number;
+  userUid: string;
+  label?: string;
+}): Promise<typeof projectVersions.$inferSelect> {
+  const project = await requireOwnedProject(params.projectId, params.userUid);
+  return insertProjectVersionSnapshot(project, params.userUid, params.label);
 }
 
 export interface ProjectVersionSummary {
@@ -416,7 +433,7 @@ export async function restoreProjectVersion(params: {
   safetySnapshotId: number;
   restored: { sceneCount: number; scriptCount: number; storyboardCount: number };
 }> {
-  await requireOwnedProject(params.projectId, params.userUid);
+  const project = await requireOwnedProject(params.projectId, params.userUid);
   const [version] = await db
     .select()
     .from(projectVersions)
@@ -436,11 +453,11 @@ export async function restoreProjectVersion(params: {
   }
 
   // Keep a safety snapshot so a restore can be rolled back.
-  const safety = await createProjectVersionSnapshot({
-    projectId: params.projectId,
-    userUid: params.userUid,
-    label: `Auto-snapshot before restoring v${version.versionNumber}`,
-  });
+  const safety = await insertProjectVersionSnapshot(
+    project,
+    params.userUid,
+    `Auto-snapshot before restoring v${version.versionNumber}`
+  );
 
   const projectData = snapshot.project;
   const snapshotScripts = Array.isArray(snapshot.scripts) ? snapshot.scripts : [];

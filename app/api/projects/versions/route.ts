@@ -1,10 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  ForbiddenError,
-  toApiErrorResponse,
-  verifyBearerToken,
-} from '@/src/lib/firebase-admin.ts';
-import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
+import { toApiErrorResponse, verifyBearerToken } from '@/src/lib/firebase-admin.ts';
 import {
   VersionControlError,
   compareProjectVersions,
@@ -26,9 +21,6 @@ export async function GET(req: NextRequest) {
       setScope({ userUid: decoded.uid, projectId: projectId || null });
       if (!projectId) {
         return NextResponse.json({ error: 'projectId query parameter is required.' }, { status: 400 });
-      }
-      if (!(await verifyProjectOwnership(projectId, decoded.uid))) {
-        throw new ForbiddenError('You do not have permission to inspect this project history.');
       }
       const versions = await listProjectVersions(projectId, decoded.uid);
       return NextResponse.json({ projectId, versions });
@@ -55,9 +47,6 @@ export async function POST(req: NextRequest) {
       setScope({ userUid: decoded.uid, projectId: projectId || null });
       if (!projectId) {
         return NextResponse.json({ error: 'projectId is required.' }, { status: 400 });
-      }
-      if (!(await verifyProjectOwnership(projectId, decoded.uid))) {
-        throw new ForbiddenError('You do not have permission to modify this project history.');
       }
 
       if (action === 'create') {
@@ -104,11 +93,6 @@ export async function POST(req: NextRequest) {
           targetVersionId,
         });
         return NextResponse.json(result);
-      }
-
-      if (action === 'list') {
-        const versions = await listProjectVersions(projectId, decoded.uid);
-        return NextResponse.json({ projectId, versions });
       }
 
       return NextResponse.json({ error: `Unsupported action: ${action}` }, { status: 400 });

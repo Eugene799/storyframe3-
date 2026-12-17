@@ -312,45 +312,6 @@ function mapCustomPresetRow(row: typeof publishingPresets.$inferSelect): ExportP
   };
 }
 
-export async function saveCustomExportPreset(params: {
-  userUid: string;
-  name: string;
-  platform: string;
-  aspectRatio?: string;
-  resolution?: string;
-  captionsEnabled?: boolean;
-  captionStyle?: string;
-  thumbnailStrategy?: string;
-  metadataTemplate?: Record<string, unknown>;
-  complianceChecklist?: string[];
-}) {
-  const base = findBuiltInPresetByIdOrPlatform(params.platform);
-  if (!base) {
-    throw new ExportPresetError(
-      'Choose a supported platform: YouTube, YouTube Shorts, TikTok, Instagram Reels, X, or Farcaster.',
-      400
-    );
-  }
-  const name = (params.name || '').trim();
-  if (!name) throw new ExportPresetError('Preset name is required.', 400);
-  const [inserted] = await db
-    .insert(publishingPresets)
-    .values({
-      userUid: params.userUid,
-      name: name.slice(0, 120),
-      platform: base.platform,
-      aspectRatio: (params.aspectRatio || base.aspectRatio).slice(0, 20),
-      resolution: (params.resolution || base.resolution).slice(0, 40),
-      captionsEnabled: params.captionsEnabled !== false,
-      captionStyle: (params.captionStyle || base.captions.style).slice(0, 80),
-      thumbnailStrategy: (params.thumbnailStrategy || base.thumbnail.strategy).slice(0, 80),
-      metadataTemplateJson: (params.metadataTemplate || base.metadata) as never,
-      complianceChecklistJson: (params.complianceChecklist || base.checklist) as never,
-    })
-    .returning();
-  return mapCustomPresetRow(inserted);
-}
-
 async function resolvePreset(params: {
   userUid: string;
   presetId?: string | null;
@@ -419,7 +380,7 @@ export async function buildExportPackage(params: {
     .from(projects)
     .where(and(eq(projects.id, params.projectId), eq(projects.userUid, params.userUid)))
     .limit(1);
-  if (!project) throw new ExportPresetError('Project not found or access denied.', 404);
+  if (!project) throw new ExportPresetError('Project not found or access denied.', 403);
 
   const preset = await resolvePreset({
     userUid: params.userUid,

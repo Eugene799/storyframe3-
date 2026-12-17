@@ -653,7 +653,15 @@ async function requireOwnedProject(
     .where(and(eq(projects.id, projectId), eq(projects.userUid, userUid)))
     .limit(1);
   if (!project) {
-    throw new PipelineControlError('Project not found or access denied.', 404);
+    throw new PipelineControlError('Project not found or access denied.', 403);
+  }
+  return project;
+}
+
+async function loadProjectById(projectId: number): Promise<typeof projects.$inferSelect> {
+  const [project] = await db.select().from(projects).where(eq(projects.id, projectId)).limit(1);
+  if (!project) {
+    throw new PipelineControlError('Project not found or access denied.', 403);
   }
   return project;
 }
@@ -3078,7 +3086,7 @@ export async function resumeProductionPipeline(params: {
   projectId: number;
   userUid: string;
 }): Promise<ProductionPipelineState> {
-  await requireOwnedProject(params.projectId, params.userUid);
+  const project = await requireOwnedProject(params.projectId, params.userUid);
   const jobs = await loadProjectJobs(params.projectId);
   for (const job of jobs) {
     if (job.status !== 'running') continue;
@@ -3129,7 +3137,7 @@ export async function resumeProductionPipeline(params: {
     });
   }
 
-  return getProductionPipelineState(params);
+  return buildProductionPipelineState(await loadProjectById(project.id));
 }
 
 export async function retryProductionStage(params: {
@@ -3137,7 +3145,7 @@ export async function retryProductionStage(params: {
   userUid: string;
   stage?: PipelineStageName;
 }): Promise<ProductionPipelineState> {
-  await requireOwnedProject(params.projectId, params.userUid);
+  const project = await requireOwnedProject(params.projectId, params.userUid);
   const jobs = await loadProjectJobs(params.projectId);
   const target = params.stage
     ? jobs.find((job) => job.stage === params.stage)
@@ -3165,7 +3173,7 @@ export async function retryProductionStage(params: {
   }
 
   await setProjectStatusForStage(params.projectId, target.stage as PipelineStageName);
-  return getProductionPipelineState(params);
+  return buildProductionPipelineState(await loadProjectById(project.id));
 }
 
 export async function cancelProductionPipeline(params: {
@@ -3195,16 +3203,15 @@ export async function cancelProductionPipeline(params: {
       .set({ status: 'cancelled', updatedAt: new Date() })
       .where(and(eq(projects.id, params.projectId), ne(projects.status, 'completed')));
   }
-  return getProductionPipelineState(params);
+  return buildProductionPipelineState(await loadProjectById(project.id));
 }
 
-export async function getProductionPipelineState(params: {
-  projectId: number;
-  userUid: string;
-}): Promise<ProductionPipelineState> {
-  const project = await requireOwnedProject(params.projectId, params.userUid);
-  const jobs = await loadProjectJobs(params.projectId);
-  const projectScenes = await loadProjectScenes(params.projectId);
+async function buildProductionPipelineState(
+  project: typeof projects.$inferSelect
+): Promise<ProductionPipelineState> {
+  const projectId = project.id;
+  const jobs = await loadProjectJobs(projectId);
+  const projectScenes = await loadProjectScenes(projectId);
   const plan = calculateScenePlan({
     targetDurationSec: project.targetDurationSec,
     formatType: project.formatType as 'short_form' | 'long_form',
@@ -3268,6 +3275,14 @@ export async function getProductionPipelineState(params: {
       jobs.reduce((sum, job) => sum + Number(job.estimatedCostUsd || 0), 0)
     ),
   };
+}
+
+export async function getProductionPipelineState(params: {
+  projectId: number;
+  userUid: string;
+}): Promise<ProductionPipelineState> {
+  const project = await requireOwnedProject(params.projectId, params.userUid);
+  return buildProductionPipelineState(project);
 }
 
 async function finalizeCompletedProject(

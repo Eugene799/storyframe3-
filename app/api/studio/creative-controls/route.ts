@@ -1,13 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  ForbiddenError,
-  toApiErrorResponse,
-  verifyBearerToken,
-} from '@/src/lib/firebase-admin.ts';
-import {
-  ensureDirectorProfileAndSeed,
-  verifyProjectOwnership,
-} from '@/src/lib/studio-repository.ts';
+import { toApiErrorResponse, verifyBearerToken } from '@/src/lib/firebase-admin.ts';
+import { ensureDirectorProfileAndSeed } from '@/src/lib/studio-repository.ts';
 import {
   CreativeControlError,
   deleteBrandKit,
@@ -137,9 +130,6 @@ export async function POST(req: NextRequest) {
         setScope({ projectId: projectId || null });
         if (!projectId) {
           return NextResponse.json({ error: 'projectId is required.' }, { status: 400 });
-        }
-        if (!(await verifyProjectOwnership(projectId, decoded.uid))) {
-          throw new ForbiddenError('You do not have permission to inspect this project.');
         }
         const continuity = await runSceneContinuityCheck({ projectId, userUid: decoded.uid });
         return NextResponse.json({ continuity });

@@ -1,10 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  ForbiddenError,
-  toApiErrorResponse,
-  verifyBearerToken,
-} from '@/src/lib/firebase-admin.ts';
-import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
+import { toApiErrorResponse, verifyBearerToken } from '@/src/lib/firebase-admin.ts';
 import {
   ReviewWorkflowError,
   addReviewComment,
@@ -36,9 +31,6 @@ export async function GET(req: NextRequest) {
       if (!projectId) {
         return NextResponse.json({ error: 'projectId query parameter is required.' }, { status: 400 });
       }
-      if (!(await verifyProjectOwnership(projectId, decoded.uid))) {
-        throw new ForbiddenError('You do not have permission to inspect these reviews.');
-      }
       const payload = await listProjectReviews(projectId, decoded.uid);
       return NextResponse.json({ projectId, ...payload });
     } catch (error: unknown) {
@@ -67,9 +59,6 @@ export async function POST(req: NextRequest) {
       const action = String(body.action || '').trim().toLowerCase();
       if (!projectId) {
         return NextResponse.json({ error: 'projectId is required.' }, { status: 400 });
-      }
-      if (!(await verifyProjectOwnership(projectId, decoded.uid))) {
-        throw new ForbiddenError('You do not have permission to change reviews for this project.');
       }
 
       if (action === 'submit') {

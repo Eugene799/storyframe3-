@@ -38,7 +38,7 @@ async function requireOwnedProject(projectId: number, userUid: string) {
     .where(and(eq(projects.id, projectId), eq(projects.userUid, userUid)))
     .limit(1);
   if (!project) {
-    throw new ReviewWorkflowError('Project not found or access denied.', 404);
+    throw new ReviewWorkflowError('Project not found or access denied.', 403);
   }
   return project;
 }

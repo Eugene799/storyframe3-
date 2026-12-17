@@ -152,7 +152,7 @@ export async function getProjectProviderTransparency(params: {
     .where(and(eq(projects.id, params.projectId), eq(projects.userUid, params.userUid)))
     .limit(1);
   if (!project) {
-    throw new ProviderTransparencyError('Project not found or access denied.', 404);
+    throw new ProviderTransparencyError('Project not found or access denied.', 403);
   }
 
   const [jobs, usageRows] = await Promise.all([
