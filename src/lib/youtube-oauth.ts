@@ -1,4 +1,5 @@
 import { getServerEnvConfig } from './env-config.ts';
+import { decryptOAuthToken } from './crypto-and-storage.ts';
 
 export interface StoredYouTubeOAuthToken {
   access_token?: string;
@@ -84,6 +85,94 @@ export async function refreshYouTubeAccessToken(
 /**
  * Reads the connected channel title and ID from the YouTube Data API.
  */
+export interface YouTubeTokenRevocationResult {
+  revoked: boolean;
+  alreadyRevoked?: boolean;
+  error?: string;
+}
+
+/**
+ * Revokes a Google OAuth token so it can no longer publish to YouTube.
+ * Revoking a refresh token also revokes its access tokens. Google returns
+ * `invalid_token` when a token is already revoked or expired, which is safe
+ * to treat as success for account deletion retries.
+ */
+export async function revokeYouTubeOAuthToken(
+  token: string
+): Promise<YouTubeTokenRevocationResult> {
+  const trimmed = (token || '').trim();
+  if (!trimmed) {
+    return { revoked: false, error: 'Missing YouTube OAuth token.' };
+  }
+
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: trimmed }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) {
+      return { revoked: true };
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      error_description?: string;
+    };
+    if (res.status === 400 && data.error === 'invalid_token') {
+      return { revoked: true, alreadyRevoked: true };
+    }
+    return {
+      revoked: false,
+      error:
+        data.error_description ||
+        data.error ||
+        `Google token revocation failed with HTTP ${res.status}.`,
+    };
+  } catch (error) {
+    return {
+      revoked: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : 'Unable to reach the Google token revocation endpoint.',
+    };
+  }
+}
+
+/**
+ * Decrypts the saved YouTube token and revokes the refresh token (or access
+ * token when no refresh token exists). Returns `attempted: false` when the
+ * account has no usable saved token. Corrupt ciphertext is skipped because it
+ * cannot be used to publish.
+ */
+export async function revokeSavedYouTubeOAuthToken(
+  encryptedToken: string | null | undefined
+): Promise<YouTubeTokenRevocationResult & { attempted: boolean }> {
+  if (!encryptedToken) {
+    return { attempted: false, revoked: false };
+  }
+
+  let stored: StoredYouTubeOAuthToken;
+  try {
+    stored = parseStoredYouTubeOAuthToken(decryptOAuthToken(encryptedToken));
+  } catch (error) {
+    console.warn(
+      'Skipping YouTube token revocation because the stored token could not be decrypted:',
+      error instanceof Error ? error.message : String(error)
+    );
+    return { attempted: false, revoked: false };
+  }
+
+  const token = (stored.refresh_token || stored.access_token || '').trim();
+  if (!token) {
+    return { attempted: false, revoked: false };
+  }
+
+  const result = await revokeYouTubeOAuthToken(token);
+  return { attempted: true, ...result };
+}
+
 export async function fetchYouTubeChannelProfile(
   accessToken: string
 ): Promise<{ channelId: string; title: string } | null> {

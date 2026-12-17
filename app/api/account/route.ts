@@ -7,7 +7,9 @@ import {
 } from '@/src/lib/firebase-admin.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
-import { profiles } from '@/src/db/schema.ts';
+import { profiles, userSettings } from '@/src/db/schema.ts';
+import { revokeSavedYouTubeOAuthToken } from '@/src/lib/youtube-oauth.ts';
+import { cancelActiveStripeSubscriptionsForAccount } from '@/src/lib/stripe-account-cleanup.ts';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,10 +37,14 @@ function getErrorCode(error: unknown): string | null {
 
 /**
  * DELETE /api/account
- * Authenticated self-service account deletion. Deletes the user's profile row
- * (which cascades to all workspace records) and the Firebase Auth user in one
- * database transaction. If Firebase Auth deletion fails, the SQL delete rolls
- * back and an error is returned, so the account is not left half-deleted.
+ * Authenticated self-service account deletion. Cancels active Stripe
+ * subscriptions and revokes the saved YouTube OAuth token first, so the
+ * deleted user cannot keep getting billed or publishing. Then deletes the
+ * user's profile row (which cascades to all workspace records) and the
+ * Firebase Auth user in one database transaction. If Firebase Auth deletion
+ * fails, the SQL delete rolls back and an error is returned, so the account is
+ * not left half-deleted. If billing or YouTube cleanup fails, deletion stops
+ * before any database or sign-in data is removed, so the user can retry.
  */
 export async function DELETE(req: NextRequest) {
   try {
@@ -50,6 +56,57 @@ export async function DELETE(req: NextRequest) {
       windowMs: 60 * 60_000,
       label: 'account deletion',
     });
+
+    const [profile] = await db
+      .select({ email: profiles.email })
+      .from(profiles)
+      .where(eq(profiles.uid, decoded.uid))
+      .limit(1);
+
+    if (profile) {
+      const [settings] = await db
+        .select({ encryptedYoutubeToken: userSettings.encryptedYoutubeToken })
+        .from(userSettings)
+        .where(eq(userSettings.userUid, decoded.uid))
+        .limit(1);
+
+      try {
+        await cancelActiveStripeSubscriptionsForAccount({
+          emails: [profile.email, decoded.email],
+        });
+      } catch (error) {
+        console.error(
+          'Account deletion was stopped because Stripe subscriptions could not be canceled.',
+          error instanceof Error ? error.message : String(error)
+        );
+        return NextResponse.json(
+          {
+            error:
+              'Account deletion failed because we could not cancel your Stripe subscription. Your studio data and sign-in account were not deleted. Please try again.',
+            code: 'ACCOUNT_DELETION_FAILED',
+          },
+          { status: 500 }
+        );
+      }
+
+      const revocation = await revokeSavedYouTubeOAuthToken(
+        settings?.encryptedYoutubeToken
+      );
+      if (revocation.attempted && !revocation.revoked) {
+        console.error(
+          'Account deletion was stopped because the YouTube token could not be revoked.',
+          revocation.error || 'Unknown YouTube token revocation error.'
+        );
+        return NextResponse.json(
+          {
+            error:
+              'Account deletion failed because we could not revoke your YouTube access. Your studio data and sign-in account were not deleted. Please try again.',
+            code: 'ACCOUNT_DELETION_FAILED',
+          },
+          { status: 500 }
+        );
+      }
+    }
 
     for (let attempt = 1; attempt <= DELETE_ATTEMPTS; attempt++) {
       try {
