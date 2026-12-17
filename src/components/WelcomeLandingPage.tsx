@@ -775,7 +775,7 @@ export default function WelcomeLandingPage() {
               </div>
 
               {/* Interactive Track Filter */}
-              <div className="inline-flex items-center gap-1 p-1 rounded-md bg-slate-900 border border-slate-800 self-start">
+              <div className="flex flex-wrap items-center gap-1 p-1 rounded-md bg-slate-900 border border-slate-800 self-start max-w-full">
                 {(
                   [
                     { id: 'fast_preview', label: '720p Draft · $0.03/scene' },

@@ -81,7 +81,6 @@ const nextConfig: NextConfig = {
       },
     ];
   },
-  output: 'standalone',
   transpilePackages: ['motion'],
   webpack: (config, {dev}) => {
     if (dev) {

@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "rm -rf .next && next dev",
-    "build": "next build",
-    "start": "next start",
+    "build": "rm -rf .next && NODE_ENV=production next build",
+    "start": "NODE_ENV=production next start",
     "lint": "eslint .",
     "clean": "next clean"
   },

@@ -4409,7 +4409,13 @@ export default function StoryFrameStudio() {
                         type="button"
                         disabled={isRunningAutoPublisher}
                         onClick={async () => {
-                          if (!activeProject) return;
+                          if (!activeProject) {
+                            setActionBanner({
+                              type: 'error',
+                              message: 'Select or create a video project first before running the Auto-Publisher.',
+                            });
+                            return;
+                          }
                           setIsRunningAutoPublisher(true);
                           try {
                             const res = await fetch('/api/auto-publisher', {
@@ -4440,14 +4446,29 @@ export default function StoryFrameStudio() {
                                 Array.from(new Set([selectedTitlePattern, ...prev])).slice(0, 5)
                               );
                               await fetchStudioWorkspace(idToken);
+                              const blockedCount = data.job.results.filter(
+                                (r: { status: string }) => r.status === 'blocked_oauth' || r.status === 'failed'
+                              ).length;
                               setActionBanner({
-                                type: 'success',
+                                type: data.job.status === 'failed' ? 'error' : 'success',
                                 message:
                                   data.job.status === 'needs_review'
                                     ? `Job ${data.job.job_id} paused at NEEDS_REVIEW (Manual Review Gate active). Click "Approve & Dispatch Held Job" to release.`
-                                    : `Auto-Publisher dispatched across ${data.job.results.length} platforms with 5–45m staggered schedule and AI disclosure labels enabled.`,
+                                    : data.job.status === 'blocked_oauth'
+                                    ? `Saved publish metadata, but ${blockedCount} platform(s) need YouTube OAuth or Composio connection before live upload.`
+                                    : `Auto-Publisher processed ${data.job.results.length} platforms (check ledger below for per-platform status).`,
+                              });
+                            } else {
+                              setActionBanner({
+                                type: 'error',
+                                message: data.error || 'Auto-Publisher failed. Please verify sign-in and project ownership.',
                               });
                             }
+                          } catch {
+                            setActionBanner({
+                              type: 'error',
+                              message: 'Network error while running Auto-Publisher.',
+                            });
                           } finally {
                             setIsRunningAutoPublisher(false);
                           }
@@ -4464,7 +4485,13 @@ export default function StoryFrameStudio() {
                           type="button"
                           disabled={isRunningAutoPublisher}
                           onClick={async () => {
-                            if (!activeProject) return;
+                            if (!activeProject) {
+                              setActionBanner({
+                                type: 'error',
+                                message: 'Select an active project before approving this publish job.',
+                              });
+                              return;
+                            }
                             setIsRunningAutoPublisher(true);
                             try {
                               const res = await fetch('/api/auto-publisher', {
@@ -4491,10 +4518,20 @@ export default function StoryFrameStudio() {
                                 setLatestAutoPublishJob(data.job);
                                 await fetchStudioWorkspace(idToken);
                                 setActionBanner({
-                                  type: 'success',
-                                  message: `Approved & published job ${data.job.job_id} across ${data.job.results.length} staggered platforms.`,
+                                  type: data.job.status === 'failed' ? 'error' : 'success',
+                                  message: `Processed held job ${data.job.job_id} across ${data.job.results.length} platforms.`,
+                                });
+                              } else {
+                                setActionBanner({
+                                  type: 'error',
+                                  message: data.error || 'Failed to approve & dispatch publish job.',
                                 });
                               }
+                            } catch {
+                              setActionBanner({
+                                type: 'error',
+                                message: 'Network error while dispatching held publish job.',
+                              });
                             } finally {
                               setIsRunningAutoPublisher(false);
                             }
@@ -4528,33 +4565,40 @@ export default function StoryFrameStudio() {
                           {latestAutoPublishJob.results.map((r) => (
                             <div
                               key={r.platform}
-                              className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] flex flex-wrap items-center justify-between gap-2"
+                              className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] space-y-1"
                             >
-                              <div className="flex items-center gap-2">
-                                <span className="font-semibold text-white uppercase">
-                                  {r.platform}
-                                </span>
-                                <span className="font-mono text-slate-400">
-                                  +{r.scheduled_delay_min}m stagger
-                                </span>
-                                {r.ai_label_applied && (
-                                  <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">
-                                    AI Label: ON
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-semibold text-white uppercase">
+                                    {r.platform}
                                   </span>
-                                )}
+                                  <span className="font-mono text-slate-400">
+                                    +{r.scheduled_delay_min}m stagger
+                                  </span>
+                                  {r.ai_label_applied && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">
+                                      AI Label: ON
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 font-mono">
+                                  <span className="text-slate-400">{r.post_id}</span>
+                                  <span
+                                    className={
+                                      r.status === 'failed'
+                                        ? 'text-rose-400'
+                                        : r.status === 'needs_review' || r.status === 'blocked_oauth'
+                                        ? 'text-amber-400'
+                                        : 'text-emerald-400'
+                                    }
+                                  >
+                                    {r.status.toUpperCase()}
+                                  </span>
+                                </div>
                               </div>
-                              <div className="flex items-center gap-2 font-mono">
-                                <span className="text-slate-400">{r.post_id}</span>
-                                <span
-                                  className={
-                                    r.status === 'needs_review'
-                                      ? 'text-amber-400'
-                                      : 'text-emerald-400'
-                                  }
-                                >
-                                  {r.status.toUpperCase()}
-                                </span>
-                              </div>
+                              {r.error && (
+                                <div className="text-[11px] text-rose-300">{r.error}</div>
+                              )}
                             </div>
                           ))}
                         </div>
