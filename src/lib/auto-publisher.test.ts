@@ -17,6 +17,8 @@ type PublishingMeta = {
   dispatch_claimed_at?: string;
   dispatch_last_error?: string;
   dispatch_next_retry_at?: string;
+  dispatch_submission_token?: string;
+  dispatch_submission_started_at?: string;
   tags?: string[];
   hashtags?: string[];
 };
@@ -942,6 +944,99 @@ test('a stale worker cannot overwrite a newer upload claim', async () => {
       assert.equal(meta.dispatch_last_error, undefined);
       assert.equal(meta.post_id, undefined);
     }
+  } finally {
+    autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok = originalTiktok;
+  }
+});
+
+test('a worker crash after platform acceptance does not post again on recovery', async () => {
+  const project = await seedPublishableProject();
+  const originalTiktok = autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok;
+  let publishCalls = 0;
+  let markerSeenDuringPublish = '';
+
+  autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok = {
+    platform: 'tiktok',
+    async publish(input) {
+      publishCalls++;
+      const [during] = await db
+        .select()
+        .from(schema.publishingJobs)
+        .where(eq(schema.publishingJobs.idempotencyKey, input.idempotency_key));
+      markerSeenDuringPublish = readMeta(during.tagsJson).dispatch_submission_token || '';
+      return {
+        post_id: 'tt-crash-guard',
+        url: 'https://www.tiktok.com/@storyframe/video/42',
+        status: 'published',
+        ai_label_applied: true,
+      };
+    },
+  };
+
+  try {
+    // A normal dispatch saves the submission marker before the platform call and clears it on success.
+    const normalJob = await insertScheduledJob({
+      projectId: project.id,
+      platform: 'TikTok',
+      platformId: 'tiktok',
+      scheduledAt: new Date(Date.now() - 60_000),
+      idempotencyKey: 'sf_idem_crash_normal',
+    });
+    const first = await autoPublisher.dispatchDueScheduledPublishingJobs(TEST_UID);
+    assert.equal(first.dispatchedCount, 1);
+    assert.equal(publishCalls, 1);
+    assert.equal(markerSeenDuringPublish, 'sf_idem_crash_normal');
+    const [normalAfter] = await db
+      .select()
+      .from(schema.publishingJobs)
+      .where(eq(schema.publishingJobs.id, normalJob.id));
+    assert.equal(normalAfter.status, 'published');
+    assert.equal(readMeta(normalAfter.tagsJson).dispatch_submission_token, undefined);
+
+    // Simulate a crash after the platform accepted the post but before the result was saved.
+    // The row is left in `uploading` with a stale claim and the durable submission marker.
+    const staleClaimAt = new Date(Date.now() - 11 * 60_000).toISOString();
+    const crashedJob = await insertScheduledJob({
+      projectId: project.id,
+      platform: 'TikTok',
+      platformId: 'tiktok',
+      scheduledAt: new Date(Date.now() - 5 * 60_000),
+      status: 'uploading',
+      idempotencyKey: 'sf_idem_crashed_accepted',
+      meta: {
+        dispatch_attempts: 1,
+        dispatch_claimed_at: staleClaimAt,
+        dispatch_submission_token: 'sf_idem_crashed_accepted',
+        dispatch_submission_started_at: staleClaimAt,
+      },
+    });
+
+    const recovery = await autoPublisher.dispatchDueScheduledPublishingJobs(TEST_UID);
+    assert.equal(recovery.checkedCount, 0);
+    assert.equal(recovery.dispatchedCount, 0);
+    assert.equal(recovery.retriedCount, 0);
+    assert.equal(recovery.failedCount, 1);
+    assert.equal(publishCalls, 1, 'The crashed attempt must not call the platform again');
+
+    const [crashedAfter] = await db
+      .select()
+      .from(schema.publishingJobs)
+      .where(eq(schema.publishingJobs.id, crashedJob.id));
+    assert.equal(crashedAfter.status, 'failed');
+    assert.equal(crashedAfter.scheduledAt, null);
+    assert.match(crashedAfter.errorMessage || '', /may already be live/i);
+    const crashedMeta = readMeta(crashedAfter.tagsJson);
+    assert.equal(crashedMeta.dispatch_submission_token, 'sf_idem_crashed_accepted');
+    assert.equal(crashedMeta.dispatch_claimed_at, undefined);
+    assert.equal(crashedMeta.dispatch_next_retry_at, undefined);
+
+    // Later dispatch passes still leave the uncertain job alone.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const later = await autoPublisher.dispatchDueScheduledPublishingJobs(TEST_UID);
+    assert.equal(later.checkedCount, 0);
+    assert.equal(later.dispatchedCount, 0);
+    assert.equal(later.retriedCount, 0);
+    assert.equal(publishCalls, 1);
   } finally {
     autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok = originalTiktok;
   }

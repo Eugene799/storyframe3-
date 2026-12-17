@@ -1106,6 +1106,8 @@ type ScheduledPublishMeta = {
   dispatch_claimed_at?: string;
   dispatch_last_error?: string;
   dispatch_next_retry_at?: string;
+  dispatch_submission_token?: string;
+  dispatch_submission_started_at?: string;
   post_id?: string;
   warnings?: string[];
 } & Record<string, unknown>;
@@ -1173,12 +1175,41 @@ function buildDispatchTags(
     dispatch_last_error: errorMessage,
   };
   delete nextMeta.dispatch_claimed_at;
+  delete nextMeta.dispatch_submission_token;
+  delete nextMeta.dispatch_submission_started_at;
   if (nextRetryAt) {
     nextMeta.dispatch_next_retry_at = nextRetryAt.toISOString();
   } else {
     delete nextMeta.dispatch_next_retry_at;
   }
   return nextMeta;
+}
+
+/**
+ * Stops a job whose last attempt never recorded a result. The platform may
+ * already have accepted the post, so this job must not post again on its own.
+ */
+async function markScheduledDispatchUncertain(
+  jobId: number,
+  meta: ScheduledPublishMeta,
+  expectedClaimedAt: string | null
+): Promise<boolean> {
+  const nextMeta: ScheduledPublishMeta = { ...meta };
+  delete nextMeta.dispatch_claimed_at;
+  delete nextMeta.dispatch_last_error;
+  delete nextMeta.dispatch_next_retry_at;
+  const updatedRows = await db
+    .update(publishingJobs)
+    .set({
+      status: 'failed',
+      scheduledAt: null,
+      errorMessage:
+        'The previous publish attempt did not confirm a result. The post may already be live. Check the platform before requeuing this job.',
+      tagsJson: nextMeta,
+    })
+    .where(and(eq(publishingJobs.id, jobId), matchesUploadClaim(expectedClaimedAt)))
+    .returning({ id: publishingJobs.id });
+  return updatedRows.length > 0;
 }
 
 /**
@@ -1273,13 +1304,25 @@ async function recoverStaleUploadingPublishingJobs(
       continue;
     }
 
+    const expectedClaimedAt =
+      typeof meta.dispatch_claimed_at === 'string' ? meta.dispatch_claimed_at : null;
+
+    // The worker died after it started the platform call. The post may be live,
+    // so stop here instead of risking a duplicate post.
+    if (typeof meta.dispatch_submission_token === 'string' && meta.dispatch_submission_token.trim()) {
+      if (await markScheduledDispatchUncertain(row.id, meta, expectedClaimedAt)) {
+        failedCount++;
+      }
+      continue;
+    }
+
     const attempts = Math.max(1, Number(meta.dispatch_attempts) || 1);
     const outcome = await markScheduledDispatchFailure(
       row.id,
       meta,
       attempts,
       'The previous publish attempt did not finish. The job was recovered.',
-      typeof meta.dispatch_claimed_at === 'string' ? meta.dispatch_claimed_at : null
+      expectedClaimedAt
     );
     if (outcome === 'retry_scheduled') retriedCount++;
     else if (outcome === 'failed') failedCount++;
@@ -1332,6 +1375,8 @@ export async function requeueScheduledPublishingJob(params: {
   delete requeuedMeta.dispatch_claimed_at;
   delete requeuedMeta.dispatch_last_error;
   delete requeuedMeta.dispatch_next_retry_at;
+  delete requeuedMeta.dispatch_submission_token;
+  delete requeuedMeta.dispatch_submission_started_at;
 
   const [requeued] = await db
     .update(publishingJobs)
@@ -1452,10 +1497,25 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
         .returning({ id: publishingJobs.id });
       if (claimedRows.length === 0) continue;
       const claimToken = claimedMeta.dispatch_claimed_at as string;
+      const submissionToken = row.idempotencyKey || `due_${row.id}`;
+      const submittedMeta: ScheduledPublishMeta = {
+        ...claimedMeta,
+        dispatch_submission_token: submissionToken,
+        dispatch_submission_started_at: new Date().toISOString(),
+      };
+
+      // Persist the submission marker before calling the platform. If this
+      // worker crashes, the marker stops the next worker from posting again.
+      const submittedRows = await db
+        .update(publishingJobs)
+        .set({ tagsJson: submittedMeta })
+        .where(and(eq(publishingJobs.id, row.id), matchesUploadClaim(claimToken)))
+        .returning({ id: publishingJobs.id });
+      if (submittedRows.length === 0) continue;
 
       let output: PlatformAdapterPublishOutput;
       try {
-        const videoUrl = await resolveScheduledVideoUrl(claimedMeta);
+        const videoUrl = await resolveScheduledVideoUrl(submittedMeta);
         output = await adapter.publish({
           user_uid: userUid,
           project_id: row.projectId,
@@ -1478,7 +1538,7 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
           err instanceof Error ? err.message : 'Scheduled publish failed with an unknown error.';
         const outcome = await markScheduledDispatchFailure(
           row.id,
-          claimedMeta,
+          submittedMeta,
           attempt,
           message,
           claimToken
@@ -1490,13 +1550,15 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
 
       if (output.status === 'published') {
         const publishedMeta: ScheduledPublishMeta = {
-          ...claimedMeta,
+          ...submittedMeta,
           post_id: output.post_id || '',
           warnings: output.warnings || [],
         };
         delete publishedMeta.dispatch_claimed_at;
         delete publishedMeta.dispatch_last_error;
         delete publishedMeta.dispatch_next_retry_at;
+        delete publishedMeta.dispatch_submission_token;
+        delete publishedMeta.dispatch_submission_started_at;
         const updatedRows = await db
           .update(publishingJobs)
           .set({
@@ -1511,7 +1573,7 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
       } else if (output.status === 'blocked_oauth') {
         const blocked = await markScheduledDispatchBlocked(
           row.id,
-          claimedMeta,
+          submittedMeta,
           attempt,
           output.error || 'Platform authorization is required before publishing.',
           claimToken
@@ -1520,7 +1582,7 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
       } else {
         const outcome = await markScheduledDispatchFailure(
           row.id,
-          claimedMeta,
+          submittedMeta,
           attempt,
           output.error || 'Scheduled publish failed.',
           claimToken
