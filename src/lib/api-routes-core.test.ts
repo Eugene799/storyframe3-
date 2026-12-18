@@ -590,6 +590,68 @@ test('YouTube OAuth URL API enforces auth, config validation, and safe origin fa
   assert.match(body.url, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
 });
 
+test('YouTube OAuth URL API accepts the configured custom domain and callback uses the same redirect URI', async () => {
+  const customDomain = 'https://untitled-369.ai.studio';
+  setEnv('GOOGLE_OAUTH_CLIENT_ID', 'test-client-id');
+  setEnv('GOOGLE_OAUTH_CLIENT_SECRET', 'test-client-secret');
+  setEnv('YOUTUBE_TOKEN_ENCRYPTION_KEY', 'ab'.repeat(32));
+  setEnv('APP_URL', customDomain);
+
+  const res = await authYoutubeUrlRoute.GET(
+    request(`/api/auth/youtube/url?origin=${encodeURIComponent(customDomain)}`, { token })
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.redirectUri, `${customDomain}/auth/youtube/callback`);
+
+  const authUrl = new URL(body.url);
+  assert.equal(authUrl.searchParams.get('redirect_uri'), `${customDomain}/auth/youtube/callback`);
+  const state = authUrl.searchParams.get('state') || '';
+  const stateCheck = cryptoStorage.verifySignedOAuthState(state, 'youtube');
+  assert.ok(stateCheck.valid);
+  assert.equal(stateCheck.payload.origin, customDomain);
+  assert.equal(stateCheck.payload.uid, userUid);
+
+  const originalFetch = globalThis.fetch;
+  let tokenExchangeRedirectUri = '';
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      tokenExchangeRedirectUri = String(
+        new URLSearchParams(String(init?.body || '')).get('redirect_uri') || ''
+      );
+      return new Response(
+        JSON.stringify({
+          access_token: 'custom-domain-access-token',
+          refresh_token: 'custom-domain-refresh-token',
+          expires_in: 3600,
+          scope: 'youtube.upload youtube.readonly',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('https://www.googleapis.com/youtube/v3/channels')) {
+      return new Response(
+        JSON.stringify({ items: [{ id: 'UC_CUSTOM', snippet: { title: 'Custom Domain Channel' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const callback = await youtubeCallbackRoute.GET(
+      request(
+        `/auth/youtube/callback?code=custom-domain-code&state=${encodeURIComponent(state)}`
+      )
+    );
+    assert.equal(callback.status, 200);
+    assert.equal(tokenExchangeRedirectUri, `${customDomain}/auth/youtube/callback`);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('viral planner API requires auth and returns a deterministic plan', async () => {
   assert.equal(
     (await viralPlannerRoute.POST(request('/api/viral-planner', { method: 'POST', body: {} })))

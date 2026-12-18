@@ -3,22 +3,32 @@ import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.
 import { createSignedOAuthState } from '@/src/lib/crypto-and-storage.ts';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 
-function resolveAllowedOrigin(rawOrigin: string | null): string {
-  const fallback = getServerEnvConfig().appUrl.replace(/\/+$/, '');
-  if (!rawOrigin) return fallback;
+function normalizeOrigin(raw: string | null | undefined): string | null {
+  if (!raw) return null;
   try {
-    const parsed = new URL(rawOrigin);
-    if (
-      (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) ||
-      parsed.hostname === 'localhost' ||
-      parsed.hostname === '127.0.0.1'
-    ) {
-      return `${parsed.protocol}//${parsed.host}`;
-    }
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return `${parsed.protocol}//${parsed.host}`;
   } catch {
-    // Fallback to configured appUrl
+    return null;
   }
-  return fallback;
+}
+
+function resolveAllowedOrigin(rawOrigin: string | null, requestUrl?: string): string {
+  const configuredAppUrl = getServerEnvConfig().appUrl.replace(/\/+$/, '');
+  const appOrigin = normalizeOrigin(configuredAppUrl);
+  const fallback = appOrigin || configuredAppUrl;
+  const candidate = normalizeOrigin(rawOrigin);
+  if (!candidate) return fallback;
+
+  const { protocol, hostname } = new URL(candidate);
+  const allowed =
+    (protocol === 'https:' && hostname.endsWith('.run.app')) ||
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    candidate === appOrigin ||
+    candidate === normalizeOrigin(requestUrl);
+  return allowed ? candidate : fallback;
 }
 
 export async function GET(req: NextRequest) {
@@ -26,7 +36,7 @@ export async function GET(req: NextRequest) {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
     const { searchParams } = new URL(req.url);
     const originParam = searchParams.get('origin');
-    const safeOrigin = resolveAllowedOrigin(originParam);
+    const safeOrigin = resolveAllowedOrigin(originParam, req.url);
     const redirectUri = `${safeOrigin}/auth/youtube/callback`;
 
     const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID || '';
