@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { eq } from 'drizzle-orm';
 import { startPostgresTestHarness, type PostgresTestHarness } from './postgres-test-harness.ts';
 import { apiRequest as request, createEnvSandbox } from './api-routes-test-helpers.ts';
+import {
+  CREATE_VIDEO_BUDGET,
+  CREATE_VIDEO_FORM_DEFAULTS,
+  isValidCreateVideoBudget,
+} from './create-video-form.ts';
 
 let harness: PostgresTestHarness;
 let db: typeof import('../db/index.ts')['db'];
@@ -258,6 +263,34 @@ test('projects API enforces auth, validation, ownership, and creates and deletes
   );
   assert.equal(deleted.status, 200);
   assert.equal((await deleted.json()).deleted, true);
+});
+
+test('default Create Video form budget passes validation and submits to the queued pipeline', async () => {
+  assert.equal(isValidCreateVideoBudget(CREATE_VIDEO_BUDGET.defaultValue), true);
+  assert.equal(isValidCreateVideoBudget(CREATE_VIDEO_BUDGET.max + 1), false);
+
+  const submitted = await projectsRoute.POST(
+    request('/api/projects', {
+      method: 'POST',
+      token,
+      body: {
+        title: 'Default Create Video Form',
+        prompt: 'A short documentary about default Create Video form submission.',
+        ...CREATE_VIDEO_FORM_DEFAULTS,
+      },
+    })
+  );
+  assert.equal(submitted.status, 200);
+  const body = await submitted.json();
+  assert.equal(body.queued, true);
+  assert.equal(body.project.title, 'Default Create Video Form');
+  assert.equal(body.project.status, 'queued');
+  assert.equal(body.project.progress, 0);
+  assert.equal(body.jobs.length, 12);
+  assert.ok(
+    body.jobs.every((job: { status: string }) => job.status === 'queued'),
+    'Expected every default pipeline stage to start queued'
+  );
 });
 
 test('render API enforces auth, ownership, job validation, and action validation', async () => {

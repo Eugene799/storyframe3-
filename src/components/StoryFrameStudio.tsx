@@ -23,6 +23,10 @@ import {
 import type { StudioBrandKit } from '@/src/lib/invideo-upgrade-suite.ts';
 import type { QualityGateReport } from '@/src/lib/production-quality-gate.ts';
 import {
+  CREATE_VIDEO_BUDGET,
+  CREATE_VIDEO_FORM_DEFAULTS,
+} from '@/src/lib/create-video-form.ts';
+import {
   Compass,
   Clapperboard,
   FolderKanban,
@@ -321,18 +325,38 @@ export default function StoryFrameStudio() {
   const [createPrompt, setCreatePrompt] = useState('');
   const [activeDiscoverHandoff, setActiveDiscoverHandoff] =
     useState<PreparedDiscoverProjectHandoff | null>(null);
-  const [createFormatType, setCreateFormatType] = useState<'short_form' | 'long_form'>('short_form');
-  const [createMode, setCreateMode] = useState<'text_to_video' | 'script_to_video' | 'image_to_video'>('text_to_video');
-  const [createDurationSec, setCreateDurationSec] = useState<number>(60);
-  const [createAspectRatio, setCreateAspectRatio] = useState<'9:16' | '1:1' | '16:9'>('9:16');
-  const [createStyle, setCreateStyle] = useState('Leica 35mm Editorial Documentary');
-  const [createQuality, setCreateQuality] = useState<'fast_preview' | 'standard' | 'high_quality'>('fast_preview');
-  const [createPlatform, setCreatePlatform] = useState('YouTube Shorts');
-  const [createVoice, setCreateVoice] = useState('Kore');
-  const [createVideoRouting, setCreateVideoRouting] = useState<VideoRoutingMode>('smart_mix');
-  const [createBudgetCapUsd, setCreateBudgetCapUsd] = useState<number>(3.0);
-  const [createVisualPacing, setCreateVisualPacing] = useState<VideoGenVisualPacing>('MEDIUM');
-  const [createConvertImagesToVideos, setCreateConvertImagesToVideos] = useState<boolean>(true);
+  const [createFormatType, setCreateFormatType] = useState<'short_form' | 'long_form'>(
+    CREATE_VIDEO_FORM_DEFAULTS.formatType
+  );
+  const [createMode, setCreateMode] = useState<
+    'text_to_video' | 'script_to_video' | 'image_to_video'
+  >(CREATE_VIDEO_FORM_DEFAULTS.generationMode);
+  const [createDurationSec, setCreateDurationSec] = useState<number>(
+    CREATE_VIDEO_FORM_DEFAULTS.targetDurationSec
+  );
+  const [createAspectRatio, setCreateAspectRatio] = useState<'9:16' | '1:1' | '16:9'>(
+    CREATE_VIDEO_FORM_DEFAULTS.aspectRatio
+  );
+  const [createStyle, setCreateStyle] = useState(CREATE_VIDEO_FORM_DEFAULTS.visualStyle);
+  const [createQuality, setCreateQuality] = useState<
+    'fast_preview' | 'standard' | 'high_quality'
+  >(CREATE_VIDEO_FORM_DEFAULTS.qualityTier);
+  const [createPlatform, setCreatePlatform] = useState(
+    CREATE_VIDEO_FORM_DEFAULTS.targetPlatform
+  );
+  const [createVoice, setCreateVoice] = useState(CREATE_VIDEO_FORM_DEFAULTS.voiceName);
+  const [createVideoRouting, setCreateVideoRouting] = useState<VideoRoutingMode>(
+    CREATE_VIDEO_FORM_DEFAULTS.videoRoutingMode
+  );
+  const [createBudgetCapUsd, setCreateBudgetCapUsd] = useState<number>(
+    CREATE_VIDEO_FORM_DEFAULTS.budgetCapUsd
+  );
+  const [createVisualPacing, setCreateVisualPacing] = useState<VideoGenVisualPacing>(
+    CREATE_VIDEO_FORM_DEFAULTS.visualPacing
+  );
+  const [createConvertImagesToVideos, setCreateConvertImagesToVideos] = useState<boolean>(
+    CREATE_VIDEO_FORM_DEFAULTS.convertImagesToVideos
+  );
   const [createCustomAiStyle, setCreateCustomAiStyle] = useState<string>('');
   const [isRunningVideoGenWorkflow, setIsRunningVideoGenWorkflow] = useState<boolean>(false);
   const [videoGenLastResult, setVideoGenLastResult] = useState<{
@@ -1162,7 +1186,7 @@ export default function StoryFrameStudio() {
           qualityTier: createQuality,
           targetPlatform: createPlatform,
           voiceName: createVoice,
-          generateLiveAssets: true,
+          generateLiveAssets: CREATE_VIDEO_FORM_DEFAULTS.generateLiveAssets,
           discoverIdeaId: activeDiscoverHandoff?.ideaId,
           videoRoutingMode: createVideoRouting,
           budgetCapUsd: createBudgetCapUsd,
@@ -2300,12 +2324,17 @@ export default function StoryFrameStudio() {
                         Project Mix Budget Target ($ USD)
                         <input
                           type="number"
-                          min={0.3}
-                          max={100}
-                          step={0.25}
+                          min={CREATE_VIDEO_BUDGET.min}
+                          max={CREATE_VIDEO_BUDGET.max}
+                          step={CREATE_VIDEO_BUDGET.step}
                           value={createBudgetCapUsd}
                           onChange={(e) =>
-                            setCreateBudgetCapUsd(Math.max(0.3, Number(e.target.value) || 0.3))
+                            setCreateBudgetCapUsd(
+                              Math.max(
+                                CREATE_VIDEO_BUDGET.min,
+                                Number(e.target.value) || CREATE_VIDEO_BUDGET.min
+                              )
+                            )
                           }
                           className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-white font-mono tabular-nums"
                         />
