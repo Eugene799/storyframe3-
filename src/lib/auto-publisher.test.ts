@@ -648,6 +648,94 @@ test('revoked YouTube refresh token (invalid_grant) blocks OAuth until reconnect
   assert.ok(!fetchUrls.some((url) => url.startsWith(YOUTUBE_UPLOAD_URL)));
 });
 
+test('direct YouTube blocked token and failed upload do not fall through to Composio', async () => {
+  const restoreGoogleOAuth = configureTestGoogleOAuth();
+  const originalComposioKey = process.env.COMPOSIO_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.COMPOSIO_API_KEY = 'test-composio-key';
+  let composioCalls = 0;
+
+  const publishInput = (overrides: Partial<PlatformAdapterPublishInput> = {}): PlatformAdapterPublishInput => ({
+    user_uid: TEST_UID,
+    project_id: 1,
+    video_url: VIDEO_URL,
+    thumbnail_url: '',
+    title: 'YouTube direct failure test',
+    description: 'Direct failures must keep their reconnect message.',
+    tags: [],
+    hashtags: [],
+    subtitles_srt: '',
+    ai_disclosure: true,
+    idempotency_key: 'yt-direct-failure-no-composio',
+    scheduled_delay_min: 0,
+    privacy_status: 'unlisted',
+    ...overrides,
+  });
+
+  try {
+    globalThis.fetch = (async (input) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+          ? input.toString()
+          : input.url;
+      if (url.includes('composio')) {
+        composioCalls += 1;
+        return new Response(JSON.stringify({ error: 'Composio should not be called' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === YOUTUBE_TOKEN_URL) return revokedTokenRefreshFailure();
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+
+    await db
+      .update(schema.userSettings)
+      .set({
+        encryptedYoutubeToken: cryptoStorage.encryptOAuthToken(
+          JSON.stringify({
+            access_token: 'stored-access-token',
+            refresh_token: 'revoked-refresh-token',
+            expiresAt: Date.now() - 60_000,
+          })
+        ),
+      })
+      .where(eq(schema.userSettings.userUid, TEST_UID));
+
+    const blocked = await autoPublisher.youtubeAdapter.publish(publishInput());
+    assert.equal(blocked.status, 'blocked_oauth');
+    assert.match(blocked.error || '', /Reconnect your YouTube channel/);
+    assert.equal(composioCalls, 0);
+
+    await db
+      .update(schema.userSettings)
+      .set({
+        encryptedYoutubeToken: cryptoStorage.encryptOAuthToken(
+          JSON.stringify({
+            access_token: 'stored-access-token',
+            refresh_token: 'refresh-token-123',
+            expiresAt: Date.now() + 3_600_000,
+          })
+        ),
+      })
+      .where(eq(schema.userSettings.userUid, TEST_UID));
+
+    const failed = await autoPublisher.youtubeAdapter.publish(
+      publishInput({ idempotency_key: 'yt-direct-failed-upload-no-composio' })
+    );
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.error || '', /Compile a Master MP4 render first/);
+    assert.equal(composioCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalComposioKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = originalComposioKey;
+    restoreGoogleOAuth();
+  }
+});
+
 test('YouTube upload 401 refreshes the token and completes upload on retry', async () => {
   const restoreEnv = configureTestGoogleOAuth();
 
