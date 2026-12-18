@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import PublishingJobCard from '../components/PublishingJobCard.tsx';
 
 (globalThis as { React?: typeof React }).React = React;
@@ -62,6 +63,7 @@ test('blocked YouTube OAuth card shows Reconnect YouTube action', () => {
     privacyStatus: 'unlisted',
     publishedUrl: null,
     status: 'blocked_oauth',
+    errorMessage: 'YouTube authorization is no longer valid. Reconnect your YouTube channel.',
   };
   const onReconnect = () => {
     reconnectCalls += 1;
@@ -74,6 +76,10 @@ test('blocked YouTube OAuth card shows Reconnect YouTube action', () => {
     reconnecting: true,
     onReconnect,
   });
+  assert.match(
+    renderToStaticMarkup(busyCard),
+    /YouTube authorization is no longer valid\. Reconnect your YouTube channel\./
+  );
   const reconnectButton = findButton(busyCard, 'Opening YouTube...');
   assert.ok(reconnectButton);
   assert.equal(reconnectButton.props.disabled, true);

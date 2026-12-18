@@ -5,6 +5,7 @@ export interface PublishingJob {
   privacyStatus: string;
   publishedUrl?: string | null;
   status: string;
+  errorMessage?: string | null;
 }
 
 interface PublishingJobCardProps {
@@ -52,6 +53,11 @@ export default function PublishingJobCard({
           </span>
         )}
       </div>
+      {job.status === 'blocked_oauth' && job.errorMessage && (
+        <p className="text-[11px] text-amber-300/90 leading-snug break-words">
+          {job.errorMessage}
+        </p>
+      )}
       {canReconnectYouTube && (
         <button
           type="button"

@@ -3,6 +3,30 @@ export interface PublishingActionBanner {
   message: string;
 }
 
+export function countBlockedYouTubeJobs(
+  jobs: Array<{ status: string; platform: string }>
+): number {
+  return jobs.filter(
+    (job) => job.status === 'blocked_oauth' && job.platform.toLowerCase().includes('youtube')
+  ).length;
+}
+
+export function buildYouTubeReconnectBanner(blockedYouTubeJobs: number): PublishingActionBanner {
+  if (blockedYouTubeJobs > 0) {
+    return {
+      type: 'success',
+      message: `YouTube channel reconnected. Requeue your ${blockedYouTubeJobs} blocked YouTube ${
+        blockedYouTubeJobs === 1 ? 'job' : 'jobs'
+      } below.`,
+    };
+  }
+  return {
+    type: 'success',
+    message:
+      'YouTube Channel OAuth 2.0 connected and encrypted (AES-256-GCM) in Cloud SQL user_settings.',
+  };
+}
+
 interface RequeuePublishingJobParams {
   job: { id: number; platform: string };
   idToken: string;

@@ -80,6 +80,10 @@ import {
 } from '@/src/lib/stripe-catalog.ts';
 import { consumeSseBuffer } from '@/src/lib/studio-realtime.ts';
 import {
+  buildYouTubeReconnectBanner,
+  countBlockedYouTubeJobs,
+} from '@/src/lib/publishing-requeue.ts';
+import {
   planSmartMixedVideoScenes,
   WATERCOLOR_UNCLUTTERED_AI_STYLE,
   type VideoRoutingMode,
@@ -874,12 +878,11 @@ export default function StoryFrameStudio() {
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS' && event.data?.provider === 'youtube') {
         setYoutubeOAuthConnected(true);
         setIsConnectingYoutubeOAuth(false);
-        void fetchStudioWorkspace(idToken);
-        setActionBanner({
-          type: 'success',
-          message:
-            'YouTube Channel OAuth 2.0 connected and encrypted (AES-256-GCM) in Cloud SQL user_settings.',
-        });
+        const blockedYouTubeJobs = countBlockedYouTubeJobs(publishingJobs);
+        void (async () => {
+          await fetchStudioWorkspace(idToken);
+          setActionBanner(buildYouTubeReconnectBanner(blockedYouTubeJobs));
+        })();
       }
 
       if (event.data?.type === 'OAUTH_AUTH_ERROR' && event.data?.provider === 'youtube') {
@@ -904,7 +907,7 @@ export default function StoryFrameStudio() {
     };
     window.addEventListener('message', handleOAuthMessage);
     return () => window.removeEventListener('message', handleOAuthMessage);
-  }, [fetchStudioWorkspace, idToken]);
+  }, [fetchStudioWorkspace, idToken, publishingJobs]);
 
   const handleConnectComposioToolkit = async (appId: StoryFrameComposioAppId) => {
     setIsRunningComposioAction(`connect_${appId}`);
