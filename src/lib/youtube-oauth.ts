@@ -39,18 +39,22 @@ export function isStoredYouTubeTokenExpired(
   return false;
 }
 
+type YouTubeTokenRefreshResult =
+  | { ok: true; accessToken: string; expiresAt: number }
+  | { ok: false; reconnectRequired: boolean };
+
 /**
  * Refreshes a YouTube access token with the stored refresh token.
- * Returns null when OAuth credentials are not configured or Google rejects the refresh.
+ * Marks `invalid_grant` as reconnect-required; other failures stay retryable.
  */
 export async function refreshYouTubeAccessToken(
   refreshToken: string
-): Promise<{ accessToken: string; expiresAt: number } | null> {
+): Promise<YouTubeTokenRefreshResult> {
   const cfg = getServerEnvConfig();
   const clientId = cfg.youtube.clientId || '';
   const clientSecret = cfg.youtube.clientSecret || '';
   if (!clientId || !clientSecret || !refreshToken) {
-    return null;
+    return { ok: false, reconnectRequired: false };
   }
 
   try {
@@ -68,17 +72,19 @@ export async function refreshYouTubeAccessToken(
     const data = (await res.json().catch(() => ({}))) as {
       access_token?: string;
       expires_in?: number;
+      error?: string;
     };
     if (!res.ok || !data.access_token) {
-      return null;
+      return { ok: false, reconnectRequired: data.error === 'invalid_grant' };
     }
     const expiresIn = Number(data.expires_in) || 3600;
     return {
+      ok: true,
       accessToken: data.access_token,
       expiresAt: Date.now() + expiresIn * 1000,
     };
   } catch {
-    return null;
+    return { ok: false, reconnectRequired: false };
   }
 }
 

@@ -340,10 +340,12 @@ async function tryDirectYouTubeOAuthUpload(
   let accessToken = storedToken.access_token || '';
   const refreshToken = storedToken.refresh_token || '';
 
-  const refreshAndPersist = async (): Promise<boolean> => {
-    if (!refreshToken) return false;
+  const refreshAndPersist = async (): Promise<
+    { ok: true } | { ok: false; reconnectRequired: boolean }
+  > => {
+    if (!refreshToken) return { ok: false, reconnectRequired: true };
     const refreshed = await refreshYouTubeAccessToken(refreshToken);
-    if (!refreshed) return false;
+    if (!refreshed.ok) return refreshed;
     accessToken = refreshed.accessToken;
     storedToken = {
       ...storedToken,
@@ -364,11 +366,23 @@ async function tryDirectYouTubeOAuthUpload(
         error instanceof Error ? error.message : String(error)
       );
     }
-    return true;
+    return { ok: true };
   };
 
+  const refreshFailureOutput = (reconnectRequired: boolean): PlatformAdapterPublishOutput => ({
+    post_id: '',
+    url: '',
+    status: reconnectRequired ? 'blocked_oauth' : 'failed',
+    ai_label_applied: input.ai_disclosure,
+    ...(reconnectRequired ? {} : { retryable: true }),
+    error: reconnectRequired
+      ? 'YouTube authorization is no longer valid. Reconnect your YouTube channel.'
+      : 'YouTube OAuth token refresh failed. Retry later or reconnect your YouTube channel.',
+  });
+
   if ((!accessToken || isStoredYouTubeTokenExpired(storedToken)) && refreshToken) {
-    await refreshAndPersist();
+    const refreshed = await refreshAndPersist();
+    if (!refreshed.ok) return refreshFailureOutput(refreshed.reconnectRequired);
   }
 
   if (!accessToken) {
@@ -435,7 +449,9 @@ async function tryDirectYouTubeOAuthUpload(
 
     // Step 1: Initiate YouTube Resumable Upload session (refresh once on auth failure)
     let initRes = await initiateResumableUpload();
-    if ((initRes.status === 401 || initRes.status === 403) && (await refreshAndPersist())) {
+    if (initRes.status === 401 || initRes.status === 403) {
+      const refreshed = await refreshAndPersist();
+      if (!refreshed.ok) return refreshFailureOutput(refreshed.reconnectRequired);
       initRes = await initiateResumableUpload();
     }
 

@@ -466,6 +466,133 @@ test('expired YouTube token refresh persists the new token before direct upload'
   }
 });
 
+async function dispatchExpiredYouTubeJob(params: {
+  refreshToken: string;
+  idempotencyKey: string;
+  refreshResponse: () => Response;
+}) {
+  const previousClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+  const previousClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+  process.env.GOOGLE_OAUTH_CLIENT_ID = 'test-google-client-id';
+  process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'test-google-client-secret';
+  const originalFetch = globalThis.fetch;
+
+  try {
+    await db
+      .update(schema.userSettings)
+      .set({
+        encryptedYoutubeToken: cryptoStorage.encryptOAuthToken(
+          JSON.stringify({
+            access_token: 'expired-access-token',
+            refresh_token: params.refreshToken,
+            expiresAt: Date.now() - 60_000,
+          })
+        ),
+      })
+      .where(eq(schema.userSettings.userUid, TEST_UID));
+
+    const project = await seedPublishableProject();
+    await insertScheduledJob({
+      projectId: project.id,
+      platform: 'YouTube',
+      platformId: 'youtube',
+      scheduledAt: new Date(Date.now() - 60_000),
+      idempotencyKey: params.idempotencyKey,
+    });
+
+    const fetchUrls: string[] = [];
+    globalThis.fetch = (async (input) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+          ? input.toString()
+          : input.url;
+      fetchUrls.push(url);
+
+      if (url === 'https://oauth2.googleapis.com/token') return params.refreshResponse();
+      if (url === VIDEO_URL) {
+        return new Response(new Uint8Array(2048), {
+          status: 200,
+          headers: { 'content-type': 'video/mp4' },
+        });
+      }
+      if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+        return new Response(JSON.stringify({ error: { message: 'invalid credentials' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fetch URL in test: ${url}`);
+    }) as typeof fetch;
+
+    const summary = await autoPublisher.dispatchDueScheduledPublishingJobs(TEST_UID);
+    const [row] = await db
+      .select()
+      .from(schema.publishingJobs)
+      .where(eq(schema.publishingJobs.idempotencyKey, params.idempotencyKey));
+    return { summary, row, fetchUrls };
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousClientId === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_ID;
+    else process.env.GOOGLE_OAUTH_CLIENT_ID = previousClientId;
+    if (previousClientSecret === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+    else process.env.GOOGLE_OAUTH_CLIENT_SECRET = previousClientSecret;
+  }
+}
+
+test('expired YouTube token refresh failure retries instead of blocking OAuth', async () => {
+  const { summary, row, fetchUrls } = await dispatchExpiredYouTubeJob({
+    refreshToken: 'refresh-token-123',
+    idempotencyKey: 'yt-refresh-failure',
+    refreshResponse: () =>
+      new Response(JSON.stringify({ error: 'temporarily_unavailable' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+
+  assert.equal(summary.retriedCount, 1);
+  assert.equal(summary.failedCount, 0);
+  assert.equal(summary.dispatchedCount, 0);
+  assert.ok(fetchUrls.includes('https://oauth2.googleapis.com/token'));
+  assert.ok(!fetchUrls.some((url) => url.includes('/upload/youtube/v3/videos')));
+  assert.equal(row.status, 'scheduled');
+  assert.ok(row.scheduledAt && row.scheduledAt.getTime() > Date.now());
+  assert.match(row.errorMessage || '', /Attempt 1\/4 failed/);
+  assert.match(row.errorMessage || '', /YouTube OAuth token refresh failed/);
+  const meta = readMeta(row.tagsJson);
+  assert.equal(meta.dispatch_attempts, 1);
+  assert.match(meta.dispatch_last_error || '', /YouTube OAuth token refresh failed/);
+});
+
+test('revoked YouTube refresh token (invalid_grant) blocks OAuth until reconnect', async () => {
+  const { summary, row, fetchUrls } = await dispatchExpiredYouTubeJob({
+    refreshToken: 'revoked-refresh-token',
+    idempotencyKey: 'yt-refresh-invalid-grant',
+    refreshResponse: () =>
+      new Response(JSON.stringify({ error: 'invalid_grant' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+
+  assert.equal(summary.failedCount, 1);
+  assert.equal(summary.retriedCount, 0);
+  assert.equal(summary.dispatchedCount, 0);
+  assert.equal(
+    fetchUrls.filter((url) => url === 'https://oauth2.googleapis.com/token').length,
+    1
+  );
+  assert.ok(!fetchUrls.some((url) => url.includes('/upload/youtube/v3/videos')));
+  assert.equal(row.status, 'blocked_oauth');
+  assert.equal(row.scheduledAt, null);
+  assert.match(row.errorMessage || '', /Reconnect your YouTube channel/);
+  const meta = readMeta(row.tagsJson);
+  assert.equal(meta.dispatch_attempts, 1);
+  assert.match(meta.dispatch_last_error || '', /Reconnect your YouTube channel/);
+});
+
 test('end-to-end YouTube publish fails, is requeued, and publishes through the scheduled dispatcher', async () => {
   const project = await seedPublishableProject();
   const { generateViralMetadataPackage } = await import('./provider-registry.ts');
