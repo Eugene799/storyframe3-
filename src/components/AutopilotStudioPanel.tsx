@@ -41,6 +41,16 @@ export interface AutopilotResultArtifact {
   fileSizeBytes: number;
   videoCodec: string;
   elapsedMs: number;
+  qaReport?: {
+    resolution: string;
+    fps: number;
+    codecProfile: string;
+    audioSampleRate: number;
+    audioBitrateKbps: number;
+    avStartOffsetSec: number;
+    exactDurationSec: number;
+    passed: boolean;
+  } | null;
 }
 
 interface AutopilotStudioPanelProps {
@@ -257,6 +267,7 @@ export default function AutopilotStudioPanel({
                 fileSizeBytes: d.fileSizeBytes || 0,
                 videoCodec: d.videoCodec || 'h264/aac',
                 elapsedMs: d.elapsedMs || 0,
+                qaReport: d.qaReport || null,
               });
               if (d.project?.id) {
                 onSelectProject(d.project.id);
@@ -719,6 +730,18 @@ export default function AutopilotStudioPanel({
                     projectTitle={activeProject?.title || 'Studio Preview'}
                     aspectRatio={activeProject?.aspectRatio || '16:9'}
                   />
+                </div>
+              )}
+
+              {latestArtifact?.qaReport && (
+                <div className="rounded border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px] font-mono tabular-nums text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {latestArtifact.qaReport.resolution} · {latestArtifact.qaReport.fps}fps ·{' '}
+                    {latestArtifact.qaReport.codecProfile}
+                  </span>
+                  <span>
+                    AAC {(latestArtifact.qaReport.audioSampleRate / 1000).toFixed(0)}kHz/{latestArtifact.qaReport.audioBitrateKbps}k · Δ={latestArtifact.qaReport.avStartOffsetSec.toFixed(3)}s
+                  </span>
                 </div>
               )}
 

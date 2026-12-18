@@ -15,6 +15,11 @@ import {
   generateVoiceoverNarration,
   alignAudioWithDeepgramNova2,
 } from '@/src/lib/provider-registry.ts';
+import {
+  sanitizeNarrationForTts,
+  validateCompleteNarrationSentence,
+} from '@/src/lib/script-sanitizer-and-bible.ts';
+import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
 import { uploadMediaBufferToR2 } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, scenes, providerUsage } from '@/src/db/schema.ts';
@@ -46,14 +51,22 @@ export async function POST(req: NextRequest) {
     );
 
     const body = await req.json();
-    const text = String(body.text || '').trim();
+    const rawText = String(body.text || '').trim();
+    const text = sanitizeNarrationForTts(rawText);
+    const sentenceCheck = validateCompleteNarrationSentence(text);
     const voiceName = String(body.voiceName || 'Kore');
     const stylePrompt = String(body.stylePrompt || 'Clear, authoritative documentary narrator');
     const sceneId = body.sceneId ? Number(body.sceneId) : null;
     const projectId = body.projectId ? Number(body.projectId) : null;
 
-    if (!text) {
-      return NextResponse.json({ error: 'Narration script text is required.' }, { status: 400 });
+    if (!text || sentenceCheck.wordCount === 0) {
+      return NextResponse.json(
+        {
+          error:
+            'Narration script text must contain spoken dialogue (music/SFX stage directions alone were stripped).',
+        },
+        { status: 400 }
+      );
     }
 
     let verifiedProjectId = projectId;
@@ -77,13 +90,20 @@ export async function POST(req: NextRequest) {
     });
 
     try {
-      const durationSec = Number(body.durationSec) || 5;
+      const requestedDurationSec = Number(body.durationSec) || 5;
       const result = await generateVoiceoverNarration({
         text,
         voiceName,
         stylePrompt,
-        durationSec,
+        durationSec: requestedDurationSec,
       });
+
+      const measuredDurationSec = await measureAudioDataUriDurationSec(
+        result.audioDataUrl,
+        result.estimatedSpokenDurationSec || requestedDurationSec
+      );
+      const sceneDurationWithBreathing = Number((measuredDurationSec + 0.35).toFixed(3));
+      const roundedSceneDurationSec = Math.max(2, Math.round(sceneDurationWithBreathing));
 
       const decodedAudio = decodeDataUriAudio(result.audioDataUrl);
       const mimeType = decodedAudio?.mimeType || 'audio/mpeg';
@@ -108,8 +128,8 @@ export async function POST(req: NextRequest) {
           ? alignAudioWithDeepgramNova2({
               audioBuffer: decodedAudio.buffer,
               contentType: mimeType,
-              fallbackText: text,
-              fallbackDurationSec: durationSec,
+              fallbackText: result.sanitizedText || text,
+              fallbackDurationSec: measuredDurationSec,
             })
           : Promise.resolve(null),
       ]);
@@ -132,9 +152,9 @@ export async function POST(req: NextRequest) {
           mediaUrl,
           mimeType,
           aspectRatio: '16:9',
-          durationSec,
+          durationSec: roundedSceneDurationSec,
           sizeBytes,
-          promptUsed: text,
+          promptUsed: result.sanitizedText || text,
           providerName: result.providerUsed,
         })
         .returning();
@@ -143,8 +163,12 @@ export async function POST(req: NextRequest) {
         await db
           .update(scenes)
           .set({
+            narrationText: result.sanitizedText || text,
             audioClipUrl: mediaUrl,
             voiceName,
+            durationSec: roundedSceneDurationSec,
+            trimStartSec: 0,
+            trimEndSec: sceneDurationWithBreathing,
             ...(alignment?.cues?.length ? { captionCuesJson: alignment.cues } : {}),
             updatedAt: new Date(),
           })
@@ -178,6 +202,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         asset: savedAsset,
         audioDataUrl: mediaUrl,
+        sanitizedText: result.sanitizedText || text,
+        measuredDurationSec,
+        sceneDurationSec: sceneDurationWithBreathing,
         providerUsed: result.providerUsed,
         modelUsed: result.modelUsed,
         storageProvider,

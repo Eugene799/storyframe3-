@@ -270,18 +270,44 @@ export async function POST(req: NextRequest) {
           });
 
           try {
+            const [projectRow] = await db
+              .select({ creativeBriefJson: projects.creativeBriefJson, aspectRatio: projects.aspectRatio })
+              .from(projects)
+              .where(eq(projects.id, projectId))
+              .limit(1);
+            const brief = (projectRow?.creativeBriefJson || {}) as {
+              globalStyle?: import('@/src/lib/script-sanitizer-and-bible.ts').GlobalStyleBible;
+              sceneAudioCues?: Array<{ sceneNumber: number; audioCue: string }>;
+            };
+            const cueMap = new Map<number, string>(
+              (brief.sceneAudioCues || []).map((c) => [c.sceneNumber, c.audioCue])
+            );
+
             const projectScenes = await db
               .select()
               .from(scenes)
               .where(eq(scenes.projectId, projectId));
             const sortedScenes = [...projectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
 
-            // Compile a genuine, ffprobe-verified H.264/AAC MP4 master video binary
+            const targetAspect = String(body.aspectRatio || projectRow?.aspectRatio || '16:9');
+
+            // Compile a genuine, ffprobe-verified H.264 High Profile (30fps) / 48kHz AAC MP4 master binary
             const compiled = await compileRealMp4MasterFromScenes({
               scenes: sortedScenes.map((s) => ({
                 sceneNumber: s.sceneNumber,
                 title: s.title,
                 durationSec: s.durationSec,
+                exactDurationSec:
+                  s.trimEndSec && s.trimEndSec > (s.trimStartSec ?? 0) + 0.4
+                    ? Number((s.trimEndSec - (s.trimStartSec ?? 0)).toFixed(3))
+                    : s.durationSec,
+                trimStartSec: s.trimStartSec,
+                trimEndSec: s.trimEndSec,
+                narrationText: s.narrationText,
+                audioCue: cueMap.get(s.sceneNumber) || '',
+                captionCues: Array.isArray(s.captionCuesJson)
+                  ? (s.captionCuesJson as Array<{ startSec: number; endSec: number; text: string }>)
+                  : null,
                 cameraMovement: s.cameraMovement,
                 transitionType: s.transitionType,
                 textOverlay: s.textOverlay,
@@ -289,9 +315,12 @@ export async function POST(req: NextRequest) {
                 videoClipUrl: s.videoClipUrl,
                 audioClipUrl: s.audioClipUrl,
               })),
-              aspectRatio: String(body.aspectRatio || '16:9'),
+              aspectRatio: targetAspect,
               resolution: String(body.resolution || '720p'),
-              fps: 24,
+              fps: 30,
+              globalStyle: brief.globalStyle || null,
+              enableMusicBed: body.enableMusicBed !== false,
+              burnSubtitles: body.burnSubtitles !== false,
             });
 
             const renderProvider = 'ffmpeg_h264_master_compiler';
@@ -387,6 +416,8 @@ export async function POST(req: NextRequest) {
               fileSizeBytes: compiled.fileSizeBytes,
               videoCodec: `${compiled.videoCodec}/${compiled.audioCodec}`,
               durationSec: compiled.durationSec,
+              exactDurationSec: compiled.exactDurationSec,
+              qaReport: compiled.qaReport,
               emailAlertSent,
               creditsDeducted: ledger.creditsDeducted,
               creditsRemaining: ledger.balanceAfter,

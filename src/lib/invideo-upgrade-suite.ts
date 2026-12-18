@@ -41,6 +41,8 @@ export interface EditableSceneRecord {
   cameraMovement: string;
   transitionType: string;
   durationSec: number;
+  trimStartSec?: number | null;
+  trimEndSec?: number | null;
   imageUrl: string | null;
   videoClipUrl: string | null;
   audioClipUrl: string | null;
@@ -945,12 +947,19 @@ export async function dispatchCloudMp4MasterRender(params: {
   let json2VideoMovieId: string | null = null;
   let providerUsed = 'ffmpeg_h264_master_compiler';
 
-  // 1. Compile a genuine, ffprobe-verified H.264/AAC MP4 master video binary on the server
+  // 1. Compile a genuine, ffprobe-verified H.264 High Profile (30fps) / 48kHz AAC MP4 master video binary
   const compiled = await compileRealMp4MasterFromScenes({
     scenes: params.scenes.map((s) => ({
       sceneNumber: s.sceneNumber,
       title: s.title,
       durationSec: s.durationSec,
+      exactDurationSec:
+        s.trimEndSec && s.trimEndSec > (s.trimStartSec ?? 0) + 0.4
+          ? Number((s.trimEndSec - (s.trimStartSec ?? 0)).toFixed(3))
+          : s.durationSec,
+      trimStartSec: s.trimStartSec,
+      trimEndSec: s.trimEndSec,
+      narrationText: s.narrationText,
       cameraMovement: s.cameraMovement,
       transitionType: s.transitionType,
       textOverlay: s.textOverlay,
@@ -960,7 +969,7 @@ export async function dispatchCloudMp4MasterRender(params: {
     })),
     aspectRatio: params.aspectRatio,
     resolution: params.resolution || '720p',
-    fps: 24,
+    fps: 30,
   });
 
   // 2. Optionally also submit to JSON2Video Cloud Render Farm with real public media elements

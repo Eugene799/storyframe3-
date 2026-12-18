@@ -248,11 +248,26 @@ export async function POST(req: NextRequest) {
           (a, b) => a.sceneNumber - b.sceneNumber
         );
 
+        const cueByScene = new Map<number, string>(
+          (pipelineResult.sceneAudioCues || []).map((c) => [c.sceneNumber, c.audioCue])
+        );
+
         const compiled = await compileRealMp4MasterFromScenes({
           scenes: sortedScenes.map((s) => ({
             sceneNumber: s.sceneNumber,
             title: s.title,
             durationSec: s.durationSec,
+            exactDurationSec:
+              s.trimEndSec && s.trimEndSec > (s.trimStartSec ?? 0) + 0.4
+                ? Number((s.trimEndSec - (s.trimStartSec ?? 0)).toFixed(3))
+                : s.durationSec,
+            trimStartSec: s.trimStartSec,
+            trimEndSec: s.trimEndSec,
+            narrationText: s.narrationText,
+            audioCue: cueByScene.get(s.sceneNumber) || '',
+            captionCues: Array.isArray(s.captionCuesJson)
+              ? (s.captionCuesJson as Array<{ startSec: number; endSec: number; text: string }>)
+              : null,
             cameraMovement: s.cameraMovement,
             transitionType: s.transitionType,
             textOverlay: s.textOverlay,
@@ -262,7 +277,10 @@ export async function POST(req: NextRequest) {
           })),
           aspectRatio: spec.aspectRatio,
           resolution: spec.qualityTier === 'fast_preview' ? '720p' : '1080p',
-          fps: 24,
+          fps: 30,
+          globalStyle: pipelineResult.globalStyle,
+          enableMusicBed: true,
+          burnSubtitles: true,
         });
 
         const r2ObjectKey = `projects/${createdProjectId}/exports/autopilot_${Date.now()}.mp4`;
@@ -323,10 +341,10 @@ export async function POST(req: NextRequest) {
           stageId: 'mp4_compile',
           status: 'completed',
           progressPct: 86,
-          detail: `MP4 ready (${compiled.width}x${compiled.height}, ${(
+          detail: `MP4 ready (${compiled.width}x${compiled.height} @ ${compiled.qaReport.fps}fps ${compiled.qaReport.codecProfile}, ${(
             compiled.fileSizeBytes /
             (1024 * 1024)
-          ).toFixed(2)} MB, ${compiled.durationSec}s).`,
+          ).toFixed(2)} MB, ${compiled.qaReport.exactDurationSec.toFixed(1)}s, A/V Δ=${compiled.qaReport.avStartOffsetSec.toFixed(3)}s).`,
         });
 
         // Stage 5 & 6: Viral Metadata, .SRT Subtitles & Publish Staging
@@ -413,6 +431,7 @@ export async function POST(req: NextRequest) {
         const completionPayload = {
           spec,
           project: updatedProject || pipelineResult.project,
+          globalStyle: pipelineResult.globalStyle,
           scenesCount: sortedScenes.length,
           renderJob,
           signedVideoUrl: r2Upload.signedUrl,
@@ -421,6 +440,8 @@ export async function POST(req: NextRequest) {
           fileSizeBytes: compiled.fileSizeBytes,
           videoCodec: `${compiled.videoCodec}/${compiled.audioCodec}`,
           durationSec: compiled.durationSec,
+          exactDurationSec: compiled.exactDurationSec,
+          qaReport: compiled.qaReport,
           viralMetadata: pipelineResult.viralMetadata,
           subtitlesSrt,
           autoPublishJob: autoPub.job,

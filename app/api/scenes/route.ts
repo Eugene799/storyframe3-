@@ -22,6 +22,7 @@ import {
   generateVoiceoverNarration,
 } from '@/src/lib/provider-registry.ts';
 import { persistSceneImageToR2 } from '@/src/lib/crypto-and-storage.ts';
+import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
 
 export async function PATCH(req: NextRequest) {
   try {
@@ -134,7 +135,21 @@ export async function PATCH(req: NextRequest) {
       try {
         const aspectRatio = body.aspectRatio || '16:9';
         const regenSeed = Math.floor(Math.random() * 2147483640) + 1;
-        const [imgRes, voiceRes, videoRes] = await Promise.all([
+
+        const voiceRes = await generateVoiceoverNarration({
+          text: body.narrationText || existingScene.narrationText,
+          voiceName: body.voiceName || existingScene.voiceName,
+          durationSec: existingScene.durationSec,
+        });
+        const measuredAudioSec = await measureAudioDataUriDurationSec(
+          voiceRes.audioDataUrl,
+          voiceRes.estimatedSpokenDurationSec || existingScene.durationSec
+        );
+        const exactSceneDur = Number(Math.max(2.35, measuredAudioSec + 0.35).toFixed(3));
+        const roundedSceneDur = Math.max(2, Math.round(exactSceneDur));
+        const cleanNarration = voiceRes.sanitizedText || body.narrationText || existingScene.narrationText;
+
+        const [imgRes, videoRes] = await Promise.all([
           generateSceneImageAsset({
             prompt: body.imagePrompt || existingScene.imagePrompt,
             aspectRatio,
@@ -142,16 +157,11 @@ export async function PATCH(req: NextRequest) {
             seed: regenSeed,
             excludeUrls: existingScene.imageUrl ? [existingScene.imageUrl] : [],
           }),
-          generateVoiceoverNarration({
-            text: body.narrationText || existingScene.narrationText,
-            voiceName: body.voiceName || existingScene.voiceName,
-            durationSec: existingScene.durationSec,
-          }),
           body.includeVideoClip
             ? generateSceneVideoClip({
                 prompt: body.videoPrompt || existingScene.videoPrompt,
                 aspectRatio,
-                durationSec: existingScene.durationSec,
+                durationSec: roundedSceneDur,
               })
             : Promise.resolve(null),
         ]);
@@ -174,15 +184,15 @@ export async function PATCH(req: NextRequest) {
             audioClipUrl: voiceRes.audioDataUrl,
             videoClipUrl: videoRes?.videoUrl || existingScene.videoClipUrl,
             imagePrompt: body.imagePrompt || existingScene.imagePrompt,
-            narrationText: body.narrationText || existingScene.narrationText,
-            captionCuesJson: buildCaptionCues(
-              body.narrationText || existingScene.narrationText,
-              existingScene.durationSec
-            ),
+            narrationText: cleanNarration,
+            durationSec: roundedSceneDur,
+            trimStartSec: 0,
+            trimEndSec: exactSceneDur,
+            captionCuesJson: buildCaptionCues(cleanNarration, exactSceneDur),
             status: 'completed',
             retryCount: existingScene.retryCount + 1,
             qaScore: imgRes.isFallback ? 86 : 98,
-            qaNotes: `Agent 11 Recovery succeeded via ${imgRes.providerUsed} on retry #${existingScene.retryCount + 1}.`,
+            qaNotes: `Agent 11 Recovery succeeded via ${imgRes.providerUsed} on retry #${existingScene.retryCount + 1} (audio ${measuredAudioSec.toFixed(2)}s + 0.35s).`,
             providerUsed: imgRes.providerUsed,
             updatedAt: new Date(),
           })
