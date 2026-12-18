@@ -466,6 +466,155 @@ test('expired YouTube token refresh persists the new token before direct upload'
   }
 });
 
+test('end-to-end YouTube publish fails, is requeued, and publishes through the scheduled dispatcher', async () => {
+  const project = await seedPublishableProject();
+  const { generateViralMetadataPackage } = await import('./provider-registry.ts');
+  const plan = viralPlanner.buildDeterministicViralPlan({
+    title: project.title,
+    prompt: project.description,
+    formatType: 'short_form',
+    targetDurationSec: 60,
+    aspectRatio: '9:16',
+    visualStyle: 'Cinematic Documentary',
+    targetPlatform: 'YouTube Shorts',
+    seedIndex: 9,
+  });
+  const generatedMetadata = await generateViralMetadataPackage({
+    plan,
+    platforms: ['youtube'],
+    subtitlesEnabled: true,
+    skipLiveApis: true,
+  });
+
+  await db
+    .update(schema.userSettings)
+    .set({
+      encryptedYoutubeToken: cryptoStorage.encryptOAuthToken(
+        JSON.stringify({
+          access_token: 'yt-e2e-access-token',
+          expiresAt: Date.now() + 3_600_000,
+        })
+      ),
+    })
+    .where(eq(schema.userSettings.userUid, TEST_UID));
+
+  let uploadHealthy = false;
+  let uploadInitCalls = 0;
+  let uploadPutCalls = 0;
+  const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input, init) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+        ? input.toString()
+        : input.url;
+    fetchCalls.push({ url, init });
+
+    if (url === VIDEO_URL) {
+      return new Response(new Uint8Array(4096), {
+        status: 200,
+        headers: { 'content-type': 'video/mp4' },
+      });
+    }
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+      uploadInitCalls++;
+      if (!uploadHealthy) {
+        return new Response(JSON.stringify({ error: { message: 'temporary youtube outage' } }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(null, {
+        status: 200,
+        headers: { location: 'https://upload.example.com/session/yt-e2e' },
+      });
+    }
+    if (url === 'https://upload.example.com/session/yt-e2e') {
+      uploadPutCalls++;
+      return new Response(JSON.stringify({ id: 'yt-e2e-video-123' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/captions')) {
+      return new Response('{}', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch URL in YouTube publish test: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const first = await autoPublisher.executeAutoPublishPipeline({
+      projectId: project.id,
+      userUid: TEST_UID,
+      videoUrl: VIDEO_URL,
+      thumbnailUrl: '',
+      plan,
+      platforms: ['youtube'],
+      existingMetadata: generatedMetadata.metadata,
+      skipLiveApis: false,
+      privacyStatus: 'unlisted',
+    });
+
+    assert.equal(first.job.status, 'failed');
+    assert.equal(uploadInitCalls, 3);
+
+    const [failedRow] = await db
+      .select()
+      .from(schema.publishingJobs)
+      .where(eq(schema.publishingJobs.projectId, project.id));
+    assert.ok(failedRow);
+    assert.equal(failedRow.platform, 'YouTube');
+    assert.equal(failedRow.status, 'failed');
+    assert.match(failedRow.errorMessage || '', /temporary youtube outage/);
+
+    const requeued = await autoPublisher.requeueScheduledPublishingJob({
+      jobId: failedRow.id,
+      userUid: TEST_UID,
+    });
+    assert.equal(requeued.status, 'requeued');
+    if (requeued.status === 'requeued') {
+      assert.equal(requeued.job.status, 'scheduled');
+      assert.equal(requeued.job.errorMessage, null);
+    }
+
+    uploadHealthy = true;
+    const dispatch = await autoPublisher.dispatchDueScheduledPublishingJobs(TEST_UID);
+    assert.equal(dispatch.dispatchedCount, 1);
+    assert.equal(dispatch.failedCount, 0);
+    assert.equal(uploadInitCalls, 4);
+    assert.equal(uploadPutCalls, 1);
+
+    const [publishedRow] = await db
+      .select()
+      .from(schema.publishingJobs)
+      .where(eq(schema.publishingJobs.id, failedRow.id));
+    assert.equal(publishedRow.status, 'published');
+    assert.equal(publishedRow.publishedUrl, 'https://www.youtube.com/watch?v=yt-e2e-video-123');
+    assert.equal(publishedRow.errorMessage, null);
+    const publishedMeta = readMeta(publishedRow.tagsJson);
+    assert.equal(publishedMeta.post_id, 'yt-e2e-video-123');
+
+    const successfulUploadInit = fetchCalls
+      .filter((call) => call.url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos'))
+      .at(-1);
+    assert.ok(successfulUploadInit);
+    const uploadHeaders = successfulUploadInit.init?.headers as Record<string, string>;
+    assert.equal(uploadHeaders.Authorization, 'Bearer yt-e2e-access-token');
+    const uploadBody = JSON.parse(String(successfulUploadInit.init?.body)) as {
+      status?: { privacyStatus?: string; containsSyntheticMedia?: boolean };
+    };
+    assert.equal(uploadBody.status?.privacyStatus, 'unlisted');
+    assert.equal(uploadBody.status?.containsSyntheticMedia, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('failed scheduled post retries with backoff and publishes on the next attempt', async () => {
   const project = await seedPublishableProject();
   const originalTiktok = autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok;

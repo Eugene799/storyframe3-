@@ -478,6 +478,71 @@ test('auto-publisher API enforces auth, ownership, and request validation', asyn
   assert.ok((await metadata.json()).metadata);
 });
 
+test('auto-publisher requeue action reschedules failed YouTube jobs for the owner only', async () => {
+  const [failedJob] = await db
+    .insert(schema.publishingJobs)
+    .values({
+      userUid,
+      projectId,
+      platform: 'YouTube',
+      title: 'Failed YouTube publish',
+      description: 'Failed once and can be requeued by its owner.',
+      status: 'failed',
+      scheduledAt: null,
+      errorMessage: 'temporary youtube outage',
+      idempotencyKey: 'api-core-requeue-youtube',
+      tagsJson: {
+        platform_id: 'youtube',
+        video_url: 'https://cdn.example.com/masters/owned-master.mp4',
+        dispatch_attempts: 4,
+        dispatch_last_error: 'temporary youtube outage',
+        dispatch_next_retry_at: new Date().toISOString(),
+      },
+    })
+    .returning();
+  const [otherFailedJob] = await db
+    .insert(schema.publishingJobs)
+    .values({
+      userUid: otherUid,
+      projectId: otherProjectId,
+      title: 'Other user failed publish',
+      description: 'Must not be requeued by another user.',
+      status: 'failed',
+      scheduledAt: null,
+    })
+    .returning();
+
+  const foreign = await autoPublisherRoute.POST(
+    request('/api/auto-publisher', {
+      method: 'POST',
+      token,
+      body: { action: 'requeue_publishing_job', jobId: otherFailedJob.id },
+    })
+  );
+  assert.equal(foreign.status, 404);
+
+  const requeued = await autoPublisherRoute.POST(
+    request('/api/auto-publisher', {
+      method: 'POST',
+      token,
+      body: { action: 'requeue_publishing_job', jobId: failedJob.id },
+    })
+  );
+  assert.equal(requeued.status, 200);
+  const body = await requeued.json();
+  assert.equal(body.job.status, 'scheduled');
+  assert.equal(body.job.errorMessage, null);
+  assert.ok(new Date(body.job.scheduledAt).getTime() <= Date.now());
+  const tags = body.job.tagsJson as {
+    video_url?: string;
+    dispatch_attempts?: number;
+    dispatch_last_error?: string;
+  };
+  assert.equal(tags.video_url, 'https://cdn.example.com/masters/owned-master.mp4');
+  assert.equal(tags.dispatch_attempts, 0);
+  assert.equal(tags.dispatch_last_error, undefined);
+});
+
 test('account and account export APIs enforce auth, ownership scoping, and secret stripping', async () => {
   assert.equal((await accountRoute.DELETE(request('/api/account', { method: 'DELETE' }))).status, 401);
   const missing = await accountRoute.DELETE(
