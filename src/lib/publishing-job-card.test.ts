@@ -8,19 +8,25 @@ import PublishingJobCard from '../components/PublishingJobCard.tsx';
 type ButtonElement = ReactElement<{
   children?: ReactNode;
   onClick?: () => void;
+  disabled?: boolean;
 }>;
 
-function findButton(node: ReactNode): ButtonElement | null {
+function findButtons(node: ReactNode, buttons: ButtonElement[] = []): ButtonElement[] {
   if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = findButton(child);
-      if (found) return found;
-    }
-    return null;
+    for (const child of node) findButtons(child, buttons);
+    return buttons;
   }
-  if (!isValidElement(node)) return null;
-  if (node.type === 'button') return node as ButtonElement;
-  return findButton((node.props as { children?: ReactNode }).children);
+  if (!isValidElement(node)) return buttons;
+  if (node.type === 'button') {
+    buttons.push(node as ButtonElement);
+    return buttons;
+  }
+  return findButtons((node.props as { children?: ReactNode }).children, buttons);
+}
+
+function findButton(node: ReactNode, label?: string): ButtonElement | null {
+  const buttons = findButtons(node);
+  return label ? buttons.find((button) => button.props.children === label) || null : buttons[0] || null;
 }
 
 test('publishing Requeue button calls the requeue handler on click', () => {
@@ -45,4 +51,42 @@ test('publishing Requeue button calls the requeue handler on click', () => {
   assert.equal(button.props.children, 'Requeue');
   button.props.onClick?.();
   assert.equal(requeueCalls, 1);
+});
+
+test('blocked YouTube OAuth card shows Reconnect YouTube action', () => {
+  let reconnectCalls = 0;
+  const blockedJob = {
+    id: 43,
+    platform: 'YouTube',
+    title: 'Blocked YouTube upload',
+    privacyStatus: 'unlisted',
+    publishedUrl: null,
+    status: 'blocked_oauth',
+  };
+  const onReconnect = () => {
+    reconnectCalls += 1;
+  };
+
+  const busyCard = PublishingJobCard({
+    job: blockedJob,
+    requeuing: false,
+    onRequeue: () => {},
+    reconnecting: true,
+    onReconnect,
+  });
+  const reconnectButton = findButton(busyCard, 'Opening YouTube...');
+  assert.ok(reconnectButton);
+  assert.equal(reconnectButton.props.disabled, true);
+  assert.ok(findButton(busyCard, 'Requeue'));
+
+  const readyCard = PublishingJobCard({
+    job: blockedJob,
+    requeuing: false,
+    onRequeue: () => {},
+    onReconnect,
+  });
+  const readyButton = findButton(readyCard, 'Reconnect YouTube');
+  assert.ok(readyButton);
+  readyButton.props.onClick?.();
+  assert.equal(reconnectCalls, 1);
 });

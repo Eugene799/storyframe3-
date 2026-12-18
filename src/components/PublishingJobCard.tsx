@@ -11,9 +11,22 @@ interface PublishingJobCardProps {
   job: PublishingJob;
   requeuing: boolean;
   onRequeue: () => void;
+  reconnecting?: boolean;
+  onReconnect?: () => void;
 }
 
-export default function PublishingJobCard({ job, requeuing, onRequeue }: PublishingJobCardProps) {
+export default function PublishingJobCard({
+  job,
+  requeuing,
+  onRequeue,
+  reconnecting = false,
+  onReconnect,
+}: PublishingJobCardProps) {
+  const canReconnectYouTube =
+    job.status === 'blocked_oauth' &&
+    job.platform.toLowerCase().includes('youtube') &&
+    typeof onReconnect === 'function';
+
   return (
     <div className="p-3 rounded bg-slate-950 border border-slate-800 text-xs space-y-1">
       <div className="flex items-center justify-between">
@@ -39,6 +52,16 @@ export default function PublishingJobCard({ job, requeuing, onRequeue }: Publish
           </span>
         )}
       </div>
+      {canReconnectYouTube && (
+        <button
+          type="button"
+          disabled={reconnecting}
+          onClick={onReconnect}
+          className="mt-1.5 w-full py-1.5 px-3 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-semibold text-[11px] hover:bg-sky-500/30 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {reconnecting ? 'Opening YouTube...' : 'Reconnect YouTube'}
+        </button>
+      )}
       {(job.status === 'failed' || job.status === 'blocked_oauth') && (
         <button
           type="button"

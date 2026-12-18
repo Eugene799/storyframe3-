@@ -11,20 +11,25 @@ type ButtonElement = ReactElement<{
   onClick?: () => void | Promise<void>;
 }>;
 
-function findButton(node: ReactNode): ButtonElement | null {
+function findButtons(node: ReactNode, buttons: ButtonElement[] = []): ButtonElement[] {
   if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = findButton(child);
-      if (found) return found;
-    }
-    return null;
+    for (const child of node) findButtons(child, buttons);
+    return buttons;
   }
-  if (!isValidElement(node)) return null;
-  if (node.type === 'button') return node as ButtonElement;
+  if (!isValidElement(node)) return buttons;
+  if (node.type === 'button') {
+    buttons.push(node as ButtonElement);
+    return buttons;
+  }
   if (typeof node.type === 'function') {
-    return findButton((node.type as (props: unknown) => ReactNode)(node.props));
+    return findButtons((node.type as (props: unknown) => ReactNode)(node.props), buttons);
   }
-  return findButton((node.props as { children?: ReactNode }).children);
+  return findButtons((node.props as { children?: ReactNode }).children, buttons);
+}
+
+function findButton(node: ReactNode, label?: string): ButtonElement | null {
+  const buttons = findButtons(node);
+  return label ? buttons.find((button) => button.props.children === label) || null : buttons[0] || null;
 }
 
 const failedJob = {
@@ -104,6 +109,32 @@ test('publishing card Requeue click posts, refreshes workspace, and sets success
       message: 'Requeued YouTube post. It will publish on the next worker pass.',
     },
   ]);
+});
+
+test('publishing ledger opens YouTube reconnect from blocked OAuth job', () => {
+  let reconnectCalls = 0;
+  const tree = PublishingLedger({
+    jobs: [
+      {
+        ...failedJob,
+        id: 43,
+        status: 'blocked_oauth',
+      },
+    ],
+    idToken: 'req-token',
+    requeuingJobId: null,
+    setRequeuingJobId: () => {},
+    setBanner: () => {},
+    refreshWorkspace: async () => {},
+    onReconnect: () => {
+      reconnectCalls += 1;
+    },
+  });
+
+  const button = findButton(tree, 'Reconnect YouTube');
+  assert.ok(button);
+  button.props.onClick?.();
+  assert.equal(reconnectCalls, 1);
 });
 
 test('publishing card Requeue click shows API error banner without refreshing', async () => {

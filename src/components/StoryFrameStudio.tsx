@@ -4901,6 +4901,8 @@ export default function StoryFrameStudio() {
                       setRequeuingJobId={setRequeuingPublishingJobId}
                       setBanner={setActionBanner}
                       refreshWorkspace={fetchStudioWorkspace}
+                      reconnecting={isConnectingYoutubeOAuth}
+                      onReconnect={handleConnectYouTubeOAuth}
                     />
                   </div>
                 </div>

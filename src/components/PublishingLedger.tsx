@@ -11,6 +11,8 @@ interface PublishingLedgerProps {
   setRequeuingJobId: (jobId: number | null) => void;
   setBanner: (banner: PublishingActionBanner) => void;
   refreshWorkspace: (idToken: string) => Promise<void>;
+  reconnecting?: boolean;
+  onReconnect?: () => void;
 }
 
 export default function PublishingLedger({
@@ -20,6 +22,8 @@ export default function PublishingLedger({
   setRequeuingJobId,
   setBanner,
   refreshWorkspace,
+  reconnecting,
+  onReconnect,
 }: PublishingLedgerProps) {
   return (
     <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
@@ -28,6 +32,8 @@ export default function PublishingLedger({
           key={job.id}
           job={job}
           requeuing={requeuingJobId === job.id}
+          reconnecting={reconnecting}
+          onReconnect={onReconnect}
           onRequeue={() =>
             requeuePublishingJob({
               job,
