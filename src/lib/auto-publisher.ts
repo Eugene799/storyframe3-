@@ -602,7 +602,7 @@ export const youtubeAdapter: PlatformAdapter = {
   platform: 'youtube',
   async publish(input: PlatformAdapterPublishInput): Promise<PlatformAdapterPublishOutput> {
     const directResult = await tryDirectYouTubeOAuthUpload(input);
-    if (directResult && directResult.status === 'published') {
+    if (directResult) {
       return directResult;
     }
 
@@ -625,15 +625,13 @@ export const youtubeAdapter: PlatformAdapter = {
       return mapComposioResultToPublishOutput(exec, input);
     }
 
-    return (
-      directResult || {
-        post_id: '',
-        url: '',
-        status: 'blocked_oauth',
-        ai_label_applied: input.ai_disclosure,
-        error: 'Connect your YouTube Channel via Google OAuth or Composio before publishing.',
-      }
-    );
+    return {
+      post_id: '',
+      url: '',
+      status: 'blocked_oauth',
+      ai_label_applied: input.ai_disclosure,
+      error: 'Connect your YouTube Channel via Google OAuth or Composio before publishing.',
+    };
   },
 };
 
