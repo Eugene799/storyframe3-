@@ -376,7 +376,7 @@ export default function WelcomeLandingPage() {
                     </h2>
                     <p className="text-xs text-slate-400 leading-relaxed">
                       {authMode === 'signup'
-                        ? 'Includes 100 starter Studio Credits, pre-loaded showcase projects, and instant access to the 12-agent pipeline.'
+                        ? 'Includes 100 starter Studio Credits, a clean workspace, interactive producer guide, and instant access to automated prompt-to-MP4 creation.'
                         : 'Access your saved projects, storyboard checkpoints, rendered MP4 library, and connected publishing channels.'}
                     </p>
                   </div>
@@ -775,7 +775,7 @@ export default function WelcomeLandingPage() {
               </div>
 
               {/* Interactive Track Filter */}
-              <div className="inline-flex items-center gap-1 p-1 rounded-md bg-slate-900 border border-slate-800 self-start">
+              <div className="flex flex-wrap items-center gap-1 p-1 rounded-md bg-slate-900 border border-slate-800 self-start max-w-full">
                 {(
                   [
                     { id: 'fast_preview', label: '720p Draft · $0.03/scene' },

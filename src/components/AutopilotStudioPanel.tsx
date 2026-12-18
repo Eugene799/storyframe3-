@@ -1,0 +1,805 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  AUTOPILOT_STAGE_DEFINITIONS,
+  analyzePromptReadiness,
+  buildAutopilotProductionSpec,
+  type AutopilotStageId,
+} from '@/src/lib/autopilot-engine.ts';
+import type { QualityTrackId } from '@/src/lib/pricing-plans.ts';
+import type { VideoGenVisualPacing, VideoRoutingMode } from '@/src/lib/smart-video-router.ts';
+import { WATERCOLOR_UNCLUTTERED_AI_STYLE } from '@/src/lib/smart-video-router.ts';
+import type { PreparedDiscoverProjectHandoff } from '@/src/lib/discover-handoff.ts';
+import { consumeSseBuffer } from '@/src/lib/studio-realtime.ts';
+import CinemaMotionPlayer from './CinemaMotionPlayer.tsx';
+import type { SceneItem } from './VideoEditorCanvas.tsx';
+import {
+  Sparkles,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle2,
+  AlertTriangle,
+  Download,
+  Film,
+  BookOpen,
+  Play,
+  Share2,
+  Loader2,
+} from 'lucide-react';
+
+export interface AutopilotResultArtifact {
+  projectId: number;
+  title: string;
+  signedVideoUrl: string;
+  subtitlesSrt: string;
+  primaryTitle: string;
+  abTitle: string;
+  thumbnailText: string;
+  durationSec: number;
+  fileSizeBytes: number;
+  videoCodec: string;
+  elapsedMs: number;
+}
+
+interface AutopilotStudioPanelProps {
+  idToken: string;
+  isAuthenticated: boolean;
+  creditsRemaining: number | null;
+  prompt: string;
+  onChangePrompt: (next: string) => void;
+  titleOverride: string;
+  onChangeTitleOverride: (next: string) => void;
+  activeDiscoverHandoff: PreparedDiscoverProjectHandoff | null;
+  onClearDiscoverHandoff: () => void;
+  activeProject: {
+    id: number;
+    title: string;
+    description: string;
+    aspectRatio: string;
+    targetDurationSec: number;
+    finalVideoUrl: string | null;
+  } | null;
+  activeProjectScenes: SceneItem[];
+  onRefreshWorkspace: () => Promise<void>;
+  onSelectProject: (projectId: number) => void;
+  onNavigateTab: (tab: 'guide' | 'production' | 'publish' | 'discover') => void;
+  onShowBanner: (type: 'success' | 'error', message: string) => void;
+  onSignInRequested: () => void;
+}
+
+type StageUiStatus = 'idle' | 'running' | 'completed' | 'failed';
+
+export default function AutopilotStudioPanel({
+  idToken,
+  isAuthenticated,
+  creditsRemaining,
+  prompt,
+  onChangePrompt,
+  titleOverride,
+  onChangeTitleOverride,
+  activeDiscoverHandoff,
+  onClearDiscoverHandoff,
+  activeProject,
+  activeProjectScenes,
+  onRefreshWorkspace,
+  onSelectProject,
+  onNavigateTab,
+  onShowBanner,
+  onSignInRequested,
+}: AutopilotStudioPanelProps) {
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [formatMode, setFormatMode] = useState<'auto' | 'short_form' | 'long_form'>('auto');
+  const [durationOverride, setDurationOverride] = useState<number>(0);
+  const [aspectOverride, setAspectOverride] = useState<'auto' | '9:16' | '16:9' | '1:1'>('auto');
+  const [qualityTier, setQualityTier] = useState<QualityTrackId>('fast_preview');
+  const [videoRouting, setVideoRouting] = useState<VideoRoutingMode>('smart_mix');
+  const [visualPacing, setVisualPacing] = useState<VideoGenVisualPacing>('MEDIUM');
+  const [budgetCapUsd, setBudgetCapUsd] = useState<number>(3.0);
+  const [customAiStyle, setCustomAiStyle] = useState<string>('');
+  const [autoPublishConnected, setAutoPublishConnected] = useState<boolean>(false);
+
+  const [isRunning, setIsRunning] = useState(false);
+  const [progressPct, setProgressPct] = useState(0);
+  const [stageStates, setStageStates] = useState<
+    Record<AutopilotStageId, { status: StageUiStatus; detail: string }>
+  >(() => {
+    const initial = {} as Record<AutopilotStageId, { status: StageUiStatus; detail: string }>;
+    for (const s of AUTOPILOT_STAGE_DEFINITIONS) {
+      initial[s.id] = { status: 'idle', detail: s.description };
+    }
+    return initial;
+  });
+  const [latestArtifact, setLatestArtifact] = useState<AutopilotResultArtifact | null>(null);
+
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewSceneIdx, setPreviewSceneIdx] = useState(0);
+
+  const previewSpec = useMemo(() => {
+    try {
+      return buildAutopilotProductionSpec(prompt, {
+        title: titleOverride || undefined,
+        formatType: formatMode,
+        targetDurationSec: durationOverride > 0 ? durationOverride : undefined,
+        aspectRatio: aspectOverride,
+        qualityTier,
+        videoRoutingMode: videoRouting,
+        visualPacing,
+        budgetCapUsd,
+        customAiStyle: customAiStyle.trim() || undefined,
+        autoPublishConnected,
+      });
+    } catch {
+      return null;
+    }
+  }, [
+    prompt,
+    titleOverride,
+    formatMode,
+    durationOverride,
+    aspectOverride,
+    qualityTier,
+    videoRouting,
+    visualPacing,
+    budgetCapUsd,
+    customAiStyle,
+    autoPublishConnected,
+  ]);
+
+  const readiness = useMemo(() => analyzePromptReadiness(prompt), [prompt]);
+
+  const resetStagesToRunning = () => {
+    const next = {} as Record<AutopilotStageId, { status: StageUiStatus; detail: string }>;
+    for (const s of AUTOPILOT_STAGE_DEFINITIONS) {
+      next[s.id] = {
+        status: s.id === 'brief_and_plan' ? 'running' : 'idle',
+        detail: s.description,
+      };
+    }
+    setStageStates(next);
+  };
+
+  const handleRunAutopilot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAuthenticated || !idToken) {
+      onShowBanner('error', 'Sign in with Google to run automated video creation.');
+      onSignInRequested();
+      return;
+    }
+    if (!previewSpec) {
+      onShowBanner(
+        'error',
+        'Enter at least 8 characters describing the video you want created automatically.'
+      );
+      return;
+    }
+
+    setIsRunning(true);
+    setProgressPct(4);
+    setLatestArtifact(null);
+    resetStagesToRunning();
+
+    try {
+      const res = await fetch('/api/studio/autopilot', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          prompt,
+          title: titleOverride.trim() || undefined,
+          formatType: formatMode,
+          targetDurationSec: durationOverride > 0 ? durationOverride : undefined,
+          aspectRatio: aspectOverride,
+          qualityTier,
+          videoRoutingMode: videoRouting,
+          visualPacing,
+          budgetCapUsd,
+          customAiStyle: customAiStyle.trim() || undefined,
+          convertImagesToVideos: true,
+          autoPublishConnected,
+          discoverIdeaId: activeDiscoverHandoff?.ideaId,
+          stream: true,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Autopilot failed (${res.status})`);
+      }
+
+      if (!res.body) {
+        throw new Error('Server did not open live stream for automated production.');
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamError: string | null = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parsed = consumeSseBuffer(buffer);
+        buffer = parsed.remainder;
+
+        for (const evt of parsed.events) {
+          try {
+            const payload = JSON.parse(evt.data);
+            if (evt.event === 'stage_update' && payload.stageId) {
+              const sid = payload.stageId as AutopilotStageId;
+              setStageStates((prev) => ({
+                ...prev,
+                [sid]: {
+                  status: payload.status || 'running',
+                  detail: payload.detail || prev[sid]?.detail || '',
+                },
+              }));
+              if (typeof payload.progressPct === 'number') {
+                setProgressPct(payload.progressPct);
+              }
+            } else if (evt.event === 'autopilot_complete' && payload.data) {
+              const d = payload.data;
+              setProgressPct(100);
+              setLatestArtifact({
+                projectId: d.project?.id,
+                title: d.project?.title || previewSpec.title,
+                signedVideoUrl: d.signedVideoUrl || d.project?.finalVideoUrl || '',
+                subtitlesSrt: d.subtitlesSrt || '',
+                primaryTitle: d.viralMetadata?.titles?.primary || d.project?.title || '',
+                abTitle: d.viralMetadata?.titles?.ab_test_title || '',
+                thumbnailText: d.viralMetadata?.titles?.thumbnail_text || '',
+                durationSec: d.durationSec || previewSpec.targetDurationSec,
+                fileSizeBytes: d.fileSizeBytes || 0,
+                videoCodec: d.videoCodec || 'h264/aac',
+                elapsedMs: d.elapsedMs || 0,
+              });
+              if (d.project?.id) {
+                onSelectProject(d.project.id);
+              }
+              onClearDiscoverHandoff();
+              await onRefreshWorkspace();
+              onShowBanner(
+                'success',
+                `Autonomous production complete: "${d.project?.title || previewSpec.title}" compiled to verified MP4 with .SRT captions and publish kit.`
+              );
+            } else if (evt.event === 'autopilot_error') {
+              streamError = payload.detail || payload.data?.error || 'Automated production stopped.';
+            }
+          } catch {
+            // Ignore malformed chunk
+          }
+        }
+      }
+
+      if (streamError) {
+        throw new Error(streamError);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Automated production encountered an error.';
+      onShowBanner('error', msg);
+      setStageStates((prev) => {
+        const updated = { ...prev };
+        (Object.keys(updated) as AutopilotStageId[]).forEach((k) => {
+          if (updated[k].status === 'running') {
+            updated[k] = { status: 'failed', detail: msg };
+          }
+        });
+        return updated;
+      });
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  const handleDownloadSrt = (srtText: string, fileNameSlug: string) => {
+    const blob = new Blob([srtText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${fileNameSlug.replace(/[^a-z0-9-_]+/gi, '_').toLowerCase()}.srt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const playableMp4Url =
+    latestArtifact?.signedVideoUrl ||
+    (activeProject?.finalVideoUrl &&
+    (activeProject.finalVideoUrl.includes('.mp4') ||
+      activeProject.finalVideoUrl.includes('/api/storage/signed'))
+      ? activeProject.finalVideoUrl
+      : '');
+
+  return (
+    <div className="space-y-8">
+      {/* Page Header */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-800 pb-5">
+        <div className="space-y-1.5">
+          <p className="text-xs font-medium text-amber-400">
+            End-to-End Prompt Automation
+          </p>
+          <h1
+            className="text-2xl sm:text-3xl font-bold text-white tracking-tight"
+            style={{ textWrap: 'balance' }}
+          >
+            Create a Complete Video from One Prompt
+          </h1>
+          <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
+            Describe your video once. StoryFrame automatically writes the script, generates unique
+            scene visuals and 24kHz voiceover, compiles an H.264/AAC MP4 master, and prepares
+            captions and publish metadata with zero manual steps.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('guide')}
+          className="px-4 py-2 rounded-md border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-200 flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <BookOpen className="w-4 h-4 text-amber-400" />
+          Open Step-by-Step Guide
+        </button>
+      </div>
+
+      {/* Discover Handoff Context (if coming from Discover Ideas) */}
+      {activeDiscoverHandoff && (
+        <div className="rounded-lg border border-amber-500/40 bg-slate-900/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="space-y-1">
+            <div className="text-amber-400 font-semibold">
+              Loaded from Discover Ideas: {activeDiscoverHandoff.title}
+            </div>
+            <p className="text-slate-300">
+              {activeDiscoverHandoff.evidenceLabel} · {activeDiscoverHandoff.niche}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClearDiscoverHandoff}
+            className="text-slate-400 hover:text-white underline self-start sm:self-center shrink-0 cursor-pointer"
+          >
+            Clear Idea Link
+          </button>
+        </div>
+      )}
+
+      {/* Main Prompt-to-Video Workspace Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left 7 Columns: Single-Prompt Autopilot Form + Optional Overrides */}
+        <form
+          onSubmit={handleRunAutopilot}
+          className="lg:col-span-7 border border-slate-800 bg-slate-900/60 rounded-lg p-6 space-y-5"
+        >
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="autopilot-prompt" className="text-xs font-semibold text-white">
+                Video Prompt or Creative Brief
+              </label>
+              <span className="text-xs font-mono tabular-nums text-slate-400">
+                {readiness.wordCount} words
+              </span>
+            </div>
+            <textarea
+              id="autopilot-prompt"
+              rows={5}
+              value={prompt}
+              onChange={(e) => onChangePrompt(e.target.value)}
+              placeholder="Example: Create a 60-second vertical explainer showing how solid-state batteries stop thermal runaway, moving from an unexpected battery-fire hook to three visual breakthroughs."
+              className="w-full px-4 py-3 rounded-md bg-slate-950 border border-slate-800 text-sm text-white leading-relaxed placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+            />
+            {readiness.suggestions.length > 0 && prompt.trim().length > 0 && (
+              <p className="text-xs text-slate-400">
+                Tip: {readiness.suggestions[0]}
+              </p>
+            )}
+          </div>
+
+          {/* Real-Time Auto-Inferred Production Spec Preview */}
+          {previewSpec && (
+            <div className="rounded-md border border-slate-800 bg-slate-950/80 p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <div className="text-slate-400">Format &amp; Length</div>
+                <div className="text-white font-semibold font-mono tabular-nums mt-0.5">
+                  {previewSpec.aspectRatio} · {previewSpec.targetDurationSec}s
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">Scenes Planned</div>
+                <div className="text-white font-semibold font-mono tabular-nums mt-0.5">
+                  {previewSpec.sceneCount} scenes
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">Target Channel</div>
+                <div className="text-white font-semibold truncate mt-0.5">
+                  {previewSpec.targetPlatform}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">Total Credits</div>
+                <div className="text-amber-400 font-semibold font-mono tabular-nums mt-0.5">
+                  {previewSpec.estimatedCreditsRequired} cr (~${previewSpec.estimatedApiCostUsd.toFixed(2)})
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Optional Advanced Controls Accordion (Hidden by default for clean UX) */}
+          <div className="border-t border-slate-800 pt-4">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="flex items-center justify-between w-full text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
+                Optional Creative &amp; Budget Overrides (Auto-inferred if untouched)
+              </span>
+              {showAdvanced ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {showAdvanced && (
+              <div className="mt-4 space-y-4 pt-4 border-t border-slate-800/80">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <label className="block text-xs text-slate-300">
+                    Custom Title (Optional)
+                    <input
+                      type="text"
+                      value={titleOverride}
+                      onChange={(e) => onChangeTitleOverride(e.target.value)}
+                      placeholder="Auto-generated from prompt"
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </label>
+                  <label className="block text-xs text-slate-300">
+                    Format Mode
+                    <select
+                      value={formatMode}
+                      onChange={(e) => {
+                        const next = e.target.value as 'auto' | 'short_form' | 'long_form';
+                        setFormatMode(next);
+                        setDurationOverride(0);
+                      }}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      <option value="auto">Auto-detect from prompt</option>
+                      <option value="short_form">Short-Form (60s–3m)</option>
+                      <option value="long_form">Long-Form (5m–15m)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <label className="block text-xs text-slate-300">
+                    Aspect Ratio
+                    <select
+                      value={aspectOverride}
+                      onChange={(e) =>
+                        setAspectOverride(
+                          e.target.value as 'auto' | '9:16' | '16:9' | '1:1'
+                        )
+                      }
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      <option value="auto">Auto-detect</option>
+                      <option value="9:16">9:16 Vertical</option>
+                      <option value="16:9">16:9 Landscape</option>
+                      <option value="1:1">1:1 Square</option>
+                    </select>
+                  </label>
+
+                  <label className="block text-xs text-slate-300">
+                    Duration (Seconds, 0 = Auto)
+                    <input
+                      type="number"
+                      min={0}
+                      max={900}
+                      step={15}
+                      value={durationOverride}
+                      onChange={(e) => setDurationOverride(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white font-mono tabular-nums"
+                    />
+                  </label>
+
+                  <label className="block text-xs text-slate-300">
+                    Quality Track
+                    <select
+                      value={qualityTier}
+                      onChange={(e) => setQualityTier(e.target.value as QualityTrackId)}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      <option value="fast_preview">720p Draft ($0.03/scene)</option>
+                      <option value="standard">1080p Standard ($0.07/scene)</option>
+                      <option value="high_quality">4K Master ($0.14/scene)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <label className="block text-xs text-slate-300">
+                    Video Provider Mix
+                    <select
+                      value={videoRouting}
+                      onChange={(e) => setVideoRouting(e.target.value as VideoRoutingMode)}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      <option value="smart_mix">Smart Mix (AI + Stock)</option>
+                      <option value="videogen_first">VideoGen Priority</option>
+                      <option value="everypixel_first">Everypixel Priority</option>
+                      <option value="stock_and_ai_stretch">Budget Stretch</option>
+                    </select>
+                  </label>
+
+                  <label className="block text-xs text-slate-300">
+                    Budget Target ($ USD)
+                    <input
+                      type="number"
+                      min={0.3}
+                      max={100}
+                      step={0.25}
+                      value={budgetCapUsd}
+                      onChange={(e) =>
+                        setBudgetCapUsd(Math.max(0.3, Number(e.target.value) || 0.3))
+                      }
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white font-mono tabular-nums"
+                    />
+                  </label>
+
+                  <label className="block text-xs text-slate-300">
+                    Visual Pacing
+                    <select
+                      value={visualPacing}
+                      onChange={(e) => setVisualPacing(e.target.value as VideoGenVisualPacing)}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      <option value="FAST">Fast (Short-form cuts)</option>
+                      <option value="MEDIUM">Medium (Balanced)</option>
+                      <option value="SLOW">Slow (Documentary)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="custom-ai-style" className="text-xs text-slate-300">
+                      Custom Visual Art Direction (Optional)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setCustomAiStyle(WATERCOLOR_UNCLUTTERED_AI_STYLE)}
+                      className="text-xs text-amber-400 hover:underline cursor-pointer"
+                    >
+                      Apply Clean Watercolor Preset
+                    </button>
+                  </div>
+                  <input
+                    id="custom-ai-style"
+                    type="text"
+                    value={customAiStyle}
+                    onChange={(e) => setCustomAiStyle(e.target.value)}
+                    placeholder="Optional custom art style applied across scenes"
+                    className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoPublishConnected}
+                    onChange={(e) => setAutoPublishConnected(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  <span>
+                    Automatically dispatch to connected channels (YouTube/Composio) upon completion
+                  </span>
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="text-xs text-slate-400 font-mono tabular-nums">
+              {creditsRemaining !== null
+                ? `Balance: ${creditsRemaining} credits`
+                : 'Sign in required to run'}
+            </div>
+            <button
+              type="submit"
+              disabled={isRunning || !previewSpec}
+              className="px-6 py-3 rounded-md bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isRunning ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Automating End-to-End Pipeline...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  Create Complete Video Automatically
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+
+        {/* Right 5 Columns: Live Autonomous Pipeline Progress & Result Player */}
+        <div className="lg:col-span-5 space-y-5">
+          {/* 6-Stage Autonomous Progress Tracker */}
+          <div className="border border-slate-800 bg-slate-900/60 rounded-lg p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-white">
+                Autonomous Execution Pipeline
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-amber-400">
+                {progressPct}%
+              </span>
+            </div>
+
+            <div className="h-1.5 w-full rounded-full bg-slate-950 overflow-hidden border border-slate-800">
+              <div
+                className="h-full bg-amber-500 transition-all duration-300"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+
+            <ol className="divide-y divide-slate-800/80">
+              {AUTOPILOT_STAGE_DEFINITIONS.map((stage) => {
+                const st = stageStates[stage.id];
+                return (
+                  <li key={stage.id} className="py-2.5 first:pt-0 last:pb-0 flex items-start gap-3">
+                    <div className="mt-0.5 shrink-0">
+                      {st?.status === 'completed' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      ) : st?.status === 'running' ? (
+                        <Loader2 className="w-4 h-4 text-amber-400 animate-spin" />
+                      ) : st?.status === 'failed' ? (
+                        <AlertTriangle className="w-4 h-4 text-rose-400" />
+                      ) : (
+                        <span className="inline-flex items-center justify-center w-4 h-4 text-[11px] font-mono tabular-nums text-slate-500">
+                          {stage.order}
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-white">
+                        {stage.title}
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5 leading-snug">
+                        {st?.detail || stage.description}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+
+          {/* Ready Master Player & Publish Actions */}
+          {(playableMp4Url || activeProjectScenes.length > 0) && (
+            <div className="border border-slate-800 bg-slate-900/60 rounded-lg p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs text-emerald-400 font-medium">
+                    {latestArtifact ? 'Autopilot Master Ready' : 'Latest Studio Output'}
+                  </div>
+                  <h3 className="text-sm font-semibold text-white truncate">
+                    {latestArtifact?.title || activeProject?.title || 'Active Video'}
+                  </h3>
+                </div>
+                {latestArtifact && (
+                  <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
+                    {Math.round(latestArtifact.elapsedMs / 1000)}s build
+                  </span>
+                )}
+              </div>
+
+              {playableMp4Url ? (
+                <video
+                  controls
+                  playsInline
+                  src={playableMp4Url}
+                  className="w-full rounded-md border border-slate-800 bg-black aspect-video max-h-[260px]"
+                />
+              ) : (
+                <div className="relative rounded-md overflow-hidden border border-slate-800 bg-slate-950 h-[220px]">
+                  <CinemaMotionPlayer
+                    scenes={activeProjectScenes}
+                    activeSceneIndex={previewSceneIdx}
+                    isPlaying={previewPlaying}
+                    onTogglePlay={setPreviewPlaying}
+                    onSelectSceneIndex={setPreviewSceneIdx}
+                    projectTitle={activeProject?.title || 'Studio Preview'}
+                    aspectRatio={activeProject?.aspectRatio || '16:9'}
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {playableMp4Url && (
+                  <a
+                    href={
+                      playableMp4Url.includes('/api/storage/signed')
+                        ? `${playableMp4Url}&download=1`
+                        : playableMp4Url
+                    }
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3.5 py-2 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download MP4
+                  </a>
+                )}
+
+                {latestArtifact?.subtitlesSrt && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadSrt(latestArtifact.subtitlesSrt, latestArtifact.title)
+                    }
+                    className="px-3 py-2 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Film className="w-3.5 h-3.5 text-amber-400" />
+                    Download .SRT
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('production')}
+                  className="px-3 py-2 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 text-amber-400" />
+                  Edit Scenes
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('publish')}
+                  className="px-3 py-2 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5 text-amber-400" />
+                  Publish Kit
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Clean empty guidance state when no project exists yet */}
+          {!playableMp4Url && activeProjectScenes.length === 0 && (
+            <div className="border border-slate-800 bg-slate-900/40 rounded-lg p-5 space-y-3 text-xs text-slate-400">
+              <div className="font-semibold text-white">Clean Workspace Ready</div>
+              <p className="leading-relaxed">
+                Your studio starts clean. Enter a prompt on the left to produce a finished MP4 with
+                zero manual intervention, or open the{' '}
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('guide')}
+                  className="text-amber-400 hover:underline cursor-pointer"
+                >
+                  Step-by-Step Guide
+                </button>{' '}
+                to build a structured prompt from proven templates.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('discover')}
+                className="text-amber-400 hover:underline font-medium cursor-pointer"
+              >
+                Need an idea? Browse Discover Ideas →
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

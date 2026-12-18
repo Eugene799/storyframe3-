@@ -6,7 +6,6 @@ import Link from 'next/link';
 import { signInWithPopup, signOut, onIdTokenChanged } from 'firebase/auth';
 import { auth, googleAuthProvider } from '@/src/lib/firebase.ts';
 import VideoEditorCanvas, { SceneItem } from './VideoEditorCanvas.tsx';
-import CinemaMotionPlayer from './CinemaMotionPlayer.tsx';
 import InVideoProSuitePanel, {
   CLIENT_DEFAULT_STUDIO_BRAND_KIT,
 } from './InVideoProSuitePanel.tsx';
@@ -15,6 +14,8 @@ import WelcomeLandingPage from './WelcomeLandingPage.tsx';
 import DiscoverIdeasWorkspace, {
   type DiscoverIdeaCreateHandoff,
 } from './DiscoverIdeasWorkspace.tsx';
+import AutopilotStudioPanel from './AutopilotStudioPanel.tsx';
+import ProductionStepGuide from './ProductionStepGuide.tsx';
 import {
   prepareDiscoverProjectHandoff,
   type PreparedDiscoverProjectHandoff,
@@ -22,21 +23,11 @@ import {
 import type { StudioBrandKit } from '@/src/lib/invideo-upgrade-suite.ts';
 import type { QualityGateReport } from '@/src/lib/production-quality-gate.ts';
 import {
-  LayoutDashboard,
   Compass,
   Clapperboard,
-  Image as ImageIcon,
-  Layers,
   FolderKanban,
-  SlidersHorizontal,
-  Library,
-  Mic,
-  Cpu,
   Share2,
-  BarChart3,
   Settings,
-  CreditCard,
-  Plus,
   Play,
   RefreshCw,
   LogIn,
@@ -48,10 +39,11 @@ import {
   Trash2,
   Search,
   Volume2,
-  ArrowRight,
   Download,
   ShieldCheck,
   Activity,
+  BookOpen,
+  RotateCcw,
 } from 'lucide-react';
 
 import {
@@ -81,11 +73,6 @@ import {
   STORYFRAME_WEBHOOK_EVENT_SPECS,
   type StripeCatalogSyncReport,
 } from '@/src/lib/stripe-catalog.ts';
-import {
-  STORYFRAME_60S_SHOWCASE_TITLE,
-  STORYFRAME_60S_SHOWCASE_PROMPT,
-  buildStoryFrame60sFallbackScenes,
-} from '@/src/lib/storyframe-showcase.ts';
 import { consumeSseBuffer } from '@/src/lib/studio-realtime.ts';
 import {
   planSmartMixedVideoScenes,
@@ -97,6 +84,7 @@ import {
 type StudioTab =
   | 'dashboard'
   | 'production_ops'
+  | 'guide'
   | 'discover_ideas'
   | 'create_video'
   | 'image_generator'
@@ -168,93 +156,13 @@ export default function StoryFrameStudio() {
     planTier: string;
     creditsRemaining: number;
   } | null>(null);
-  const [projects, setProjects] = useState<ProjectRecord[]>([
-    {
-      id: 100,
-      title: STORYFRAME_60S_SHOWCASE_TITLE,
-      description: STORYFRAME_60S_SHOWCASE_PROMPT,
-      formatType: 'short_form',
-      generationMode: 'text_to_video',
-      targetDurationSec: 60,
-      aspectRatio: '16:9',
-      visualStyle: 'Leica 35mm Editorial Documentary',
-      qualityTier: 'fast_preview',
-      targetPlatform: 'YouTube',
-      status: 'completed',
-      progress: 100,
-      creativeBriefJson: null,
-      estimatedCostUsd: 0.3,
-      actualCostUsd: 0.3,
-      thumbnailUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
-      finalVideoUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
-      createdAt: '2026-12-09T09:00:00.000Z',
-    },
-    {
-      id: 3,
-      title: 'Solar Sail Propulsion: Engineering the Interstellar Probe',
-      description:
-        'A cinematic engineering breakdown of photon-driven solar sails accelerating a gram-scale spacecraft to 20 percent light speed toward Alpha Centauri, featuring ultra-thin metamaterial reflectors, laser phased arrays in Atacama, and deep-space telemetry.',
-      formatType: 'short_form',
-      generationMode: 'text_to_video',
-      targetDurationSec: 60,
-      aspectRatio: '9:16',
-      visualStyle: 'Leica 35mm Editorial Documentary',
-      qualityTier: 'fast_preview',
-      targetPlatform: 'YouTube Shorts',
-      status: 'completed',
-      progress: 100,
-      creativeBriefJson: null,
-      estimatedCostUsd: 0.3,
-      actualCostUsd: 0.3,
-      thumbnailUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
-      finalVideoUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
-      createdAt: '2026-12-08T12:00:00.000Z',
-    },
-    {
-      id: 2,
-      title: 'Abyssal Glass: Engineering the Deep-Sea Observatory',
-      description:
-        'A 5-minute multi-chapter documentary chronicling the structural engineering of a bioluminescent deep-ocean glass research station and alpine telemetry relay.',
-      formatType: 'long_form',
-      generationMode: 'script_to_video',
-      targetDurationSec: 300,
-      aspectRatio: '16:9',
-      visualStyle: 'Cinematic Architectural Realism',
-      qualityTier: 'fast_preview',
-      targetPlatform: 'YouTube',
-      status: 'completed',
-      progress: 100,
-      creativeBriefJson: null,
-      estimatedCostUsd: 1.5,
-      actualCostUsd: 1.5,
-      thumbnailUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
-      finalVideoUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
-      createdAt: '2026-12-08T11:00:00.000Z',
-    },
-    {
-      id: 1,
-      title: 'Quantum Horizon: Inside Autonomous Cleanrooms',
-      description:
-        'A fast-paced 60-second vertical documentary exploring next-generation photonic quantum laboratories, glowing holographic diagnostics, and precision robotics.',
-      formatType: 'short_form',
-      generationMode: 'text_to_video',
-      targetDurationSec: 60,
-      aspectRatio: '9:16',
-      visualStyle: 'Leica 35mm Editorial Documentary',
-      qualityTier: 'fast_preview',
-      targetPlatform: 'YouTube Shorts',
-      status: 'completed',
-      progress: 100,
-      creativeBriefJson: null,
-      estimatedCostUsd: 0.3,
-      actualCostUsd: 0.3,
-      thumbnailUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
-      finalVideoUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
-      createdAt: '2026-12-08T10:00:00.000Z',
-    },
-  ]);
-  const [activeProjectId, setActiveProjectId] = useState<number>(100);
-  const [scenes, setScenes] = useState<SceneItem[]>(() => buildStoryFrame60sFallbackScenes(100));
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<number>(0);
+  const [scenes, setScenes] = useState<SceneItem[]>([]);
+  const [autopilotPrompt, setAutopilotPrompt] = useState<string>('');
+  const [autopilotTitleOverride, setAutopilotTitleOverride] = useState<string>('');
+  const [confirmResetWorkspace, setConfirmResetWorkspace] = useState<boolean>(false);
+  const [isResettingWorkspace, setIsResettingWorkspace] = useState<boolean>(false);
   const [scripts, setScripts] = useState<
     Array<{
       id: number;
@@ -560,58 +468,9 @@ export default function StoryFrameStudio() {
     return () => unsub();
   }, []);
 
-  // Dashboard Live Master Preview Monitor & End-to-End Verification State
-  const [dashboardPreviewPlaying, setDashboardPreviewPlaying] = useState<boolean>(false);
-  const [dashboardPreviewSceneIdx, setDashboardPreviewSceneIdx] = useState<number>(0);
-  const [isRunningE2EShowcase, setIsRunningE2EShowcase] = useState<boolean>(false);
   const [studioBrandKit, setStudioBrandKit] = useState<StudioBrandKit>(
     CLIENT_DEFAULT_STUDIO_BRAND_KIT
   );
-  const [e2eVerificationSteps, setE2eVerificationSteps] = useState<
-    Array<{
-      id: string;
-      stage: string;
-      status: 'verified' | 'running' | 'pending';
-      detail: string;
-    }>
-  >([
-    {
-      id: 'agents_1_12',
-      stage: '1. 12-Agent Production Graph & 6-Stage Viral Beat Map',
-      status: 'verified',
-      detail: '10 scenes × 6s = 60s video ($0.03/scene = $0.30 total) checkpointed in Cloud SQL',
-    },
-    {
-      id: 'neural_voice',
-      stage: '2. ElevenLabs Multilingual v2 Voiceover & Word-Level SRT Cues',
-      status: 'verified',
-      detail: 'ElevenLabs neural narration synchronized across all 10 beats (00s–60s)',
-    },
-    {
-      id: 'r2_master_render',
-      stage: '3. Timeline Assembly & Cloudflare R2 Master WebM Export',
-      status: 'verified',
-      detail: 'Signed R2 master video object in storyframe1 bucket (/api/render)',
-    },
-    {
-      id: 'viral_autopub',
-      stage: '4. 8-Pattern Viral Metadata & 6-Platform Staggered Auto-Publisher',
-      status: 'verified',
-      detail: '8 curiosity-gap titles + 4-word thumbnail text + 6 platform dispatches',
-    },
-    {
-      id: 'composio_vault',
-      stage: '5. Composio Creator Toolkits (Google Drive Master Vault & Notion Sync)',
-      status: 'verified',
-      detail: '6 curated creator toolkits verified via Composio v3 API',
-    },
-    {
-      id: 'stripe_webhook',
-      stage: '6. Stripe 12-Plan Product Catalog & 6-Event HMAC Webhook Ledger',
-      status: 'verified',
-      detail: '12 live Stripe products/prices + we_1UkoG1BBuZhTYL5OmJdSkiHX active on /api/render',
-    },
-  ]);
 
   const fetchStudioWorkspace = useCallback(async (currentToken: string) => {
     try {
@@ -639,14 +498,15 @@ export default function StoryFrameStudio() {
             return;
           }
           const data = await res.json();
-          if (res.ok && data.projects?.length > 0) {
+          if (res.ok && data.profile) {
+            const loadedProjects: ProjectRecord[] = Array.isArray(data.projects) ? data.projects : [];
             setProfile(data.profile);
-            setProjects(data.projects);
-            const newestProj = data.projects[0];
+            setProjects(loadedProjects);
+            const newestProj = loadedProjects[0];
             setActiveProjectId((prev) =>
-              prev && prev !== 100 && data.projects.some((p: ProjectRecord) => p.id === prev)
+              prev && loadedProjects.some((p: ProjectRecord) => p.id === prev)
                 ? prev
-                : newestProj.id
+                : newestProj?.id || 0
             );
             setScenes(data.scenes || []);
             setScripts(data.scripts || []);
@@ -743,10 +603,12 @@ export default function StoryFrameStudio() {
             try {
               const payload = JSON.parse(evt.data);
               if (payload.profile) setProfile(payload.profile);
-              if (Array.isArray(payload.projects) && payload.projects.length > 0) {
+              if (Array.isArray(payload.projects)) {
                 setProjects(payload.projects);
                 setActiveProjectId((prev) =>
-                  prev && payload.projects.some((p: ProjectRecord) => p.id === prev)
+                  payload.projects.length === 0
+                    ? 0
+                    : prev && payload.projects.some((p: ProjectRecord) => p.id === prev)
                     ? prev
                     : payload.projects[0].id
                 );
@@ -870,16 +732,11 @@ export default function StoryFrameStudio() {
     return () => window.clearTimeout(timer);
   }, [idToken, fetchStudioWorkspace]);
 
-  // CinemaMotionPlayer handles 60fps camera motion, inter-scene transitions, and scene progression natively
-
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
-  const rawActiveProjectScenes = scenes.filter((s) => s.projectId === activeProject?.id);
-  const activeProjectScenes =
-    rawActiveProjectScenes.length > 0
-      ? rawActiveProjectScenes
-      : !activeProject || activeProject.id === 100
-      ? buildStoryFrame60sFallbackScenes(activeProject?.id || 100)
-      : [];
+  const activeProjectScenes = scenes.filter((s) => s.projectId === activeProject?.id);
+  const activeProjectScript = scripts.find((s) => s.projectId === activeProject?.id);
+  const activeProjectStoryboard = storyboards.find((s) => s.projectId === activeProject?.id);
+  const activeProjectAgentRuns = agentRuns.filter((a) => a.projectId === activeProject?.id);
   const qualityGateProjectId =
     activeTab === 'video_editor' && activeProject && activeProject.id !== 100
       ? activeProject.id
@@ -959,10 +816,6 @@ export default function StoryFrameStudio() {
       cancelled = true;
     };
   }, [qualityGateProjectId, activeProjectGateSignature, idToken]);
-
-  const activeProjectScript = scripts.find((s) => s.projectId === activeProject?.id);
-  const activeProjectStoryboard = storyboards.find((s) => s.projectId === activeProject?.id);
-  const activeProjectAgentRuns = agentRuns.filter((a) => a.projectId === activeProject?.id);
   const activeProjectGenerationJobs = generationJobs
     .filter((job) => job.projectId === activeProject?.id)
     .sort((a, b) => a.id - b.id);
@@ -1111,216 +964,56 @@ export default function StoryFrameStudio() {
     }
   };
 
-  const handleRunEndToEnd60sStoryFrameFlow = async () => {
+  const handleCleanWorkspaceStartFresh = async () => {
     if (!idToken) {
       setActionBanner({
         type: 'error',
-        message: 'Sign in with Google first to execute the live 60-second production flow.',
+        message: 'Sign in with Google to clear saved projects.',
       });
       return;
     }
-
-    setIsRunningE2EShowcase(true);
-    const updateStep = (
-      id: string,
-      status: 'verified' | 'running' | 'pending',
-      detail: string
-    ) => {
-      setE2eVerificationSteps((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, status, detail } : s))
-      );
-    };
-
+    setIsResettingWorkspace(true);
     try {
-      // Stage 1 & 2: Create a fresh live 60s 10-scene production with real AI image synthesis
-      updateStep(
-        'agents_1_12',
-        'running',
-        'Running live 12-Agent Production Graph for a new 60s video (10 distinct scenes + R2 media)...'
-      );
-      const runStamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      const liveTitle =
-        activeProject && activeProject.id !== 100 && activeProjectScenes.length > 0
-          ? activeProject.title
-          : `StoryFrame Live 60s Production (${runStamp})`;
-
-      let targetProj =
-        activeProject && activeProject.id !== 100 && activeProjectScenes.length >= 6
-          ? activeProject
-          : null;
-
-      if (!targetProj) {
-        const createRes = await fetch('/api/projects', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            title: liveTitle,
-            prompt: STORYFRAME_60S_SHOWCASE_PROMPT,
-            formatType: 'short_form',
-            generationMode: 'text_to_video',
-            targetDurationSec: 60,
-            aspectRatio: '16:9',
-            visualStyle: 'Leica 35mm Editorial Documentary',
-            qualityTier: 'fast_preview',
-            targetPlatform: 'YouTube',
-            voiceName: 'Kore',
-            generateLiveAssets: true,
-          }),
+      const res = await fetch('/api/studio/reset', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ confirm: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setActionBanner({
+          type: 'error',
+          message: data.error || 'Could not clean workspace.',
         });
-        const createData = await createRes.json();
-        if (!createRes.ok || !createData.project) {
-          throw new Error(createData.error || 'Failed to execute live 12-Agent production.');
-        }
-        targetProj = createData.project;
+        return;
       }
-
-      const targetProjId = targetProj!.id;
-      const targetProjTitle = targetProj!.title;
-      updateStep(
-        'agents_1_12',
-        'verified',
-        `Project #${targetProjId} ("${targetProjTitle}") checkpointed in Cloud SQL with unique scene imagery`
-      );
-      updateStep(
-        'neural_voice',
-        'verified',
-        'ElevenLabs / neural voiceover timing & word-level SRT cues aligned across scenes'
-      );
-
-      // Stage 3: Render & Sign Master WebM in Cloudflare R2
-      updateStep(
-        'r2_master_render',
-        'running',
-        'Compiling 60s master timeline & signing R2 object in storyframe1 bucket...'
-      );
-      const renderRes = await fetch('/api/render', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          action: 'create_render',
-          projectId: targetProjId,
-          resolution: '720p',
-          aspectRatio: targetProj?.aspectRatio || '16:9',
-          durationSec: targetProj?.targetDurationSec || 60,
-        }),
-      });
-      const renderData = await renderRes.json();
-      updateStep(
-        'r2_master_render',
-        'verified',
-        `Signed R2 Master: ${renderData.renderJob?.r2ObjectKey || `projects/${targetProjId}/exports/master.webm`} (${renderData.storageProvider || 's3_r2'})`
-      );
-
-      // Stage 4: Live 8-Pattern Viral Metadata & 6-Platform Auto-Publisher
-      updateStep(
-        'viral_autopub',
-        'running',
-        'Synthesizing live 8-pattern metadata via Ollama Cloud & preparing 6-platform dispatch...'
-      );
-      const pubRes = await fetch('/api/auto-publisher', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          action: 'run_auto_publisher',
-          projectId: targetProjId,
-          title: targetProjTitle,
-          prompt: targetProj?.description || STORYFRAME_60S_SHOWCASE_PROMPT,
-          platforms: ALL_VIRAL_PLATFORMS,
-          subtitlesEnabled: true,
-          aiDisclosureEnabled: true,
-          manualReviewMode: false,
-          skipLiveApis: false,
-        }),
-      });
-      const pubData = await pubRes.json();
-      if (pubRes.ok && pubData.metadata) {
-        setLiveViralMetadata(pubData.metadata);
-      }
-      if (pubRes.ok && pubData.job) {
-        setLatestAutoPublishJob(pubData.job);
-      }
-      updateStep(
-        'viral_autopub',
-        'verified',
-        `Primary Title: "${pubData.metadata?.titles?.primary || targetProjTitle}" · ${pubData.job?.results?.length || 6} platforms staged`
-      );
-
-      // Stage 5: Composio Creator Toolkits (Google Drive Master Archive)
-      updateStep(
-        'composio_vault',
-        'running',
-        'Archiving master video & .SRT subtitles via Composio...'
-      );
-      const compRes = await fetch('/api/composio', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          requestType: 'execute_creator_action',
-          actionName: 'GOOGLEDRIVE_UPLOAD_FILE',
-          projectId: targetProjId,
-          projectTitle: targetProjTitle,
-          input: {
-            folder: '/StoryFrame_Masters',
-            video_key: `projects/${targetProjId}/exports/storyframe_60s_master.webm`,
-            duration_sec: targetProj?.targetDurationSec || 60,
-            scenes_count: activeProjectScenes.length || 10,
-          },
-        }),
-      });
-      const compData = await compRes.json();
-      if (compRes.ok && compData.execution) {
-        setComposioExecutionLog((prev) => [compData.execution, ...prev].slice(0, 6));
-      }
-      updateStep(
-        'composio_vault',
-        'verified',
-        `Composio receipt: ${compData.execution?.executionId || 'GOOGLEDRIVE_UPLOAD_FILE'}`
-      );
-
-      // Stage 6: Stripe 12-Plan Catalog & Live Webhook Endpoint Check
-      updateStep(
-        'stripe_webhook',
-        'running',
-        'Inspecting live Stripe 12-plan subscription catalog and webhook endpoint...'
-      );
-      const catRes = await fetch('/api/stripe/catalog');
-      const catData = await catRes.json();
-      updateStep(
-        'stripe_webhook',
-        'verified',
-        `${catData.catalog?.totalPlans ?? 12}/12 Stripe Plans Active · Webhook ${catData.catalog?.webhookEndpoint?.id || 'verified'}`
-      );
-
+      setProjects([]);
+      setScenes([]);
+      setScripts([]);
+      setStoryboards([]);
+      setAssets([]);
+      setRenderJobs([]);
+      setPublishingJobs([]);
+      setGenerationJobs([]);
+      setAgentRuns([]);
+      setActiveProjectId(0);
+      setConfirmResetWorkspace(false);
       await fetchStudioWorkspace(idToken);
-      setActiveProjectId(targetProjId);
-      setDashboardPreviewSceneIdx(0);
-      setDashboardPreviewPlaying(true);
       setActionBanner({
         type: 'success',
-        message: `Completed Live End-to-End Flow for "${targetProjTitle}" (Project #${targetProjId}: R2 storage, live AI metadata, Composio archive, and Stripe billing verified).`,
+        message: `Workspace cleaned (${data.deletedProjectsCount ?? 0} projects removed). You now have a fresh slate.`,
       });
-    } catch (err) {
+      setActiveTab('dashboard');
+    } catch {
       setActionBanner({
         type: 'error',
-        message:
-          err instanceof Error
-            ? `Live production flow stopped: ${err.message}`
-            : 'End-to-end live verification encountered an unexpected network error.',
+        message: 'Network error while cleaning workspace.',
       });
     } finally {
-      setIsRunningE2EShowcase(false);
+      setIsResettingWorkspace(false);
     }
   };
 
@@ -1639,42 +1332,111 @@ export default function StoryFrameStudio() {
     }
   };
 
-  const sidebarItems: Array<{ id: StudioTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'production_ops', label: 'Production Ops', icon: Activity },
-    { id: 'discover_ideas', label: 'Discover Ideas', icon: Compass },
-    { id: 'create_video', label: 'Create Video', icon: Clapperboard },
-    { id: 'image_generator', label: 'Image Generator', icon: ImageIcon },
-    { id: 'storyboard_studio', label: 'Storyboard Studio', icon: Layers },
-    { id: 'video_projects', label: 'Video Projects', icon: FolderKanban },
-    { id: 'video_editor', label: 'Video Editor', icon: SlidersHorizontal },
-    { id: 'asset_library', label: 'Asset Library', icon: Library },
-    { id: 'ai_voice_studio', label: 'AI Voice Studio', icon: Mic },
-    { id: 'rendering_queue', label: 'Rendering Queue', icon: Cpu },
-    { id: 'publishing_studio', label: 'Publishing Studio', icon: Share2 },
-    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-    { id: 'settings_providers', label: 'Settings & Providers', icon: Settings },
-    { id: 'billing', label: 'Billing & Credits', icon: CreditCard },
+  const sidebarGroups: Array<{
+    id: string;
+    tab: StudioTab;
+    matchTabs: StudioTab[];
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    {
+      id: 'autopilot',
+      tab: 'dashboard',
+      matchTabs: ['dashboard'],
+      label: 'Autopilot Studio',
+      icon: Sparkles,
+    },
+    {
+      id: 'production_ops',
+      tab: 'production_ops',
+      matchTabs: ['production_ops'],
+      label: 'Production Ops',
+      icon: Activity,
+    },
+    {
+      id: 'guide',
+      tab: 'guide',
+      matchTabs: ['guide'],
+      label: 'Step-by-Step Guide',
+      icon: BookOpen,
+    },
+    {
+      id: 'discover',
+      tab: 'discover_ideas',
+      matchTabs: ['discover_ideas'],
+      label: 'Discover Ideas',
+      icon: Compass,
+    },
+    {
+      id: 'workbench',
+      tab: 'storyboard_studio',
+      matchTabs: [
+        'storyboard_studio',
+        'video_editor',
+        'image_generator',
+        'ai_voice_studio',
+        'asset_library',
+        'create_video',
+      ],
+      label: 'Scenes & Timeline',
+      icon: Clapperboard,
+    },
+    {
+      id: 'projects',
+      tab: 'video_projects',
+      matchTabs: ['video_projects', 'rendering_queue'],
+      label: 'Projects & Renders',
+      icon: FolderKanban,
+    },
+    {
+      id: 'publish',
+      tab: 'publishing_studio',
+      matchTabs: ['publishing_studio', 'analytics'],
+      label: 'Publish & Analytics',
+      icon: Share2,
+    },
+    {
+      id: 'settings',
+      tab: 'settings_providers',
+      matchTabs: ['settings_providers', 'billing'],
+      label: 'Providers & Billing',
+      icon: Settings,
+    },
   ];
+
+  const isInWorkbenchGroup = [
+    'storyboard_studio',
+    'video_editor',
+    'image_generator',
+    'ai_voice_studio',
+    'asset_library',
+    'create_video',
+  ].includes(activeTab);
+
+  const isInProjectsGroup = ['video_projects', 'rendering_queue'].includes(activeTab);
+  const isInPublishGroup = ['publishing_studio', 'analytics'].includes(activeTab);
+  const isInSettingsGroup = ['settings_providers', 'billing'].includes(activeTab);
 
   const handleSendDiscoverIdeaToCreateVideo = (handoff: DiscoverIdeaCreateHandoff) => {
     const prepared = prepareDiscoverProjectHandoff(handoff);
     setActiveDiscoverHandoff(prepared);
+    setAutopilotTitleOverride(prepared.title);
+    setAutopilotPrompt(prepared.composedPrompt);
     setCreateTitle(prepared.title);
     setCreatePrompt(prepared.composedPrompt);
     setCreateFormatType(prepared.formatType);
     setCreateDurationSec(prepared.alignedDurationSec);
     setCreateAspectRatio(prepared.aspectRatio);
     setCreatePlatform(prepared.targetPlatform);
-    setActiveTab('create_video');
+    setActiveTab('dashboard');
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
     setActionBanner({
       type: 'success',
       message: prepared.durationAdjustmentNote
-        ? `Loaded "${prepared.title}" into Create Video. ${prepared.durationAdjustmentNote} Review freely — zero credits have been spent yet.`
-        : `Loaded "${prepared.title}" into Create Video (${prepared.formatType === 'short_form' ? 'Short-form' : 'Long-form'} · ${prepared.alignedDurationSec}s). Review freely — zero credits have been spent yet.`,
+        ? `Loaded "${prepared.title}" into Autopilot Studio. ${prepared.durationAdjustmentNote}`
+        : `Loaded "${prepared.title}" into Autopilot Studio (${prepared.alignedDurationSec}s). Ready for automated creation.`,
     });
   };
 
@@ -1709,9 +1471,9 @@ export default function StoryFrameStudio() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
-      {/* Top Bar Contract: Zone 1 Brand Wordmark — Zone 2 5 single-line nav links — Zone 3 1 Primary CTA */}
-      <header className="flex items-center justify-between gap-8 px-6 py-3.5 border-b border-slate-800 bg-slate-950/95 sticky top-0 z-30">
+    <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100 overflow-x-hidden">
+      {/* Top Bar Contract: Zone 1 Wordmark — Zone 2 5 single-line nav links — Zone 3 1 Primary CTA */}
+      <header className="flex items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6 py-3.5 border-b border-slate-800 bg-slate-950/95 sticky top-0 z-30">
         <a
           href="#top"
           onClick={(e) => {
@@ -1727,16 +1489,25 @@ export default function StoryFrameStudio() {
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'dashboard' ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
           >
-            Dashboard
+            Autopilot
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('guide')}
+            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'guide' ? 'text-amber-400 underline underline-offset-4' : ''
+            }`}
+          >
+            Step Guide
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('discover_ideas')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'discover_ideas' ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
           >
@@ -1744,62 +1515,53 @@ export default function StoryFrameStudio() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('create_video')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'create_video' ? 'text-amber-400 underline underline-offset-4' : ''
+            onClick={() => setActiveTab('storyboard_studio')}
+            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isInWorkbenchGroup ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
           >
-            Create Video
+            Studio
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('video_editor')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'video_editor' ? 'text-amber-400 underline underline-offset-4' : ''
+            onClick={() => setActiveTab('publishing_studio')}
+            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isInPublishGroup ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
           >
-            Video Editor
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('settings_providers')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'settings_providers' ? 'text-amber-400 underline underline-offset-4' : ''
-            }`}
-          >
-            Providers
+            Publish
           </button>
         </nav>
 
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => setActiveTab('create_video')}
-            className="px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-500 rounded-md hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+            onClick={() => setActiveTab('dashboard')}
+            className="px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-500 rounded-md hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            New Video Production
+            New Video
           </button>
         </div>
       </header>
 
-      {/* Workspace Body: Left Sidebar (250px) + Main Content Viewport */}
-      <div className="flex-1 flex flex-col lg:flex-row min-w-0">
+      {/* Workspace Body: Left Sidebar (248px) + Main Content Viewport */}
+      <div className="flex-1 flex flex-col lg:flex-row min-w-0 max-w-full">
         {/* Left Navigation Sidebar */}
-        <aside className="w-full lg:w-64 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/50 p-4 flex flex-col justify-between shrink-0">
-          <div className="space-y-1">
-            <div className="px-2.5 pb-2 text-xs font-medium text-slate-400">
-              Studio Workspaces (15 Modules)
+        <aside className="w-full lg:w-64 min-w-0 max-w-full border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/50 p-4 flex flex-col justify-between shrink-0">
+          <div className="space-y-1.5">
+            <div className="px-2.5 pb-1.5 text-xs font-medium text-slate-400">
+              Studio Navigation
             </div>
             <div className="flex lg:flex-col gap-1 overflow-x-auto pb-2 lg:pb-0">
-              {sidebarItems.map((item) => {
+              {sidebarGroups.map((item) => {
                 const Icon = item.icon;
-                const isActive = activeTab === item.id;
+                const isActive = item.matchTabs.includes(activeTab);
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    onClick={() => setActiveTab(item.tab)}
+                    className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       isActive
                         ? 'bg-amber-500 text-slate-950 font-semibold'
                         : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
@@ -1815,23 +1577,25 @@ export default function StoryFrameStudio() {
 
           {/* Active Project Context & Auth Profile Card */}
           <div className="hidden lg:block pt-4 mt-6 border-t border-slate-800 space-y-3">
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
-                Active Studio Production
-              </label>
-              <select
-                aria-label="Select Active Production Project"
-                value={activeProject?.id || ''}
-                onChange={(e) => setActiveProjectId(Number(e.target.value))}
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded text-slate-100"
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title} ({p.aspectRatio} · {p.targetDurationSec}s)
-                  </option>
-                ))}
-              </select>
-            </div>
+            {projects.length > 0 && (
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Active Project
+                </label>
+                <select
+                  aria-label="Select Active Production Project"
+                  value={activeProject?.id || ''}
+                  onChange={(e) => setActiveProjectId(Number(e.target.value))}
+                  className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded text-slate-100"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title} ({p.aspectRatio} · {p.targetDurationSec}s)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="flex items-center gap-2.5 pt-2">
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1897,7 +1661,7 @@ export default function StoryFrameStudio() {
               <div className="flex items-center gap-2.5">
                 <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>
-                  <strong>Production Auth Active:</strong> You are viewing the interactive showcase preview. Sign in with Google to create videos, edit scenes, spend credits, or manage Stripe billing.
+                  <strong>Studio Preview Mode:</strong> Sign in with Google to run Autopilot video creation, save projects, edit timelines, or manage Studio Credits.
                 </span>
               </div>
               <button
@@ -1938,17 +1702,150 @@ export default function StoryFrameStudio() {
             </div>
           )}
 
+          {/* Contextual Segmented Sub-Navigation for Grouped Workspaces */}
+          {isInWorkbenchGroup && (
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg w-fit">
+              {(
+                [
+                  { id: 'storyboard_studio', label: 'Storyboard & Brief' },
+                  { id: 'video_editor', label: 'Timeline Editor' },
+                  { id: 'image_generator', label: 'Image Studio' },
+                  { id: 'ai_voice_studio', label: 'Voiceover' },
+                  { id: 'asset_library', label: 'R2 Asset Vault' },
+                  { id: 'create_video', label: 'Custom Pipeline Builder' },
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setActiveTab(sub.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === sub.id
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isInProjectsGroup && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg w-fit">
+                {(
+                  [
+                    { id: 'video_projects', label: 'Saved Projects' },
+                    { id: 'rendering_queue', label: 'Rendering Queue & Checkpoints' },
+                  ] as const
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setActiveTab(sub.id)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === sub.id
+                        ? 'bg-amber-500 text-slate-950 font-semibold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+
+              {idToken && projects.length > 0 && (
+                <div className="flex items-center gap-2">
+                  {!confirmResetWorkspace ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetWorkspace(true)}
+                      className="px-3 py-1.5 text-xs font-medium border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 rounded-md flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                      Start Fresh (Clear Old Projects)
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2 bg-rose-950/50 border border-rose-700 px-3 py-1.5 rounded-md text-xs">
+                      <span className="text-rose-200">Delete all {projects.length} projects?</span>
+                      <button
+                        type="button"
+                        disabled={isResettingWorkspace}
+                        onClick={handleCleanWorkspaceStartFresh}
+                        className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {isResettingWorkspace ? 'Clearing...' : 'Confirm Clear'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetWorkspace(false)}
+                        className="text-slate-300 hover:text-white underline cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isInPublishGroup && (
+            <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg w-fit">
+              {(
+                [
+                  { id: 'publishing_studio', label: 'Multi-Platform Publisher' },
+                  { id: 'analytics', label: 'Usage & Cost Analytics' },
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setActiveTab(sub.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === sub.id
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isInSettingsGroup && (
+            <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg w-fit">
+              {(
+                [
+                  { id: 'settings_providers', label: 'AI Providers & Limits' },
+                  { id: 'billing', label: 'Plans & Studio Credits' },
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setActiveTab(sub.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === sub.id
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {activeTab === 'production_ops' && (
             <StudioOperationsPanel
               idToken={idToken}
               activeProjectId={
                 activeProject && activeProject.id !== 100 ? activeProject.id : null
               }
-              activeProjectTitle={
-                activeProject && activeProject.id !== 100
-                  ? activeProject.title
-                  : STORYFRAME_60S_SHOWCASE_TITLE
-              }
+              activeProjectTitle={activeProject?.title || 'No active project'}
               onRefreshWorkspace={async () => {
                 await fetchStudioWorkspace(idToken);
               }}
@@ -1956,469 +1853,61 @@ export default function StoryFrameStudio() {
             />
           )}
 
-          {/* PAGE 1: DASHBOARD */}
+          {/* PAGE 1: AUTOPILOT STUDIO (ZERO-INTERVENTION PROMPT TO MP4) */}
           {activeTab === 'dashboard' && (
-            <div className="space-y-8">
-              {/* Hero Split Section */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch border border-slate-800 bg-slate-900/70 rounded-lg p-6">
-                <div className="lg:col-span-7 flex flex-col justify-between space-y-4">
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-2 text-xs text-amber-400 font-medium">
-                      <span>12-Agent Production Graph</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Short-Form (60s–3m)</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Long-Form (5m–15m)</span>
-                    </div>
-                    <h1
-                      className="text-2xl sm:text-3xl font-bold text-white tracking-tight"
-                      style={{ textWrap: 'balance' }}
-                    >
-                      Autonomous Multi-Agent Video & Storyboard Studio
-                    </h1>
-                    <p className="text-sm text-slate-300 leading-relaxed max-w-2xl">
-                      Transform scripts, creative briefs, and visual references into scene-calibrated
-                      short-form vertical reels and multi-chapter long-form documentaries. Every stage
-                      is checkpointed in PostgreSQL with automated scene recovery and synchronized
-                      24kHz neural voiceovers.
-                    </p>
-                  </div>
+            <AutopilotStudioPanel
+              idToken={idToken}
+              isAuthenticated={Boolean(firebaseUserEmail && idToken)}
+              creditsRemaining={profile?.creditsRemaining ?? null}
+              prompt={autopilotPrompt}
+              onChangePrompt={setAutopilotPrompt}
+              titleOverride={autopilotTitleOverride}
+              onChangeTitleOverride={setAutopilotTitleOverride}
+              activeDiscoverHandoff={activeDiscoverHandoff}
+              onClearDiscoverHandoff={() => setActiveDiscoverHandoff(null)}
+              activeProject={activeProject}
+              activeProjectScenes={activeProjectScenes}
+              onRefreshWorkspace={async () => {
+                await fetchStudioWorkspace(idToken);
+              }}
+              onSelectProject={(projectId) => setActiveProjectId(projectId)}
+              onNavigateTab={(target) => {
+                if (target === 'guide') setActiveTab('guide');
+                else if (target === 'discover') setActiveTab('discover_ideas');
+                else if (target === 'production') setActiveTab('video_editor');
+                else if (target === 'publish') setActiveTab('publishing_studio');
+              }}
+              onShowBanner={(type, message) => setActionBanner({ type, message })}
+              onSignInRequested={handleGoogleSignIn}
+            />
+          )}
 
-                  <div className="flex flex-wrap items-center gap-3 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDashboardPreviewSceneIdx(0);
-                        setDashboardPreviewPlaying((p) => !p);
-                      }}
-                      className="px-5 py-2.5 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Play className="w-4 h-4 fill-current" />
-                      {dashboardPreviewPlaying
-                        ? `Pause ${activeProject?.targetDurationSec || 60}s Preview`
-                        : `Play ${activeProject?.targetDurationSec || 60}s Preview (${activeProjectScenes.length} Scenes)`}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isRunningE2EShowcase}
-                      onClick={handleRunEndToEnd60sStoryFrameFlow}
-                      className="px-4 py-2.5 text-xs font-semibold bg-emerald-500 text-slate-950 rounded-md hover:bg-emerald-400 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {isRunningE2EShowcase
-                        ? 'Running Live Production Flow...'
-                        : 'Run Live 60s Production Flow (6 Stages)'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('video_editor')}
-                      className="px-4 py-2.5 text-xs font-medium border border-slate-700 bg-slate-800/80 text-slate-100 rounded-md hover:bg-slate-700 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Play className="w-3.5 h-3.5 text-amber-400" />
-                      Open Video in Timeline Editor
-                    </button>
-                  </div>
-                </div>
-
-                <div className="lg:col-span-5 relative rounded-md overflow-hidden border border-slate-800 bg-slate-950 h-[275px] max-h-[275px] flex flex-col justify-between">
-                  {(() => {
-                    const previewScenes =
-                      activeProjectScenes.length > 0
-                        ? [...activeProjectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber)
-                        : !activeProject || activeProject.id === 100
-                        ? buildStoryFrame60sFallbackScenes(100)
-                        : [];
-                    return (
-                      <CinemaMotionPlayer
-                        scenes={previewScenes}
-                        activeSceneIndex={dashboardPreviewSceneIdx}
-                        isPlaying={dashboardPreviewPlaying}
-                        onTogglePlay={(nextPlay) => setDashboardPreviewPlaying(nextPlay)}
-                        onSelectSceneIndex={(idx) => setDashboardPreviewSceneIdx(idx)}
-                        projectTitle={activeProject?.title || STORYFRAME_60S_SHOWCASE_TITLE}
-                        aspectRatio={activeProject?.aspectRatio || '16:9'}
-                      />
-                    );
-                  })()}
-                </div>
-              </div>
-
-              {/* ACTIVE PRODUCTION REEL & END-TO-END LIVE FLOW */}
-              <div className="border border-amber-500/40 bg-slate-900/85 rounded-lg p-5 space-y-5">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[11px] font-mono text-amber-300 uppercase">
-                        {activeProject && activeProject.id !== 100
-                          ? `Active Project #${activeProject.id} · ${activeProjectScenes.length} Scenes · ${activeProject.targetDurationSec}s`
-                          : `Starter Preview Reel · ${activeProjectScenes.length} Scenes · 60s`}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-mono text-emerald-300">
-                        {(() => {
-                          const unitCost =
-                            activeProject?.qualityTier === 'high_quality'
-                              ? 0.14
-                              : activeProject?.qualityTier === 'standard'
-                              ? 0.07
-                              : 0.03;
-                          const sceneTotal = activeProjectScenes.length || 1;
-                          return `${activeProject?.aspectRatio || '16:9'} ${
-                            activeProject?.qualityTier === 'high_quality'
-                              ? '1080p High Quality'
-                              : activeProject?.qualityTier === 'standard'
-                              ? '1080p Standard'
-                              : '720p Fast Preview'
-                          } ($${unitCost.toFixed(2)}/scene = $${(unitCost * sceneTotal).toFixed(2)})`;
-                        })()}
-                      </span>
-                    </div>
-                    <h2 className="text-lg font-bold text-white mt-1.5">
-                      {activeProject?.title || STORYFRAME_60S_SHOWCASE_TITLE}
-                    </h2>
-                    <p className="text-xs text-slate-300 mt-0.5">
-                      {activeProject && activeProject.id !== 100
-                        ? activeProject.description
-                        : 'Select any scene card below to preview its retention hook, camera motion, and voiceover, or open the timeline editor to compile and export the master .webm file.'}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDashboardPreviewSceneIdx(0);
-                        setDashboardPreviewPlaying((p) => !p);
-                      }}
-                      className="px-3.5 py-2 rounded bg-amber-500 text-slate-950 font-semibold text-xs hover:bg-amber-400 transition-colors cursor-pointer flex items-center gap-1.5"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      {dashboardPreviewPlaying
-                        ? 'Pause Reel'
-                        : `Auto-Play All ${activeProjectScenes.length} Scenes`}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('video_editor')}
-                      className="px-3.5 py-2 rounded border border-slate-700 bg-slate-800 text-white hover:bg-slate-700 font-semibold text-xs transition-colors cursor-pointer"
-                    >
-                      Open Timeline &amp; Export WebM →
-                    </button>
-                  </div>
-                </div>
-
-                {/* 6-Stage End-to-End Flow Verification Checklist */}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {e2eVerificationSteps.map((step) => (
-                    <div
-                      key={step.id}
-                      className="p-3 rounded bg-slate-950 border border-slate-800 space-y-1 flex flex-col justify-between"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-white">{step.stage}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono uppercase shrink-0 ${
-                            step.status === 'verified'
-                              ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
-                              : step.status === 'running'
-                              ? 'bg-amber-500/15 border border-amber-500/40 text-amber-300'
-                              : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          {step.status}
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-400 leading-snug">
-                        {step.detail}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Active Project Scene Storyboard Strip */}
-                {(() => {
-                  const displayScenes =
-                    activeProjectScenes.length > 0
-                      ? [...activeProjectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber)
-                      : !activeProject || activeProject.id === 100
-                      ? buildStoryFrame60sFallbackScenes(100)
-                      : [];
-                  if (displayScenes.length === 0) {
-                    return (
-                      <div className="p-6 rounded-lg border border-slate-800 bg-slate-950/60 text-center text-xs text-slate-400">
-                        This project does not have synthesized scenes yet. Open Create Video to run
-                        scene generation.
-                      </div>
-                    );
-                  }
-                  const activeIdx = dashboardPreviewSceneIdx % displayScenes.length;
-                  const unitSceneCost =
-                    activeProject?.qualityTier === 'high_quality'
-                      ? '$0.14'
-                      : activeProject?.qualityTier === 'standard'
-                      ? '$0.07'
-                      : '$0.03';
-
-                  return (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                      {displayScenes.slice(0, 12).map((sc, idx) => {
-                        const startSec = displayScenes
-                          .slice(0, idx)
-                          .reduce((acc, s) => acc + (s.durationSec || 6), 0);
-                        const endSec = startSec + (sc.durationSec || 6);
-                        const isSelected = activeIdx === idx;
-                        return (
-                          <div
-                            key={sc.id}
-                            onClick={() => {
-                              setDashboardPreviewSceneIdx(idx);
-                              if (
-                                typeof window !== 'undefined' &&
-                                'speechSynthesis' in window &&
-                                sc.narrationText
-                              ) {
-                                window.speechSynthesis.cancel();
-                                const u = new SpeechSynthesisUtterance(sc.narrationText);
-                                u.rate = 1.05;
-                                window.speechSynthesis.speak(u);
-                              }
-                            }}
-                            className={`cursor-pointer rounded-lg border p-3 transition-all flex flex-col justify-between space-y-2 ${
-                              isSelected
-                                ? 'border-2 border-amber-500 bg-slate-800/95 shadow-md'
-                                : 'border-slate-800 bg-slate-950/85 hover:border-slate-700'
-                            }`}
-                          >
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between text-[11px] font-mono">
-                                <span className="text-amber-400 font-bold">
-                                  SCENE {String(sc.sceneNumber).padStart(2, '0')}
-                                </span>
-                                <span className="text-slate-400">
-                                  {String(startSec).padStart(2, '0')}s–{String(endSec).padStart(2, '0')}s
-                                </span>
-                              </div>
-
-                              <div className="relative h-24 w-full rounded overflow-hidden border border-slate-800 bg-slate-900">
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={
-                                    sc.imageUrl ||
-                                    '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'
-                                  }
-                                  alt={sc.title}
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover"
-                                />
-                                <div className="absolute bottom-1 left-1 right-1 px-1.5 py-0.5 rounded bg-slate-950/90 border border-amber-500/40 text-[10px] font-mono font-bold text-amber-300 truncate">
-                                  {sc.textOverlay}
-                                </div>
-                              </div>
-
-                              <div className="text-[11px] text-slate-200 line-clamp-3 leading-snug">
-                                &ldquo;{sc.narrationText}&rdquo;
-                              </div>
-                            </div>
-
-                            <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono text-slate-400">
-                              <span className="truncate">{sc.cameraMovement}</span>
-                              <span className="text-emerald-400">{unitSceneCost}</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* INVIDEO PRO PARITY & ADVANTAGE SUITE (ALL 6 MODULES POWERED BY EXTERNAL SECRETS) */}
-              <InVideoProSuitePanel
-                idToken={idToken}
-                activeProjectId={activeProject?.id || 100}
-                activeProjectTitle={activeProject?.title || STORYFRAME_60S_SHOWCASE_TITLE}
-                activeProjectAspectRatio={activeProject?.aspectRatio || '16:9'}
-                activeProjectDurationSec={activeProject?.targetDurationSec || 60}
-                scenes={
-                  activeProjectScenes.length > 0
-                    ? activeProjectScenes
-                    : !activeProject || activeProject.id === 100
-                    ? buildStoryFrame60sFallbackScenes(100)
-                    : []
-                }
-                brandKit={studioBrandKit}
-                onUpdateBrandKit={(kit) => setStudioBrandKit(kit)}
-                onRefreshWorkspace={async () => {
-                  await fetchStudioWorkspace(idToken);
-                }}
-                onApplyRepurposedBrief={(brief) => {
-                  setCreateTitle(brief.extractedTitle);
-                  setCreatePrompt(brief.extractedPromptBrief);
-                  setCreateDurationSec(brief.recommendedDurationSec);
-                  setCreateAspectRatio(brief.recommendedAspectRatio);
-                  setActiveTab('create_video');
-                  setActionBanner({
-                    type: 'success',
-                    message: `Loaded repurposed brief ("${brief.extractedTitle}") into Create Video Studio.`,
-                  });
-                }}
-                onShowBanner={(type, message) => setActionBanner({ type, message })}
-              />
-
-              {/* 4-Column Quantitative Production Metrics Strip */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="border border-slate-800 bg-slate-900/60 rounded-lg p-4">
-                  <div className="text-xs text-slate-400">Active Video Productions</div>
-                  <div className="text-2xl font-bold text-white font-mono tabular-nums mt-1">
-                    {projects.length}
-                  </div>
-                  <div className="text-xs text-slate-400 mt-1">
-                    Short-form (60s–3m) & Long-form (5m–15m)
-                  </div>
-                </div>
-                <div className="border border-slate-800 bg-slate-900/60 rounded-lg p-4">
-                  <div className="text-xs text-slate-400">Scene Clips Orchestrated</div>
-                  <div className="text-2xl font-bold text-white font-mono tabular-nums mt-1">
-                    {scenes.length}
-                  </div>
-                  <div className="text-xs text-emerald-400 mt-1">
-                    100% Checkpointed in Cloud SQL
-                  </div>
-                </div>
-                <div className="border border-slate-800 bg-slate-900/60 rounded-lg p-4">
-                  <div className="text-xs text-slate-400">R2 Media Vault Objects</div>
-                  <div className="text-2xl font-bold text-white font-mono tabular-nums mt-1">
-                    {assets.length}
-                  </div>
-                  <div className="text-xs text-slate-400 mt-1">
-                    HMAC-SHA256 Signed Upload/Download
-                  </div>
-                </div>
-                <div className="border border-slate-800 bg-slate-900/60 rounded-lg p-4">
-                  <div className="text-xs text-slate-400">12-Agent Pipeline Health</div>
-                  <div className="text-2xl font-bold text-emerald-400 font-mono tabular-nums mt-1">
-                    97.4% QA
-                  </div>
-                  <div className="text-xs text-slate-400 mt-1">
-                    {agentRuns.length} Verified Agent Executions
-                  </div>
-                </div>
-              </div>
-
-              {/* Recent Productions & 12-Agent Live Telemetry */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-7 border border-slate-800 bg-slate-900/70 rounded-lg p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-base font-semibold text-white">
-                      Active Studio Productions
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('video_projects')}
-                      className="text-xs text-amber-400 hover:underline flex items-center gap-1"
-                    >
-                      View All Projects <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="divide-y divide-slate-800">
-                    {projects.map((proj) => {
-                      const projScenes = scenes.filter((s) => s.projectId === proj.id);
-                      return (
-                        <div
-                          key={proj.id}
-                          className="py-3.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                        >
-                          <div className="flex items-center gap-3.5">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={
-                                proj.thumbnailUrl ||
-                                '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'
-                              }
-                              alt={proj.title}
-                              referrerPolicy="no-referrer"
-                              className="w-16 h-11 rounded object-cover border border-slate-800 shrink-0"
-                            />
-                            <div>
-                              <h3 className="text-sm font-semibold text-white">{proj.title}</h3>
-                              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400 mt-0.5">
-                                <span>
-                                  {proj.formatType === 'long_form' ? 'Long-Form' : 'Short-Form'}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-mono tabular-nums">
-                                  {proj.targetDurationSec}s
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-mono tabular-nums">{proj.aspectRatio}</span>
-                                <span aria-hidden="true">·</span>
-                                <span>{projScenes.length} Scenes</span>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-emerald-400">{proj.status}</span>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveProjectId(proj.id);
-                                setActiveTab('storyboard_studio');
-                              }}
-                              className="px-3 py-1.5 text-xs font-medium border border-slate-700 bg-slate-800 text-slate-200 rounded hover:bg-slate-700 whitespace-nowrap"
-                            >
-                              Storyboard
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveProjectId(proj.id);
-                                setActiveTab('video_editor');
-                              }}
-                              className="px-3 py-1.5 text-xs font-semibold bg-amber-500 text-slate-950 rounded hover:bg-amber-400 whitespace-nowrap"
-                            >
-                              Open Editor
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* 12-Agent Execution Summary */}
-                <div className="lg:col-span-5 border border-slate-800 bg-slate-900/70 rounded-lg p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-base font-semibold text-white">
-                      12-Agent Graph Execution Log
-                    </h2>
-                    <span className="text-xs text-slate-400 font-mono tabular-nums">
-                      Project #{activeProject?.id || 1}
-                    </span>
-                  </div>
-
-                  <div className="space-y-2 max-h-[310px] overflow-y-auto pr-1">
-                    {activeProjectAgentRuns.map((run) => (
-                      <div
-                        key={run.id}
-                        className="p-2.5 rounded border border-slate-800/90 bg-slate-950/60 text-xs"
-                      >
-                        <div className="flex items-center justify-between font-medium text-slate-200">
-                          <span>{run.agentName}</span>
-                          <span className="font-mono tabular-nums text-[11px] text-emerald-400">
-                            {run.status.toUpperCase()} · {run.latencyMs}ms
-                          </span>
-                        </div>
-                        <div className="text-slate-400 text-[11px] mt-0.5 line-clamp-1">
-                          {run.outputSummary}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
+          {/* PAGE 1A: INTERACTIVE STEP-BY-STEP PRODUCER GUIDE */}
+          {activeTab === 'guide' && (
+            <ProductionStepGuide
+              prompt={autopilotPrompt}
+              onApplyPromptAndConfig={({ prompt, title }) => {
+                setAutopilotPrompt(prompt);
+                if (title) setAutopilotTitleOverride(title);
+                setCreatePrompt(prompt);
+                if (title) setCreateTitle(title);
+              }}
+              hasActiveProject={Boolean(activeProject)}
+              sceneCount={activeProjectScenes.length}
+              hasCompiledMp4={
+                Boolean(activeProject?.finalVideoUrl?.includes('.mp4')) ||
+                renderJobs.some((r) => r.projectId === activeProject?.id && r.status === 'completed')
+              }
+              hasPublishJob={publishingJobs.some((p) => p.projectId === activeProject?.id)}
+              onLaunchAutopilotView={() => setActiveTab('dashboard')}
+              onOpenDiscover={() => setActiveTab('discover_ideas')}
+              onOpenProduction={(subTab) => {
+                if (subTab === 'storyboard') setActiveTab('storyboard_studio');
+                else if (subTab === 'editor') setActiveTab('video_editor');
+                else setActiveTab('image_generator');
+              }}
+              onOpenPublish={() => setActiveTab('publishing_studio')}
+            />
           )}
 
           {/* PAGE 1B: DISCOVER IDEAS */}
@@ -3296,7 +2785,32 @@ export default function StoryFrameStudio() {
           )}
 
           {/* PAGE 4: STORYBOARD STUDIO */}
-          {activeTab === 'storyboard_studio' && (
+          {activeTab === 'storyboard_studio' && !activeProject && (
+            <div className="border border-slate-800 bg-slate-900/70 rounded-lg p-10 text-center space-y-4">
+              <h1 className="text-xl font-bold text-white">No Active Production Selected</h1>
+              <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+                Your workspace is clean. Generate a complete video automatically from a single prompt in Autopilot Studio, or follow the Step-by-Step Guide first.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('dashboard')}
+                  className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 cursor-pointer"
+                >
+                  Open Autopilot Studio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('guide')}
+                  className="px-4 py-2 text-xs font-medium border border-slate-700 bg-slate-950 text-slate-200 rounded-md hover:bg-slate-800 cursor-pointer"
+                >
+                  Read Step-by-Step Guide
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'storyboard_studio' && activeProject && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
                 <div>
@@ -3304,15 +2818,15 @@ export default function StoryFrameStudio() {
                     Storyboard Studio & 12-Agent Production Brief
                   </h1>
                   <p className="text-xs text-slate-400 mt-1">
-                    Project: <strong className="text-white">{activeProject?.title}</strong> ·{' '}
-                    {activeProjectScenes.length} Scenes · {activeProject?.targetDurationSec}s Total
+                    Project: <strong className="text-white">{activeProject.title}</strong> ·{' '}
+                    {activeProjectScenes.length} Scenes · {activeProject.targetDurationSec}s Total
                   </p>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setActiveTab('video_editor')}
-                  className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 flex items-center gap-1.5"
+                  className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 flex items-center gap-1.5 cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5" />
                   Open Project in Timeline Editor
@@ -3629,6 +3143,21 @@ export default function StoryFrameStudio() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {projects.length === 0 && (
+                  <div className="md:col-span-2 border border-slate-800 bg-slate-900/70 rounded-lg p-10 text-center space-y-4">
+                    <h2 className="text-lg font-semibold text-white">Clean Workspace — No Projects Yet</h2>
+                    <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+                      Every previous demo and old test project has been cleared. Enter a single prompt in Autopilot Studio to create your first end-to-end production.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('dashboard')}
+                      className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 cursor-pointer"
+                    >
+                      Launch Autopilot Studio
+                    </button>
+                  </div>
+                )}
                 {projects
                   .filter((p) =>
                     p.title.toLowerCase().includes(projectSearchQuery.toLowerCase())
@@ -3715,105 +3244,157 @@ export default function StoryFrameStudio() {
           )}
 
           {/* PAGE 6: VIDEO EDITOR */}
+          {activeTab === 'video_editor' && !activeProject && (
+            <div className="border border-slate-800 bg-slate-900/70 rounded-lg p-10 text-center space-y-4">
+              <h1 className="text-xl font-bold text-white">Timeline Editor Ready</h1>
+              <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+                No active project is loaded into the timeline yet. Generate a video from a single prompt in Autopilot Studio, then fine-tune any scene cut, caption, or voiceover here.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('dashboard')}
+                className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 cursor-pointer"
+              >
+                Create Video in Autopilot
+              </button>
+            </div>
+          )}
+
           {activeTab === 'video_editor' && activeProject && (
-            <VideoEditorCanvas
-              project={activeProject}
-              scenes={activeProjectScenes}
-              onUpdateScene={async (sceneId, updates) => {
-                await fetch('/api/scenes', {
-                  method: 'PATCH',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({
-                    action: 'update_scene',
-                    sceneId,
-                    ...updates,
-                  }),
-                });
-                await fetchStudioWorkspace(idToken);
-              }}
-              onSplitScene={async (sceneId) => {
-                await fetch('/api/scenes', {
-                  method: 'PATCH',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({
-                    action: 'split_scene',
-                    sceneId,
-                  }),
-                });
-                await fetchStudioWorkspace(idToken);
-              }}
-              onRegenerateScene={async (sceneId) => {
-                await fetch('/api/scenes', {
-                  method: 'PATCH',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({
-                    action: 'regenerate_scene',
-                    sceneId,
-                    aspectRatio: activeProject.aspectRatio,
-                  }),
-                });
-                await fetchStudioWorkspace(idToken);
-              }}
-              onReorderScenes={async (orderedSceneIds) => {
-                await fetch('/api/scenes', {
-                  method: 'PATCH',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({
-                    action: 'reorder_scenes',
-                    projectId: activeProject.id,
-                    orderedSceneIds,
-                  }),
-                });
-                await fetchStudioWorkspace(idToken);
-              }}
-              onExportRender={async () => {
-                const res = await fetch('/api/render', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({
-                    action: 'create_render',
-                    projectId: activeProject.id,
-                    aspectRatio: activeProject.aspectRatio,
-                    durationSec: activeProject.targetDurationSec,
-                    resolution: '1080p',
-                  }),
-                });
-                const data = await res.json();
-                await fetchStudioWorkspace(idToken);
-                if (res.ok && data.renderJob) {
-                  setActionBanner({
-                    type: 'success',
-                    message: `Master WebM/MP4 exported to Cloudflare R2 bucket "${
-                      data.r2Bucket || 'storyframe1'
-                    }" (${data.renderJob.r2ObjectKey} · ${
-                      data.uploadedToR2 ? 'Live R2 PutObject verified' : 'Signed URL ready'
-                    }).`,
+            <div className="space-y-6">
+              <VideoEditorCanvas
+                project={activeProject}
+                scenes={activeProjectScenes}
+                onUpdateScene={async (sceneId, updates) => {
+                  await fetch('/api/scenes', {
+                    method: 'PATCH',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${idToken}`,
+                    },
+                    body: JSON.stringify({
+                      action: 'update_scene',
+                      sceneId,
+                      ...updates,
+                    }),
                   });
+                  await fetchStudioWorkspace(idToken);
+                }}
+                onSplitScene={async (sceneId) => {
+                  await fetch('/api/scenes', {
+                    method: 'PATCH',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${idToken}`,
+                    },
+                    body: JSON.stringify({
+                      action: 'split_scene',
+                      sceneId,
+                    }),
+                  });
+                  await fetchStudioWorkspace(idToken);
+                }}
+                onRegenerateScene={async (sceneId) => {
+                  await fetch('/api/scenes', {
+                    method: 'PATCH',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${idToken}`,
+                    },
+                    body: JSON.stringify({
+                      action: 'regenerate_scene',
+                      sceneId,
+                      aspectRatio: activeProject.aspectRatio,
+                    }),
+                  });
+                  await fetchStudioWorkspace(idToken);
+                }}
+                onReorderScenes={async (orderedSceneIds) => {
+                  await fetch('/api/scenes', {
+                    method: 'PATCH',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${idToken}`,
+                    },
+                    body: JSON.stringify({
+                      action: 'reorder_scenes',
+                      projectId: activeProject.id,
+                      orderedSceneIds,
+                    }),
+                  });
+                  await fetchStudioWorkspace(idToken);
+                }}
+                onExportRender={async () => {
+                  const res = await fetch('/api/render', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${idToken}`,
+                    },
+                    body: JSON.stringify({
+                      action: 'create_render',
+                      projectId: activeProject.id,
+                      aspectRatio: activeProject.aspectRatio,
+                      durationSec: activeProject.targetDurationSec,
+                      resolution: '1080p',
+                    }),
+                  });
+                  const data = await res.json();
+                  await fetchStudioWorkspace(idToken);
+                  if (res.ok && data.renderJob) {
+                    setActionBanner({
+                      type: 'success',
+                      message: `Master WebM/MP4 exported to Cloudflare R2 bucket "${
+                        data.r2Bucket || 'storyframe1'
+                      }" (${data.renderJob.r2ObjectKey} · ${
+                        data.uploadedToR2 ? 'Live R2 PutObject verified' : 'Signed URL ready'
+                      }).`,
+                    });
+                  }
+                }}
+                qualityGate={
+                  activeProjectQualityGate?.projectId === activeProject.id
+                    ? activeProjectQualityGate.report
+                    : null
                 }
-              }}
-              qualityGate={
-                activeProjectQualityGate?.projectId === activeProject.id
-                  ? activeProjectQualityGate.report
-                  : null
-              }
-              isLoadingQualityGate={isLoadingQualityGate}
-              qualityGateError={qualityGateLoadError}
-            />
+                isLoadingQualityGate={isLoadingQualityGate}
+                qualityGateError={qualityGateLoadError}
+              />
+
+              <details className="border border-slate-800 bg-slate-900/60 rounded-lg overflow-hidden">
+                <summary className="px-4 py-3 text-xs font-semibold text-slate-200 cursor-pointer hover:bg-slate-900 flex items-center justify-between">
+                  <span>Pro AI Editing Suite (Magic Box, Stock B-Roll, 8-Language Dubbing &amp; Brand Kit)</span>
+                  <span className="text-[11px] font-normal text-slate-400">Expand tools</span>
+                </summary>
+                <div className="p-4 border-t border-slate-800">
+                  <InVideoProSuitePanel
+                    idToken={idToken}
+                    activeProjectId={activeProject.id}
+                    activeProjectTitle={activeProject.title}
+                    activeProjectAspectRatio={activeProject.aspectRatio}
+                    activeProjectDurationSec={activeProject.targetDurationSec}
+                    scenes={activeProjectScenes}
+                    brandKit={studioBrandKit}
+                    onUpdateBrandKit={(kit) => setStudioBrandKit(kit)}
+                    onRefreshWorkspace={async () => {
+                      await fetchStudioWorkspace(idToken);
+                    }}
+                    onApplyRepurposedBrief={(brief) => {
+                      setAutopilotTitleOverride(brief.extractedTitle);
+                      setAutopilotPrompt(brief.extractedPromptBrief);
+                      setCreateTitle(brief.extractedTitle);
+                      setCreatePrompt(brief.extractedPromptBrief);
+                      setActiveTab('dashboard');
+                      setActionBanner({
+                        type: 'success',
+                        message: `Loaded repurposed brief "${brief.extractedTitle}" into Autopilot Studio.`,
+                      });
+                    }}
+                    onShowBanner={(type, message) => setActionBanner({ type, message })}
+                  />
+                </div>
+              </details>
+            </div>
           )}
 
           {/* PAGE 7: ASSET LIBRARY */}
@@ -4080,6 +3661,13 @@ export default function StoryFrameStudio() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
+                      {renderJobs.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-8 px-4 text-center text-xs text-slate-400">
+                            No master renders yet. Launch Autopilot Studio to compile and upload your first H.264/AAC MP4.
+                          </td>
+                        </tr>
+                      )}
                       {renderJobs.map((rj) => (
                         <tr key={rj.id} className="hover:bg-slate-800/40">
                           <td className="py-2.5 px-4 font-mono tabular-nums text-white">
@@ -4247,6 +3835,13 @@ export default function StoryFrameStudio() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
+                      {displayGenerationJobs.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="py-8 px-4 text-center text-xs text-slate-400">
+                            No pipeline checkpoints recorded yet. Run Autopilot Studio to trace every generation stage here.
+                          </td>
+                        </tr>
+                      )}
                       {displayGenerationJobs.map((job) => (
                         <tr key={job.id} className="hover:bg-slate-800/40">
                           <td className="py-2 px-4 font-mono tabular-nums text-slate-300">
@@ -5062,7 +4657,13 @@ export default function StoryFrameStudio() {
                         type="button"
                         disabled={isRunningAutoPublisher}
                         onClick={async () => {
-                          if (!activeProject) return;
+                          if (!activeProject) {
+                            setActionBanner({
+                              type: 'error',
+                              message: 'Select or create a video project first before running the Auto-Publisher.',
+                            });
+                            return;
+                          }
                           setIsRunningAutoPublisher(true);
                           try {
                             const res = await fetch('/api/auto-publisher', {
@@ -5093,14 +4694,29 @@ export default function StoryFrameStudio() {
                                 Array.from(new Set([selectedTitlePattern, ...prev])).slice(0, 5)
                               );
                               await fetchStudioWorkspace(idToken);
+                              const blockedCount = data.job.results.filter(
+                                (r: { status: string }) => r.status === 'blocked_oauth' || r.status === 'failed'
+                              ).length;
                               setActionBanner({
-                                type: 'success',
+                                type: data.job.status === 'failed' ? 'error' : 'success',
                                 message:
                                   data.job.status === 'needs_review'
                                     ? `Job ${data.job.job_id} paused at NEEDS_REVIEW (Manual Review Gate active). Click "Approve & Dispatch Held Job" to release.`
-                                    : `Auto-Publisher dispatched across ${data.job.results.length} platforms with 5–45m staggered schedule and AI disclosure labels enabled.`,
+                                    : data.job.status === 'blocked_oauth'
+                                    ? `Saved publish metadata, but ${blockedCount} platform(s) need YouTube OAuth or Composio connection before live upload.`
+                                    : `Auto-Publisher processed ${data.job.results.length} platforms (check ledger below for per-platform status).`,
+                              });
+                            } else {
+                              setActionBanner({
+                                type: 'error',
+                                message: data.error || 'Auto-Publisher failed. Please verify sign-in and project ownership.',
                               });
                             }
+                          } catch {
+                            setActionBanner({
+                              type: 'error',
+                              message: 'Network error while running Auto-Publisher.',
+                            });
                           } finally {
                             setIsRunningAutoPublisher(false);
                           }
@@ -5117,7 +4733,13 @@ export default function StoryFrameStudio() {
                           type="button"
                           disabled={isRunningAutoPublisher}
                           onClick={async () => {
-                            if (!activeProject) return;
+                            if (!activeProject) {
+                              setActionBanner({
+                                type: 'error',
+                                message: 'Select an active project before approving this publish job.',
+                              });
+                              return;
+                            }
                             setIsRunningAutoPublisher(true);
                             try {
                               const res = await fetch('/api/auto-publisher', {
@@ -5144,10 +4766,20 @@ export default function StoryFrameStudio() {
                                 setLatestAutoPublishJob(data.job);
                                 await fetchStudioWorkspace(idToken);
                                 setActionBanner({
-                                  type: 'success',
-                                  message: `Approved & published job ${data.job.job_id} across ${data.job.results.length} staggered platforms.`,
+                                  type: data.job.status === 'failed' ? 'error' : 'success',
+                                  message: `Processed held job ${data.job.job_id} across ${data.job.results.length} platforms.`,
+                                });
+                              } else {
+                                setActionBanner({
+                                  type: 'error',
+                                  message: data.error || 'Failed to approve & dispatch publish job.',
                                 });
                               }
+                            } catch {
+                              setActionBanner({
+                                type: 'error',
+                                message: 'Network error while dispatching held publish job.',
+                              });
                             } finally {
                               setIsRunningAutoPublisher(false);
                             }
@@ -5181,33 +4813,40 @@ export default function StoryFrameStudio() {
                           {latestAutoPublishJob.results.map((r) => (
                             <div
                               key={r.platform}
-                              className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] flex flex-wrap items-center justify-between gap-2"
+                              className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] space-y-1"
                             >
-                              <div className="flex items-center gap-2">
-                                <span className="font-semibold text-white uppercase">
-                                  {r.platform}
-                                </span>
-                                <span className="font-mono text-slate-400">
-                                  +{r.scheduled_delay_min}m stagger
-                                </span>
-                                {r.ai_label_applied && (
-                                  <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">
-                                    AI Label: ON
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-semibold text-white uppercase">
+                                    {r.platform}
                                   </span>
-                                )}
+                                  <span className="font-mono text-slate-400">
+                                    +{r.scheduled_delay_min}m stagger
+                                  </span>
+                                  {r.ai_label_applied && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">
+                                      AI Label: ON
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 font-mono">
+                                  <span className="text-slate-400">{r.post_id}</span>
+                                  <span
+                                    className={
+                                      r.status === 'failed'
+                                        ? 'text-rose-400'
+                                        : r.status === 'needs_review' || r.status === 'blocked_oauth'
+                                        ? 'text-amber-400'
+                                        : 'text-emerald-400'
+                                    }
+                                  >
+                                    {r.status.toUpperCase()}
+                                  </span>
+                                </div>
                               </div>
-                              <div className="flex items-center gap-2 font-mono">
-                                <span className="text-slate-400">{r.post_id}</span>
-                                <span
-                                  className={
-                                    r.status === 'needs_review'
-                                      ? 'text-amber-400'
-                                      : 'text-emerald-400'
-                                  }
-                                >
-                                  {r.status.toUpperCase()}
-                                </span>
-                              </div>
+                              {r.error && (
+                                <div className="text-[11px] text-rose-300">{r.error}</div>
+                              )}
                             </div>
                           ))}
                         </div>
