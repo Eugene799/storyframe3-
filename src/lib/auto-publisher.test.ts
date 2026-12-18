@@ -466,10 +466,11 @@ test('expired YouTube token refresh persists the new token before direct upload'
   }
 });
 
-async function dispatchExpiredYouTubeJob(params: {
+async function dispatchYouTubeJobWithRefreshFailure(params: {
   refreshToken: string;
   idempotencyKey: string;
   refreshResponse: () => Response;
+  expiresAt?: number;
 }) {
   const previousClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
   const previousClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
@@ -483,9 +484,9 @@ async function dispatchExpiredYouTubeJob(params: {
       .set({
         encryptedYoutubeToken: cryptoStorage.encryptOAuthToken(
           JSON.stringify({
-            access_token: 'expired-access-token',
+            access_token: 'stored-access-token',
             refresh_token: params.refreshToken,
-            expiresAt: Date.now() - 60_000,
+            expiresAt: params.expiresAt ?? Date.now() - 60_000,
           })
         ),
       })
@@ -541,15 +542,18 @@ async function dispatchExpiredYouTubeJob(params: {
   }
 }
 
+function temporaryTokenRefreshFailure(): Response {
+  return new Response(JSON.stringify({ error: 'temporarily_unavailable' }), {
+    status: 503,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
 test('expired YouTube token refresh failure retries instead of blocking OAuth', async () => {
-  const { summary, row, fetchUrls } = await dispatchExpiredYouTubeJob({
+  const { summary, row, fetchUrls } = await dispatchYouTubeJobWithRefreshFailure({
     refreshToken: 'refresh-token-123',
     idempotencyKey: 'yt-refresh-failure',
-    refreshResponse: () =>
-      new Response(JSON.stringify({ error: 'temporarily_unavailable' }), {
-        status: 503,
-        headers: { 'content-type': 'application/json' },
-      }),
+    refreshResponse: temporaryTokenRefreshFailure,
   });
 
   assert.equal(summary.retriedCount, 1);
@@ -566,8 +570,30 @@ test('expired YouTube token refresh failure retries instead of blocking OAuth', 
   assert.match(meta.dispatch_last_error || '', /YouTube OAuth token refresh failed/);
 });
 
+test('YouTube upload 401 with temporary token refresh failure retries instead of blocking OAuth', async () => {
+  const { summary, row, fetchUrls } = await dispatchYouTubeJobWithRefreshFailure({
+    refreshToken: 'refresh-token-123',
+    idempotencyKey: 'yt-upload-401-refresh-failure',
+    expiresAt: Date.now() + 3_600_000,
+    refreshResponse: temporaryTokenRefreshFailure,
+  });
+
+  assert.equal(summary.retriedCount, 1);
+  assert.equal(summary.failedCount, 0);
+  assert.equal(summary.dispatchedCount, 0);
+  assert.ok(fetchUrls.some((url) => url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')));
+  assert.ok(fetchUrls.includes('https://oauth2.googleapis.com/token'));
+  assert.equal(row.status, 'scheduled');
+  assert.ok(row.scheduledAt && row.scheduledAt.getTime() > Date.now());
+  assert.match(row.errorMessage || '', /Attempt 1\/4 failed/);
+  assert.match(row.errorMessage || '', /YouTube OAuth token refresh failed/);
+  const meta = readMeta(row.tagsJson);
+  assert.equal(meta.dispatch_attempts, 1);
+  assert.match(meta.dispatch_last_error || '', /YouTube OAuth token refresh failed/);
+});
+
 test('revoked YouTube refresh token (invalid_grant) blocks OAuth until reconnect', async () => {
-  const { summary, row, fetchUrls } = await dispatchExpiredYouTubeJob({
+  const { summary, row, fetchUrls } = await dispatchYouTubeJobWithRefreshFailure({
     refreshToken: 'revoked-refresh-token',
     idempotencyKey: 'yt-refresh-invalid-grant',
     refreshResponse: () =>
