@@ -3,10 +3,14 @@ import { db } from '@/src/db/index.ts';
 import { userSettings } from '@/src/db/schema.ts';
 import { eq } from 'drizzle-orm';
 import {
+  decryptOAuthToken,
   encryptOAuthToken,
   verifySignedOAuthState,
 } from '@/src/lib/crypto-and-storage.ts';
-import { fetchYouTubeChannelProfile } from '@/src/lib/youtube-oauth.ts';
+import {
+  fetchYouTubeChannelProfile,
+  parseStoredYouTubeOAuthToken,
+} from '@/src/lib/youtube-oauth.ts';
 
 function escapeHtml(raw: string): string {
   return raw
@@ -141,10 +145,29 @@ export async function GET(req: NextRequest) {
   );
   const channelTitle = channelProfile?.title || 'Connected YouTube Channel';
 
+  const [existing] = await db
+    .select()
+    .from(userSettings)
+    .where(eq(userSettings.userUid, uid));
+
+  // Reconnect responses can omit a refresh token. Keep the saved one so
+  // later uploads can still refresh their access token.
+  let refreshToken = (tokenData.refresh_token || '').trim();
+  if (!refreshToken && existing?.encryptedYoutubeToken) {
+    try {
+      const savedToken = parseStoredYouTubeOAuthToken(
+        decryptOAuthToken(existing.encryptedYoutubeToken)
+      );
+      refreshToken = (savedToken.refresh_token || '').trim();
+    } catch {
+      // Ignore an unreadable saved token and continue without a refresh token.
+    }
+  }
+
   const encryptedToken = encryptOAuthToken(
     JSON.stringify({
       access_token: tokenData.access_token,
-      refresh_token: tokenData.refresh_token || null,
+      refresh_token: refreshToken || null,
       expires_in: expiresIn,
       expiresAt: Date.now() + expiresIn * 1000,
       scope: tokenData.scope || 'youtube.upload youtube.readonly',
@@ -152,11 +175,6 @@ export async function GET(req: NextRequest) {
       channelId: channelProfile?.channelId || null,
     })
   );
-
-  const [existing] = await db
-    .select()
-    .from(userSettings)
-    .where(eq(userSettings.userUid, uid));
 
   if (existing) {
     await db

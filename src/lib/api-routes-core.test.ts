@@ -1229,3 +1229,71 @@ test('YouTube OAuth callback rejects invalid state and missing parameters', asyn
   );
   assert.equal(unconfigured.status, 503);
 });
+
+test('YouTube OAuth callback keeps the saved refresh token when Google returns no new one', async () => {
+  setEnv('GOOGLE_OAUTH_CLIENT_ID', 'test-client-id');
+  setEnv('GOOGLE_OAUTH_CLIENT_SECRET', 'test-client-secret');
+  setEnv('YOUTUBE_TOKEN_ENCRYPTION_KEY', 'ab'.repeat(32));
+
+  await db
+    .update(schema.userSettings)
+    .set({
+      encryptedYoutubeToken: cryptoStorage.encryptOAuthToken(
+        JSON.stringify({
+          access_token: 'old-access-token',
+          refresh_token: 'saved-refresh-token',
+          expiresAt: Date.now() - 60_000,
+          scope: 'youtube.upload youtube.readonly',
+        })
+      ),
+    })
+    .where(eq(schema.userSettings.userUid, userUid));
+
+  const state = cryptoStorage.createSignedOAuthState({
+    uid: userUid,
+    provider: 'youtube',
+    origin: 'https://studio.example.com',
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      return new Response(
+        JSON.stringify({
+          access_token: 'new-access-token',
+          expires_in: 3600,
+          scope: 'youtube.upload youtube.readonly',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('https://www.googleapis.com/youtube/v3/channels')) {
+      return new Response(
+        JSON.stringify({ items: [{ id: 'UC_KEEP_REFRESH', snippet: { title: 'Keep Refresh Channel' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const callback = await youtubeCallbackRoute.GET(
+      request(`/auth/youtube/callback?code=no-new-refresh-token&state=${encodeURIComponent(state)}`)
+    );
+    assert.equal(callback.status, 200);
+
+    const [settings] = await db
+      .select()
+      .from(schema.userSettings)
+      .where(eq(schema.userSettings.userUid, userUid));
+    assert.ok(settings.encryptedYoutubeToken);
+    const saved = JSON.parse(
+      cryptoStorage.decryptOAuthToken(settings.encryptedYoutubeToken)
+    ) as { access_token?: string; refresh_token?: string };
+    assert.equal(saved.access_token, 'new-access-token');
+    assert.equal(saved.refresh_token, 'saved-refresh-token');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
