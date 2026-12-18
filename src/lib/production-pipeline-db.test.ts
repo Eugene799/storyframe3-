@@ -7,7 +7,7 @@ let harness: PostgresTestHarness;
 let db: typeof import('../db/index.ts')['db'];
 let createPool: typeof import('../db/index.ts')['createPool'];
 let schema: typeof import('../db/schema.ts');
-let pipeline: typeof import('./multi-agent-engine.ts');
+let pipeline: typeof import('./production-pipeline.ts');
 let worker: typeof import('./production-worker.ts');
 let qualityGate: typeof import('./production-quality-gate.ts');
 let autoPublisher: typeof import('./auto-publisher.ts');
@@ -17,7 +17,7 @@ before(async () => {
   harness = await startPostgresTestHarness();
   ({ db, createPool } = await import('../db/index.ts'));
   schema = await import('../db/schema.ts');
-  pipeline = await import('./multi-agent-engine.ts');
+  pipeline = await import('./production-pipeline.ts');
   worker = await import('./production-worker.ts');
   qualityGate = await import('./production-quality-gate.ts');
   autoPublisher = await import('./auto-publisher.ts');

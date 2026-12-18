@@ -5,7 +5,7 @@ import {
   ForbiddenError,
 } from '@/src/lib/firebase-admin.ts';
 import { ensureDirectorProfileAndSeed, verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
-import { queueProductionPipeline } from '@/src/lib/multi-agent-engine.ts';
+import { queueProductionPipeline } from '@/src/lib/production-pipeline.ts';
 import { calculateScenePlan } from '@/src/lib/scene-planner.ts';
 import {
   checkAndDeductCredits,
