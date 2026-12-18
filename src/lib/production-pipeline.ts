@@ -383,6 +383,29 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function resolveProductionRunInput(
+  project: typeof projects.$inferSelect,
+  userUid: string = project.userUid
+): ProductionRunInput {
+  const saved = asRecord(asRecord(project.creativeBriefJson).pipelineInput);
+  const fallback: ProductionRunInput = {
+    userUid,
+    title: project.title,
+    prompt: project.description.trim() ? project.description : project.title,
+    formatType: project.formatType as ProductionRunInput['formatType'],
+    generationMode: project.generationMode as ProductionRunInput['generationMode'],
+    targetDurationSec: project.targetDurationSec,
+    aspectRatio: project.aspectRatio as ProductionRunInput['aspectRatio'],
+    visualStyle: project.visualStyle,
+    qualityTier: project.qualityTier as ProductionRunInput['qualityTier'],
+    targetPlatform: project.targetPlatform,
+    voiceName: 'Kore',
+    generateLiveAssets: true,
+  };
+  if (Object.keys(saved).length === 0) return fallback;
+  return { ...fallback, ...saved, userUid } as ProductionRunInput;
+}
+
 export function roundUsd(value: number): number {
   return Math.round((Number.isFinite(value) ? value : 0) * 1_000_000) / 1_000_000;
 }
@@ -2449,7 +2472,18 @@ async function executeStageJob(
   if (!PIPELINE_STAGE_ORDER.includes(stage)) {
     throw new PipelineControlError(`Unknown pipeline stage "${job.stage}".`, 400);
   }
-  const input = asRecord(project.creativeBriefJson).pipelineInput as ProductionRunInput | undefined;
+  const savedBrief = asRecord(project.creativeBriefJson);
+  const savedInput = asRecord(savedBrief.pipelineInput);
+  const input = resolveProductionRunInput(project, userUid);
+  let activeProject = project;
+  if (!savedInput.title) {
+    const backfilledBrief = { ...savedBrief, pipelineInput: input };
+    await db
+      .update(projects)
+      .set({ creativeBriefJson: backfilledBrief, updatedAt: new Date() })
+      .where(eq(projects.id, project.id));
+    activeProject = { ...project, creativeBriefJson: backfilledBrief };
+  }
   const plan = calculateScenePlan({
     targetDurationSec: project.targetDurationSec,
     formatType: project.formatType as 'short_form' | 'long_form',
@@ -2583,8 +2617,8 @@ async function executeStageJob(
   const ctx: StageContext = {
     projectId: project.id,
     userUid,
-    input: input as ProductionRunInput,
-    project,
+    input,
+    project: activeProject,
     plan,
     stage,
     stageIndex,
@@ -2634,9 +2668,6 @@ async function executeStageJob(
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let result: StageHandlerResult;
   try {
-    if (!input) {
-      throw new Error('Pipeline input is missing from the project record.');
-    }
     await startStageAgents(ctx);
     const renewLease = async (): Promise<void> => {
       await renewStageLease({ jobId: job.id, workerId, attempt, attemptStartedAt, checkpoint });
@@ -2901,7 +2932,7 @@ async function buildPipelineResult(
   const smartMixPlan =
     stage5?.smartMixPlan ||
     (brief.smartMixPlan as SmartMixedVideoPlan | undefined) ||
-    (await resolveSmartMixPlan({ input: brief.pipelineInput as ProductionRunInput, projectId }));
+    (await resolveSmartMixPlan({ input: resolveProductionRunInput(project, userUid), projectId }));
   const viralMetadata =
     stage12?.viralMetadata || buildDeterministicViralMetadata({ plan: viralPlan });
   const plan = calculateScenePlan({

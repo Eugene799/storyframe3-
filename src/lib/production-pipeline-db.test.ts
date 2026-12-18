@@ -191,6 +191,52 @@ test('queueProductionPipeline queues 12 stages without draining and worker saves
   );
 });
 
+test('legacy project with no saved pipeline input gets one backfilled and completes all queued stages', async () => {
+  const queued = await pipeline.queueProductionPipeline(
+    baseInput({ title: 'Legacy Project Without Pipeline Input' })
+  );
+  await db
+    .update(schema.projects)
+    .set({
+      creativeBriefJson: { legacyNote: 'created before pipeline input was saved' },
+    })
+    .where(eq(schema.projects.id, queued.project.id));
+
+  const completed = await finishProject(queued.project.id);
+  assert.deepEqual(completed, [...pipeline.PIPELINE_STAGE_ORDER]);
+
+  const state = await pipeline.getProductionPipelineState({
+    projectId: queued.project.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(state.project.status, 'completed');
+  assert.equal(state.failedStage, null);
+
+  const [projectRow] = await db
+    .select()
+    .from(schema.projects)
+    .where(eq(schema.projects.id, queued.project.id));
+  const brief = projectRow.creativeBriefJson as {
+    legacyNote?: string;
+    pipelineInput?: Record<string, unknown>;
+  };
+  assert.equal(brief.legacyNote, 'created before pipeline input was saved');
+  assert.deepEqual(brief.pipelineInput, {
+    userUid: TEST_UID,
+    title: 'Legacy Project Without Pipeline Input',
+    prompt: baseInput().prompt,
+    formatType: 'short_form',
+    generationMode: 'text_to_video',
+    targetDurationSec: 60,
+    aspectRatio: '16:9',
+    visualStyle: 'Cinematic Documentary',
+    qualityTier: 'fast_preview',
+    targetPlatform: 'YouTube',
+    voiceName: 'Kore',
+    generateLiveAssets: true,
+  });
+});
+
 test('retryProductionStage requeues a failed stage and resumes from its partial scene checkpoint', async () => {
   const queued = await pipeline.queueProductionPipeline(baseInput());
   const firstFour = await drainCompletedStages(queued.project.id, 4);
