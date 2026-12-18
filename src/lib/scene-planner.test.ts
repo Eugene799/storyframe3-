@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   normalizeTargetDuration,
   calculateScenePlan,
@@ -518,7 +519,14 @@ test('Group 1 Production Hardening: strict auth rejection, signed OAuth state ve
   assert.equal(estimateOperationCreditCost({ operation: 'cloud_mp4_render' }), 15);
 });
 
-test('Group 2 Real Media Engine: FFmpeg compiles a genuine ffprobe-verified H.264/AAC MP4 binary and local vault round-trips binary bytes safely', async () => {
+test('Group 2 Real Media Engine: FFmpeg compiles a genuine ffprobe-verified H.264/AAC MP4 binary and local vault round-trips binary bytes safely', async (t) => {
+  const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+  const hasFfprobe = spawnSync('ffprobe', ['-version'], { stdio: 'ignore' }).status === 0;
+  if (!hasFfmpeg || !hasFfprobe) {
+    t.skip('ffmpeg or ffprobe is not installed; skipping the real MP4 compile and local vault round-trip check.');
+    return;
+  }
+
   const { compileRealMp4MasterFromScenes } = await import('./media-compiler');
   const {
     writeLocalVaultObject,
