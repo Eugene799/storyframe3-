@@ -152,3 +152,128 @@ test('publishing card Requeue click shows API error banner without refreshing', 
     { type: 'error', message: 'Job cannot be requeued right now.' },
   ]);
 });
+
+test('publishing ledger requeues only blocked YouTube jobs from the Requeue all button', async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const refreshCalls: string[] = [];
+  const banners: PublishingActionBanner[] = [];
+  let requeuingJobId: number | null = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    requests.push({ url: String(input), init });
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    const tree = PublishingLedger({
+      jobs: [
+        { ...failedJob, id: 201, status: 'blocked_oauth' },
+        { ...failedJob, id: 202, platform: 'YouTube Shorts', status: 'blocked_oauth' },
+        { ...failedJob, id: 203, platform: 'TikTok', status: 'blocked_oauth' },
+        { ...failedJob, id: 204, status: 'failed' },
+        { ...failedJob, id: 205, status: 'published' },
+      ],
+      idToken: 'req-token',
+      requeuingJobId,
+      setRequeuingJobId: (jobId) => {
+        requeuingJobId = jobId;
+      },
+      setBanner: (banner) => {
+        banners.push(banner);
+      },
+      refreshWorkspace: async (token) => {
+        refreshCalls.push(token);
+      },
+    });
+
+    const button = findButton(tree, 'Requeue all blocked YouTube jobs');
+    assert.ok(button);
+    await button.props.onClick?.();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  assert.deepEqual(
+    requests.map((request) => JSON.parse(String(request.init?.body))),
+    [
+      { action: 'requeue_publishing_job', jobId: 201 },
+      { action: 'requeue_publishing_job', jobId: 202 },
+    ]
+  );
+  assert.ok(requests.every((request) => request.url === '/api/auto-publisher'));
+  assert.equal(
+    (requests[0].init?.headers as Record<string, string>).Authorization,
+    'Bearer req-token'
+  );
+  assert.deepEqual(refreshCalls, ['req-token']);
+  assert.equal(requeuingJobId, null);
+  assert.deepEqual(banners, [
+    {
+      type: 'success',
+      message: 'Requeued 2 blocked YouTube jobs. They will publish on the next worker pass.',
+    },
+  ]);
+});
+
+test('Requeue all button locks in-flight clicks and requeues duplicate rows once', async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const refreshCalls: string[] = [];
+  const banners: PublishingActionBanner[] = [];
+  let requeuingJobId: number | null = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    requests.push({ url: String(input), init });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    const tree = PublishingLedger({
+      jobs: [
+        { ...failedJob, id: 301, status: 'blocked_oauth' },
+        { ...failedJob, id: 301, status: 'blocked_oauth' },
+        { ...failedJob, id: 302, platform: 'YouTube Shorts', status: 'blocked_oauth' },
+      ],
+      idToken: 'req-token',
+      requeuingJobId,
+      setRequeuingJobId: (jobId) => {
+        requeuingJobId = jobId;
+      },
+      setBanner: (banner) => {
+        banners.push(banner);
+      },
+      refreshWorkspace: async (token) => {
+        refreshCalls.push(token);
+      },
+    });
+
+    const button = findButton(tree, 'Requeue all blocked YouTube jobs');
+    assert.ok(button);
+    const firstClick = button.props.onClick?.();
+    const secondClick = button.props.onClick?.();
+    await Promise.all([firstClick, secondClick]);
+
+    assert.deepEqual(
+      requests.map((request) => JSON.parse(String(request.init?.body))),
+      [
+        { action: 'requeue_publishing_job', jobId: 301 },
+        { action: 'requeue_publishing_job', jobId: 302 },
+      ]
+    );
+    assert.deepEqual(refreshCalls, ['req-token']);
+    assert.equal(banners.length, 1);
+    assert.equal(requeuingJobId, null);
+
+    await button.props.onClick?.();
+    assert.equal(requests.length, 4);
+    assert.deepEqual(refreshCalls, ['req-token', 'req-token']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
