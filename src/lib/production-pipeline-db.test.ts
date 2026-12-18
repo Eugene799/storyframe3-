@@ -87,6 +87,28 @@ async function finishProject(projectId: number) {
   return stages;
 }
 
+async function runWorkerForQueuedStages(expectedStages: number) {
+  const logs: string[] = [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const summary = await worker.runProductionWorker({
+      pollIntervalMs: 25,
+      maxStages: expectedStages,
+      signal: controller.signal,
+      onLog: (event) => {
+        logs.push(event.message);
+        if (event.message.includes(' -> failed') || event.message.startsWith('Worker iteration failed:')) {
+          controller.abort();
+        }
+      },
+    });
+    return { summary, logs };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 beforeEach(async () => {
   await harness.reset();
   await db.insert(schema.profiles).values({
@@ -191,7 +213,33 @@ test('queueProductionPipeline queues 12 stages without draining and worker saves
   );
 });
 
-test('legacy project with no saved pipeline input gets one backfilled and completes all queued stages', async () => {
+test('background worker drains a queued pipeline to completion', async () => {
+  const queued = await pipeline.queueProductionPipeline(baseInput());
+  assert.equal(queued.project.status, 'queued');
+  assert.ok(queued.jobs.every((job) => job.status === 'queued'));
+
+  const { summary, logs } = await runWorkerForQueuedStages(pipeline.PIPELINE_STAGE_ORDER.length);
+  assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length, logs.join('\n'));
+  assert.equal(
+    logs.filter((message) => message.endsWith('-> completed')).length,
+    pipeline.PIPELINE_STAGE_ORDER.length
+  );
+
+  const state = await pipeline.getProductionPipelineState({
+    projectId: queued.project.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(state.project.status, 'completed');
+  assert.equal(state.project.progress, 100);
+  assert.equal(state.failedStage, null);
+  assert.deepEqual(
+    state.stages.map((stage) => stage.stage),
+    [...pipeline.PIPELINE_STAGE_ORDER]
+  );
+  assert.ok(state.stages.every((stage) => stage.status === 'completed'));
+});
+
+test('background worker completes a legacy project with no saved pipeline input and backfills it', async () => {
   const queued = await pipeline.queueProductionPipeline(
     baseInput({ title: 'Legacy Project Without Pipeline Input' })
   );
@@ -202,8 +250,8 @@ test('legacy project with no saved pipeline input gets one backfilled and comple
     })
     .where(eq(schema.projects.id, queued.project.id));
 
-  const completed = await finishProject(queued.project.id);
-  assert.deepEqual(completed, [...pipeline.PIPELINE_STAGE_ORDER]);
+  const { summary, logs } = await runWorkerForQueuedStages(pipeline.PIPELINE_STAGE_ORDER.length);
+  assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length, logs.join('\n'));
 
   const state = await pipeline.getProductionPipelineState({
     projectId: queued.project.id,
@@ -211,6 +259,7 @@ test('legacy project with no saved pipeline input gets one backfilled and comple
   });
   assert.equal(state.project.status, 'completed');
   assert.equal(state.failedStage, null);
+  assert.ok(state.stages.every((stage) => stage.status === 'completed'));
 
   const [projectRow] = await db
     .select()
