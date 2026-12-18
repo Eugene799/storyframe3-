@@ -1,4 +1,4 @@
-interface PublishingJob {
+export interface PublishingJob {
   id: number;
   platform: string;
   title: string;

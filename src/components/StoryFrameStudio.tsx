@@ -10,7 +10,7 @@ import InVideoProSuitePanel, {
   CLIENT_DEFAULT_STUDIO_BRAND_KIT,
 } from './InVideoProSuitePanel.tsx';
 import StudioOperationsPanel from './StudioOperationsPanel.tsx';
-import PublishingJobCard from './PublishingJobCard.tsx';
+import PublishingLedger from './PublishingLedger.tsx';
 import WelcomeLandingPage from './WelcomeLandingPage.tsx';
 import DiscoverIdeasWorkspace, {
   type DiscoverIdeaCreateHandoff,
@@ -4894,51 +4894,14 @@ export default function StoryFrameStudio() {
                         Idempotent · 3x Backoff
                       </span>
                     </div>
-                    <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-                      {publishingJobs.map((pj) => (
-                        <PublishingJobCard
-                          key={pj.id}
-                          job={pj}
-                          requeuing={requeuingPublishingJobId === pj.id}
-                          onRequeue={async () => {
-                            setRequeuingPublishingJobId(pj.id);
-                            try {
-                              const res = await fetch('/api/auto-publisher', {
-                                method: 'POST',
-                                headers: {
-                                  'Content-Type': 'application/json',
-                                  Authorization: `Bearer ${idToken}`,
-                                },
-                                body: JSON.stringify({
-                                  action: 'requeue_publishing_job',
-                                  jobId: pj.id,
-                                }),
-                              });
-                              const data = await res.json().catch(() => ({}));
-                              if (!res.ok) {
-                                setActionBanner({
-                                  type: 'error',
-                                  message: data.error || 'Failed to requeue publishing job.',
-                                });
-                                return;
-                              }
-                              await fetchStudioWorkspace(idToken);
-                              setActionBanner({
-                                type: 'success',
-                                message: `Requeued ${pj.platform} post. It will publish on the next worker pass.`,
-                              });
-                            } catch {
-                              setActionBanner({
-                                type: 'error',
-                                message: 'Failed to requeue publishing job.',
-                              });
-                            } finally {
-                              setRequeuingPublishingJobId(null);
-                            }
-                          }}
-                        />
-                      ))}
-                    </div>
+                    <PublishingLedger
+                      jobs={publishingJobs}
+                      idToken={idToken}
+                      requeuingJobId={requeuingPublishingJobId}
+                      setRequeuingJobId={setRequeuingPublishingJobId}
+                      setBanner={setActionBanner}
+                      refreshWorkspace={fetchStudioWorkspace}
+                    />
                   </div>
                 </div>
               </div>
