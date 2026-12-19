@@ -219,34 +219,48 @@ export function useStudioOperations({
   }, [apiRequest, idToken, activeProjectId, runLoader]);
 
   useEffect(() => {
-    setPipeline(null);
-    setVersions([]);
-    setVersionLabel('');
-    setBaseVersionId(null);
-    setTargetVersionId(null);
-    setComparison(null);
-    setPreflight(null);
-    setReviews(null);
-    setSelectedReviewItemId(null);
-    setCommentBody('');
-    setDecisionNote('');
-    setContinuity(null);
-    setTransparency(null);
-    setExportPackage(null);
-    setObservability(null);
-    setLocalError(null);
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      setPipeline(null);
+      setVersions([]);
+      setVersionLabel('');
+      setBaseVersionId(null);
+      setTargetVersionId(null);
+      setComparison(null);
+      setPreflight(null);
+      setReviews(null);
+      setSelectedReviewItemId(null);
+      setCommentBody('');
+      setDecisionNote('');
+      setContinuity(null);
+      setTransparency(null);
+      setExportPackage(null);
+      setObservability(null);
+      setLocalError(null);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [activeProjectId]);
 
   useEffect(() => {
     if (!idToken) return;
-    if (activeTab === 'pipeline') void loadPipeline();
-    else if (activeTab === 'versions') void loadVersions();
-    else if (activeTab === 'preflight') void loadPreflight();
-    else if (activeTab === 'reviews') void loadReviews();
-    else if (activeTab === 'creative') void loadCreative();
-    else if (activeTab === 'providers') void loadTransparency();
-    else if (activeTab === 'export_presets') void loadPresets();
-    else if (activeTab === 'observability') void loadObservability();
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      if (activeTab === 'pipeline') void loadPipeline();
+      else if (activeTab === 'versions') void loadVersions();
+      else if (activeTab === 'preflight') void loadPreflight();
+      else if (activeTab === 'reviews') void loadReviews();
+      else if (activeTab === 'creative') void loadCreative();
+      else if (activeTab === 'providers') void loadTransparency();
+      else if (activeTab === 'export_presets') void loadPresets();
+      else if (activeTab === 'observability') void loadObservability();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [
     activeTab,
     activeProjectId,

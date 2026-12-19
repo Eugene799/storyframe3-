@@ -36,6 +36,8 @@ function resolveSafeCallbackOrigin(rawOrigin: string | undefined): string {
   return fallback;
 }
 
+export const dynamic = 'force-dynamic';
+
 export async function GET() {
   const cfg = getServerEnvConfig();
   return NextResponse.json({

@@ -52,19 +52,14 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const rawText = String(body.text || '').trim();
-    const text = sanitizeNarrationForTts(rawText);
-    const sentenceCheck = validateCompleteNarrationSentence(text);
     const voiceName = String(body.voiceName || 'Kore');
     const stylePrompt = String(body.stylePrompt || 'Clear, authoritative documentary narrator');
     const sceneId = body.sceneId ? Number(body.sceneId) : null;
     const projectId = body.projectId ? Number(body.projectId) : null;
 
-    if (!text || sentenceCheck.wordCount === 0) {
+    if (!rawText) {
       return NextResponse.json(
-        {
-          error:
-            'Narration script text must contain spoken dialogue (music/SFX stage directions alone were stripped).',
-        },
+        { error: 'Narration script text is required to synthesize voiceover.' },
         { status: 400 }
       );
     }
@@ -78,6 +73,19 @@ export async function POST(req: NextRequest) {
       verifiedProjectId = existingScene.projectId;
     } else if (projectId && !(await verifyProjectOwnership(projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to attach voiceover to this project.');
+    }
+
+    const text = sanitizeNarrationForTts(rawText);
+    const sentenceCheck = validateCompleteNarrationSentence(text);
+
+    if (!text || sentenceCheck.wordCount === 0) {
+      return NextResponse.json(
+        {
+          error:
+            'Narration script text must contain spoken dialogue (music/SFX stage directions alone were stripped).',
+        },
+        { status: 400 }
+      );
     }
 
     const ledger = await checkAndDeductCredits({

@@ -795,20 +795,20 @@ export default function StoryFrameStudio() {
 
   useEffect(() => {
     if (!qualityGateProjectId || !idToken) {
-      setActiveProjectQualityGate(null);
-      setQualityGateLoadError(null);
-      setIsLoadingQualityGate(false);
       return;
     }
 
     let cancelled = false;
-    setActiveProjectQualityGate((prev) =>
-      prev && prev.projectId !== qualityGateProjectId ? null : prev
-    );
-    setIsLoadingQualityGate(true);
-    setQualityGateLoadError(null);
 
     void (async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      setActiveProjectQualityGate((prev) =>
+        prev && prev.projectId !== qualityGateProjectId ? null : prev
+      );
+      setIsLoadingQualityGate(true);
+      setQualityGateLoadError(null);
+
       try {
         const res = await fetch(
           `/api/projects/pipeline?projectId=${encodeURIComponent(qualityGateProjectId)}`,
@@ -3386,12 +3386,14 @@ export default function StoryFrameStudio() {
                   }
                 }}
                 qualityGate={
+                  qualityGateProjectId &&
+                  idToken &&
                   activeProjectQualityGate?.projectId === activeProject.id
                     ? activeProjectQualityGate.report
                     : null
                 }
-                isLoadingQualityGate={isLoadingQualityGate}
-                qualityGateError={qualityGateLoadError}
+                isLoadingQualityGate={Boolean(qualityGateProjectId && idToken && isLoadingQualityGate)}
+                qualityGateError={qualityGateProjectId && idToken ? qualityGateLoadError : null}
               />
 
               <details className="border border-slate-800 bg-slate-900/60 rounded-lg overflow-hidden">

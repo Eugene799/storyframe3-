@@ -33,6 +33,8 @@ import {
   type SupportedDubLanguage,
 } from '@/src/lib/invideo-upgrade-suite.ts';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET() {
   return NextResponse.json({
     supportedDubLanguages: SUPPORTED_DUB_LANGUAGES,

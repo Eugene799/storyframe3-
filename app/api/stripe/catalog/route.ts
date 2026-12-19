@@ -7,6 +7,8 @@ import {
 } from '@/src/lib/firebase-admin.ts';
 import { syncStripeProductCatalogAndWebhook } from '@/src/lib/stripe-catalog.ts';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET() {
   try {
     const report = await syncStripeProductCatalogAndWebhook({ forceRefresh: false });
