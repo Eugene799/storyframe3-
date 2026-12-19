@@ -1,16 +1,19 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { config } from 'dotenv';
 import { Client } from 'pg';
 
-config({ path: '.env.local', quiet: true });
-config({ quiet: true });
+try {
+  const { config } = await import('dotenv');
+  config({ path: '.env.local', quiet: true });
+  config({ quiet: true });
+} catch (error) {
+  if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+}
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const migrationDir = path.join(root, 'drizzle');
+const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function readMigrations() {
+function readMigrations(migrationDir) {
   return readdirSync(migrationDir)
     .filter((name) => name.endsWith('.sql'))
     .sort()
@@ -36,23 +39,23 @@ const LEGACY_MIGRATION_MARKERS = {
   '0002_oauth_state_nonces.sql': ['oauth_state_nonces'],
 };
 
-const host = process.env.SQL_HOST;
-const port = Number(process.env.SQL_PORT || 5432);
-const database = process.env.SQL_DB_NAME;
-const adminUser = process.env.SQL_ADMIN_USER || process.env.SQL_USER;
-const adminPassword = process.env.SQL_ADMIN_USER
-  ? process.env.SQL_ADMIN_PASSWORD
-  : process.env.SQL_PASSWORD;
-const appUser = (process.env.SQL_USER || '').trim();
+export async function runMigrations({ rootDir = defaultRoot } = {}) {
+  const migrationDir = path.join(rootDir, 'drizzle');
+  const host = process.env.SQL_HOST;
+  const port = Number(process.env.SQL_PORT || 5432);
+  const database = process.env.SQL_DB_NAME;
+  const adminUser = process.env.SQL_ADMIN_USER || process.env.SQL_USER;
+  const adminPassword = process.env.SQL_ADMIN_USER
+    ? process.env.SQL_ADMIN_PASSWORD
+    : process.env.SQL_PASSWORD;
+  const appUser = (process.env.SQL_USER || '').trim();
 
-if (!host || !database || !adminUser || !adminPassword) {
-  console.error(
-    '[migrate] SQL_HOST, SQL_DB_NAME, SQL_ADMIN_USER/SQL_USER, and SQL_ADMIN_PASSWORD/SQL_PASSWORD are required.'
-  );
-  process.exit(1);
-}
+  if (!host || !database || !adminUser || !adminPassword) {
+    throw new Error(
+      'SQL_HOST, SQL_DB_NAME, SQL_ADMIN_USER/SQL_USER, and SQL_ADMIN_PASSWORD/SQL_PASSWORD are required.'
+    );
+  }
 
-async function main() {
   const client = new Client({
     host,
     port,
@@ -85,7 +88,7 @@ async function main() {
     const existingTables = new Set(tableRows.map((row) => row.table_name));
 
     const appliedNow = [];
-    for (const migration of readMigrations()) {
+    for (const migration of readMigrations(migrationDir)) {
       if (applied.has(migration.name)) continue;
 
       const markers = LEGACY_MIGRATION_MARKERS[migration.name];
@@ -130,7 +133,12 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error('[migrate] Failed:', error instanceof Error ? error.message : error);
-  process.exit(1);
-});
+const isDirectRun =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  runMigrations().catch((error) => {
+    console.error('[migrate] Failed:', error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  });
+}
