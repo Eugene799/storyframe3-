@@ -17,15 +17,21 @@ There is no deploy workflow or `gcloud run deploy` command in this repo. Pushing
 4. Open **Settings (gear icon) → GitHub** and pull the latest `main` from `Eugene799/storyframe3-` into the AI Studio app.
 5. Open the **Publish** panel in the top-right and click **Republish** for `untitled-369.ai.studio`. Do not unpublish or create a new app, or the URL can change.
 
-AI Studio builds and deploys the Cloud Run service from the synced app source. The deploy must start the app with `npm start` so the `prestart` hook runs `node scripts/apply-migrations.mjs`.
+AI Studio builds and deploys the Cloud Run service from the synced app source. The app uses Next.js standalone output (`output: 'standalone'` in `next.config.ts`), which AI Studio requires for publishing.
 
 ## Startup behavior
 
-- `npm start` runs `scripts/apply-migrations.mjs` before `next start`.
+- `npm run build` runs `next build`, then copies `public`, `drizzle`, and `.next/static` into `.next/standalone`.
+- `npm start` starts `node .next/standalone/server.js`.
+- `instrumentation.ts` runs `scripts/apply-migrations.mjs` when the production Node.js server starts, including when the platform starts `.next/standalone/server.js` directly.
 - The migrator applies pending `drizzle/*.sql` files, including `0002_oauth_state_nonces.sql`, and records them in `schema_migrations`.
 - Required database env vars: `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD`, plus `SQL_ADMIN_USER` and `SQL_ADMIN_PASSWORD` for schema changes. The script grants table access to `SQL_USER`.
-- If the platform overrides `npm start`, call `npm run migrate` before starting the server.
+- Run `npm run migrate` to apply migrations without starting the server.
 - `next.config.ts` sends `Cache-Control: no-store, max-age=0` for pages and API routes. Hashed `/_next/static` chunks keep immutable caching.
+
+## If publish says `Script not found "build"`
+
+That error means the AI Studio workspace has a missing or invalid root `package.json`. The repo copy is valid. In AI Studio, open the **Code** tab and confirm the root `package.json` contains `"build": "rm -rf .next && next build && node scripts/prepare-standalone.mjs"`. If it is missing or has conflict markers, pull `main` again in **Settings → GitHub**, or restore a version from **History**. Then click **Republish**.
 
 ## Verify after deploy
 
