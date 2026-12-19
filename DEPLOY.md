@@ -24,6 +24,7 @@ AI Studio builds and deploys the Cloud Run service from the synced app source. T
 - `npm run build` runs `next build`, then copies `public`, `drizzle`, and `.next/static` into `.next/standalone`.
 - `npm start` starts `node .next/standalone/server.js`.
 - `instrumentation.ts` runs `scripts/apply-migrations.mjs` when the production Node.js server starts, including when the platform starts `.next/standalone/server.js` directly.
+- CI runs `npm run verify:standalone` after `npm run build`. It starts `.next/standalone/server.js` against a fresh test database, waits for `/api/health`, and checks that startup migrations are recorded and the `oauth_state_nonces` table exists. Locally, the script uses PGlite; in CI, it creates and removes `storyframe_standalone_test` in the PostgreSQL service.
 - The migrator applies pending `drizzle/*.sql` files, including `0002_oauth_state_nonces.sql`, and records them in `schema_migrations`.
 - Required database env vars: `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD`, plus `SQL_ADMIN_USER` and `SQL_ADMIN_PASSWORD` for schema changes. The script grants table access to `SQL_USER`.
 - Run `npm run migrate` to apply migrations without starting the server.
