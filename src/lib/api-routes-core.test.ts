@@ -1205,19 +1205,20 @@ test('YouTube OAuth callback rejects invalid state and missing parameters', asyn
   assert.equal(invalid.status, 400);
   assert.match(await invalid.text(), /YouTube OAuth Verification Failed/);
 
-  const validState = cryptoStorage.createSignedOAuthState({
-    uid: userUid,
-    provider: 'youtube',
-    origin: 'https://studio.example.com',
-  });
+  const createState = () =>
+    cryptoStorage.createSignedOAuthState({
+      uid: userUid,
+      provider: 'youtube',
+      origin: 'https://studio.example.com',
+    });
   const missingCode = await youtubeCallbackRoute.GET(
-    request(`/auth/youtube/callback?state=${encodeURIComponent(validState)}`)
+    request(`/auth/youtube/callback?state=${encodeURIComponent(createState())}`)
   );
   assert.equal(missingCode.status, 400);
 
   const declined = await youtubeCallbackRoute.GET(
     request(
-      `/auth/youtube/callback?error=access_denied&state=${encodeURIComponent(validState)}`
+      `/auth/youtube/callback?error=access_denied&state=${encodeURIComponent(createState())}`
     )
   );
   assert.equal(declined.status, 400);
@@ -1225,7 +1226,7 @@ test('YouTube OAuth callback rejects invalid state and missing parameters', asyn
   setEnv('GOOGLE_OAUTH_CLIENT_ID', undefined);
   setEnv('GOOGLE_OAUTH_CLIENT_SECRET', undefined);
   const unconfigured = await youtubeCallbackRoute.GET(
-    request(`/auth/youtube/callback?code=abc&state=${encodeURIComponent(validState)}`)
+    request(`/auth/youtube/callback?code=abc&state=${encodeURIComponent(createState())}`)
   );
   assert.equal(unconfigured.status, 503);
 });
@@ -1296,4 +1297,322 @@ test('YouTube OAuth callback keeps the saved refresh token when Google returns n
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('YouTube OAuth callback rejects expired state and a reused callback keeps the first token', async () => {
+  setEnv('GOOGLE_OAUTH_CLIENT_ID', 'test-client-id');
+  setEnv('GOOGLE_OAUTH_CLIENT_SECRET', 'test-client-secret');
+  setEnv('YOUTUBE_TOKEN_ENCRYPTION_KEY', 'ab'.repeat(32));
+
+  const originalFetch = globalThis.fetch;
+  let tokenExchangeCalls = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      tokenExchangeCalls += 1;
+      return new Response(
+        JSON.stringify({
+          access_token: `reused-flow-access-token-${tokenExchangeCalls}`,
+          refresh_token: `reused-flow-refresh-token-${tokenExchangeCalls}`,
+          expires_in: 3600,
+          scope: 'youtube.upload youtube.readonly',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('https://www.googleapis.com/youtube/v3/channels')) {
+      return new Response(
+        JSON.stringify({ items: [{ id: 'UC_REUSED', snippet: { title: 'Reused Flow Channel' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const expiredState = cryptoStorage.createSignedOAuthState({
+      uid: userUid,
+      provider: 'youtube',
+      origin: 'https://studio.example.com',
+      ttlSec: -60,
+    });
+    const expired = await youtubeCallbackRoute.GET(
+      request(`/auth/youtube/callback?code=expired-code&state=${encodeURIComponent(expiredState)}`)
+    );
+    assert.equal(expired.status, 400);
+    assert.match(await expired.text(), /OAuth state token has expired/);
+    assert.equal(tokenExchangeCalls, 0);
+
+    const state = cryptoStorage.createSignedOAuthState({
+      uid: userUid,
+      provider: 'youtube',
+      origin: 'https://studio.example.com',
+    });
+    const first = await youtubeCallbackRoute.GET(
+      request(`/auth/youtube/callback?code=one-time-code&state=${encodeURIComponent(state)}`)
+    );
+    assert.equal(first.status, 200);
+
+    const [afterFirst] = await db
+      .select()
+      .from(schema.userSettings)
+      .where(eq(schema.userSettings.userUid, userUid));
+    assert.ok(afterFirst.encryptedYoutubeToken);
+    const firstToken = afterFirst.encryptedYoutubeToken;
+
+    const reused = await youtubeCallbackRoute.GET(
+      request(`/auth/youtube/callback?code=fresh-code-after-reuse&state=${encodeURIComponent(state)}`)
+    );
+    assert.equal(reused.status, 400);
+    const reusedBody = await reused.text();
+    assert.match(reusedBody, /YouTube OAuth Verification Failed/);
+    assert.match(reusedBody, /OAuth state token was already used/);
+    assert.equal(tokenExchangeCalls, 1);
+
+    const [afterReuse] = await db
+      .select()
+      .from(schema.userSettings)
+      .where(eq(schema.userSettings.userUid, userUid));
+    assert.equal(afterReuse.encryptedYoutubeToken, firstToken);
+    const saved = JSON.parse(
+      cryptoStorage.decryptOAuthToken(afterReuse.encryptedYoutubeToken || '')
+    ) as { access_token?: string; refresh_token?: string };
+    assert.equal(saved.access_token, 'reused-flow-access-token-1');
+    assert.equal(saved.refresh_token, 'reused-flow-refresh-token-1');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('YouTube OAuth callback deletes expired nonces and keeps active ones', async () => {
+  setEnv('GOOGLE_OAUTH_CLIENT_ID', 'test-client-id');
+  setEnv('GOOGLE_OAUTH_CLIENT_SECRET', 'test-client-secret');
+  setEnv('YOUTUBE_TOKEN_ENCRYPTION_KEY', 'ab'.repeat(32));
+
+  await db.insert(schema.oauthStateNonces).values([
+    {
+      nonce: 'expired-replay-nonce',
+      provider: 'youtube',
+      expiresAt: new Date(Date.now() - 60_000),
+    },
+    {
+      nonce: 'active-replay-nonce',
+      provider: 'youtube',
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  ]);
+
+  const state = cryptoStorage.createSignedOAuthState({
+    uid: userUid,
+    provider: 'youtube',
+    origin: 'https://studio.example.com',
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      return new Response(
+        JSON.stringify({
+          access_token: 'cleanup-access-token',
+          refresh_token: 'cleanup-refresh-token',
+          expires_in: 3600,
+          scope: 'youtube.upload youtube.readonly',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('https://www.googleapis.com/youtube/v3/channels')) {
+      return new Response(
+        JSON.stringify({ items: [{ id: 'UC_CLEANUP', snippet: { title: 'Cleanup Channel' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const callback = await youtubeCallbackRoute.GET(
+      request(`/auth/youtube/callback?code=cleanup-code&state=${encodeURIComponent(state)}`)
+    );
+    assert.equal(callback.status, 200);
+
+    const rows = await db.select().from(schema.oauthStateNonces);
+    const nonces = rows.map((row) => row.nonce);
+    assert.equal(nonces.includes('expired-replay-nonce'), false);
+    assert.equal(nonces.includes('active-replay-nonce'), true);
+    assert.equal(nonces.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('YouTube OAuth callback reports token exchange and network errors without saving a token', async () => {
+  setEnv('GOOGLE_OAUTH_CLIENT_ID', 'test-client-id');
+  setEnv('GOOGLE_OAUTH_CLIENT_SECRET', 'test-client-secret');
+  setEnv('YOUTUBE_TOKEN_ENCRYPTION_KEY', 'ab'.repeat(32));
+
+  const createState = () =>
+    cryptoStorage.createSignedOAuthState({
+      uid: userUid,
+      provider: 'youtube',
+      origin: 'https://studio.example.com',
+    });
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          error: 'invalid_grant',
+          error_description: 'Bad verification code.',
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    const tokenError = await youtubeCallbackRoute.GET(
+      request(`/auth/youtube/callback?code=bad-code&state=${encodeURIComponent(createState())}`)
+    );
+    assert.equal(tokenError.status, 400);
+    const tokenErrorBody = await tokenError.text();
+    assert.match(tokenErrorBody, /YouTube OAuth Verification Failed/);
+    assert.match(tokenErrorBody, /Bad verification code\./);
+
+    const [afterTokenError] = await db
+      .select()
+      .from(schema.userSettings)
+      .where(eq(schema.userSettings.userUid, userUid));
+    assert.equal(afterTokenError.encryptedYoutubeToken, null);
+
+    globalThis.fetch = (async () => {
+      throw new Error('network unavailable');
+    }) as typeof fetch;
+
+    const networkError = await youtubeCallbackRoute.GET(
+      request(`/auth/youtube/callback?code=network-code&state=${encodeURIComponent(createState())}`)
+    );
+    assert.equal(networkError.status, 502);
+    const networkErrorBody = await networkError.text();
+    assert.match(networkErrorBody, /Unable to reach Google OAuth token endpoint/);
+
+    const [afterNetworkError] = await db
+      .select()
+      .from(schema.userSettings)
+      .where(eq(schema.userSettings.userUid, userUid));
+    assert.equal(afterNetworkError.encryptedYoutubeToken, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('YouTube OAuth callback stores a null refresh token when Google omits one and none is saved', async () => {
+  setEnv('GOOGLE_OAUTH_CLIENT_ID', 'test-client-id');
+  setEnv('GOOGLE_OAUTH_CLIENT_SECRET', 'test-client-secret');
+  setEnv('YOUTUBE_TOKEN_ENCRYPTION_KEY', 'ab'.repeat(32));
+
+  const state = cryptoStorage.createSignedOAuthState({
+    uid: userUid,
+    provider: 'youtube',
+    origin: 'https://studio.example.com',
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      return new Response(
+        JSON.stringify({
+          access_token: 'no-refresh-access-token',
+          expires_in: 3600,
+          scope: 'youtube.upload youtube.readonly',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('https://www.googleapis.com/youtube/v3/channels')) {
+      return new Response(
+        JSON.stringify({ items: [{ id: 'UC_NO_REFRESH', snippet: { title: 'No Refresh Channel' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const callback = await youtubeCallbackRoute.GET(
+      request(`/auth/youtube/callback?code=no-refresh-code&state=${encodeURIComponent(state)}`)
+    );
+    assert.equal(callback.status, 200);
+
+    const [settings] = await db
+      .select()
+      .from(schema.userSettings)
+      .where(eq(schema.userSettings.userUid, userUid));
+    assert.ok(settings.encryptedYoutubeToken);
+    const saved = JSON.parse(
+      cryptoStorage.decryptOAuthToken(settings.encryptedYoutubeToken)
+    ) as { access_token?: string; refresh_token?: string | null };
+    assert.equal(saved.access_token, 'no-refresh-access-token');
+    assert.equal(saved.refresh_token, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('repeated requeue requests return one schedule and a conflict on the repeat', async () => {
+  const [failedJob] = await db
+    .insert(schema.publishingJobs)
+    .values({
+      userUid,
+      projectId,
+      platform: 'YouTube',
+      title: 'Repeated requeue YouTube publish',
+      description: 'Must schedule once when requeue is requested twice.',
+      status: 'failed',
+      scheduledAt: null,
+      errorMessage: 'temporary youtube outage',
+      idempotencyKey: 'api-core-repeat-requeue-youtube',
+      tagsJson: {
+        platform_id: 'youtube',
+        video_url: 'https://cdn.example.com/masters/repeat-master.mp4',
+        dispatch_attempts: 3,
+        dispatch_last_error: 'temporary youtube outage',
+      },
+    })
+    .returning();
+
+  const first = await autoPublisherRoute.POST(
+    request('/api/auto-publisher', {
+      method: 'POST',
+      token,
+      body: { action: 'requeue_publishing_job', jobId: failedJob.id },
+    })
+  );
+  assert.equal(first.status, 200);
+  const firstBody = await first.json();
+  assert.equal(firstBody.job.status, 'scheduled');
+  const scheduledAt = firstBody.job.scheduledAt;
+
+  const second = await autoPublisherRoute.POST(
+    request('/api/auto-publisher', {
+      method: 'POST',
+      token,
+      body: { action: 'requeue_publishing_job', jobId: failedJob.id },
+    })
+  );
+  assert.equal(second.status, 409);
+  const secondBody = await second.json();
+  assert.equal(
+    secondBody.error,
+    'Only failed or OAuth-blocked jobs can be requeued. Current status: scheduled.'
+  );
+
+  const [row] = await db
+    .select()
+    .from(schema.publishingJobs)
+    .where(eq(schema.publishingJobs.id, failedJob.id));
+  assert.equal(row.status, 'scheduled');
+  assert.equal(row.scheduledAt?.toISOString(), scheduledAt);
+  assert.equal(row.errorMessage, null);
+  const meta = row.tagsJson as { dispatch_attempts?: number; dispatch_last_error?: string };
+  assert.equal(meta.dispatch_attempts, 0);
+  assert.equal(meta.dispatch_last_error, undefined);
 });

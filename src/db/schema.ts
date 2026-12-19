@@ -50,6 +50,18 @@ export const userSettings = pgTable('user_settings', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+// 2b. oauth_state_nonces (Single-use OAuth state nonces to block callback replay)
+export const oauthStateNonces = pgTable(
+  'oauth_state_nonces',
+  {
+    nonce: text('nonce').primaryKey(),
+    provider: text('provider').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    consumedAt: timestamp('consumed_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_oauth_state_nonces_expires').on(table.provider, table.expiresAt)]
+);
+
 // 3. projects
 export const projects = pgTable('projects', {
   id: serial('id').primaryKey(),
