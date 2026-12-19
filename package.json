@@ -9,6 +9,8 @@
     "dev": "node scripts/dev-with-worker.mjs",
     "dev:web": "rm -rf .next && next dev",
     "worker": "tsx scripts/production-worker.ts",
+    "migrate": "node scripts/apply-migrations.mjs",
+    "prestart": "node scripts/apply-migrations.mjs",
     "build": "rm -rf .next && NODE_ENV=production next build",
     "start": "NODE_ENV=production next start",
     "lint": "eslint .",

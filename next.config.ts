@@ -79,6 +79,16 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        // Keep deployed HTML and API responses fresh while hashed /_next/static assets stay immutable.
+        source: '/((?!_next/static|_next/image|favicon.ico).*)',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'no-store, max-age=0',
+          },
+        ],
+      },
     ];
   },
   transpilePackages: ['motion'],
