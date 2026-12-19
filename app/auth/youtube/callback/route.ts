@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/src/db/index.ts';
-import { userSettings } from '@/src/db/schema.ts';
-import { eq } from 'drizzle-orm';
+import { oauthStateNonces, userSettings } from '@/src/db/schema.ts';
+import { eq, lt } from 'drizzle-orm';
 import {
   decryptOAuthToken,
   encryptOAuthToken,
@@ -75,7 +75,30 @@ export async function GET(req: NextRequest) {
     return renderOAuthErrorResponse(stateCheck.reason, null, 400);
   }
 
-  const { uid, origin: verifiedOrigin } = stateCheck.payload;
+  const { uid, origin: verifiedOrigin, nonce, exp } = stateCheck.payload;
+
+  // Remove expired nonces so the replay table stays bounded.
+  await db
+    .delete(oauthStateNonces)
+    .where(lt(oauthStateNonces.expiresAt, new Date()));
+
+  // Consume the nonce atomically so a signed state token can be used only once.
+  const [consumedState] = await db
+    .insert(oauthStateNonces)
+    .values({
+      nonce,
+      provider: 'youtube',
+      expiresAt: new Date(exp * 1000),
+    })
+    .onConflictDoNothing({ target: oauthStateNonces.nonce })
+    .returning({ nonce: oauthStateNonces.nonce });
+  if (!consumedState) {
+    return renderOAuthErrorResponse(
+      'OAuth state token was already used. Please restart connection.',
+      verifiedOrigin,
+      400
+    );
+  }
 
   if (oauthError) {
     return renderOAuthErrorResponse(`Google OAuth declined: ${oauthError}`, verifiedOrigin, 400);

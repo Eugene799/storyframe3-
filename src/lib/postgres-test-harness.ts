@@ -257,6 +257,14 @@ CREATE TABLE stripe_webhook_events (
   processed_at timestamp DEFAULT now() NOT NULL
 );
 
+CREATE TABLE oauth_state_nonces (
+  nonce text PRIMARY KEY,
+  provider text NOT NULL,
+  expires_at timestamp NOT NULL,
+  consumed_at timestamp DEFAULT now() NOT NULL
+);
+CREATE INDEX idx_oauth_state_nonces_expires ON oauth_state_nonces (provider, expires_at);
+
 CREATE TABLE studio_brand_kits (
   id serial PRIMARY KEY,
   user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
@@ -524,6 +532,7 @@ CREATE TABLE "discover_saved_ideas" (
 `;
 
 const TABLE_NAMES = [
+  'oauth_state_nonces',
   'discover_evidence_cache_runs',
   'discover_evidence_observations',
   'discover_evidence_references',
