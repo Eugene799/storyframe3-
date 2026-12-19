@@ -64,3 +64,12 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Verify standalone startup migrations
+        env:
+          SQL_HOST: 127.0.0.1
+          SQL_PORT: '5432'
+          SQL_ADMIN_USER: postgres
+          SQL_ADMIN_PASSWORD: postgres
+          STANDALONE_TEST_DB: storyframe_standalone_test
+        run: npm run verify:standalone

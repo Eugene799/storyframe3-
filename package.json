@@ -14,6 +14,7 @@
     "start": "NODE_ENV=production node .next/standalone/server.js",
     "lint": "eslint .",
     "test": "node scripts/run-tests.mjs",
+    "verify:standalone": "node scripts/verify-standalone-startup.mjs",
     "typecheck": "tsc --noEmit",
     "clean": "next clean"
   },
