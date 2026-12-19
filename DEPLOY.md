@@ -14,7 +14,7 @@ There is no deploy workflow or `gcloud run deploy` command in this repo. Pushing
    - `npm run build`
 2. Open Google AI Studio Apps: https://aistudio.google.com/apps
 3. Open the StoryFrame AI app (applet ID `e1f10edb-182b-4167-bdc9-c759d41ab2de`).
-4. Open **Settings (gear icon) → GitHub** and pull the latest `main` from `Eugene799/storyframe3-` into the AI Studio app.
+4. Open **Settings (gear icon) → GitHub** and confirm the app is synced to the latest `main` commit from `Eugene799/storyframe3-` (compare it with `git rev-parse --short main`). If it shows an older commit, pull the latest `main` before publishing.
 5. Open the **Publish** panel in the top-right and click **Republish** for `untitled-369.ai.studio`. Do not unpublish or create a new app, or the URL can change.
 
 AI Studio builds and deploys the Cloud Run service from the synced app source. The app uses Next.js standalone output (`output: 'standalone'` in `next.config.ts`), which AI Studio requires for publishing.
@@ -29,6 +29,10 @@ AI Studio builds and deploys the Cloud Run service from the synced app source. T
 - Required database env vars: `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD`, plus `SQL_ADMIN_USER` and `SQL_ADMIN_PASSWORD` for schema changes. The script grants table access to `SQL_USER`.
 - Run `npm run migrate` to apply migrations without starting the server.
 - `next.config.ts` sends `Cache-Control: no-store, max-age=0` for pages and API routes. Hashed `/_next/static` chunks keep immutable caching.
+
+## If the build fails before deploy
+
+An older synced commit can fail the AI Studio build before deploy. Older commits can be missing the required `output: 'standalone'` setting in `next.config.ts` or the current build script in `package.json`. Confirm the synced commit in **Settings → GitHub**, pull the latest `main` if it is older, then click **Republish** again.
 
 ## If publish says `Script not found "build"`
 
