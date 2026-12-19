@@ -63,6 +63,8 @@ async function postRequeuePublishingJob(
   }
 }
 
+let requeueInFlight = false;
+
 export async function requeuePublishingJob({
   job,
   idToken,
@@ -70,8 +72,10 @@ export async function requeuePublishingJob({
   setBanner,
   setRequeuingJobId,
 }: RequeuePublishingJobParams) {
-  setRequeuingJobId(job.id);
+  if (requeueInFlight) return;
+  requeueInFlight = true;
   try {
+    setRequeuingJobId(job.id);
     const result = await postRequeuePublishingJob(job.id, idToken);
     if (!result.ok) {
       setBanner({ type: 'error', message: result.error });
@@ -89,6 +93,7 @@ export async function requeuePublishingJob({
     });
   } finally {
     setRequeuingJobId(null);
+    requeueInFlight = false;
   }
 }
 
@@ -99,8 +104,6 @@ interface RequeueBlockedYouTubeJobsParams {
   setBanner: (banner: PublishingActionBanner) => void;
   setRequeuingJobId: (jobId: number | null) => void;
 }
-
-let blockedYouTubeRequeueInFlight = false;
 
 export async function requeueBlockedYouTubeJobs({
   jobs,
@@ -116,9 +119,9 @@ export async function requeueBlockedYouTubeJobs({
     seenJobIds.add(job.id);
     blockedJobs.push(job);
   }
-  if (blockedJobs.length === 0 || blockedYouTubeRequeueInFlight) return;
+  if (blockedJobs.length === 0 || requeueInFlight) return;
 
-  blockedYouTubeRequeueInFlight = true;
+  requeueInFlight = true;
   let requeuedCount = 0;
   const errors: string[] = [];
   try {
@@ -156,6 +159,6 @@ export async function requeueBlockedYouTubeJobs({
     });
   } finally {
     setRequeuingJobId(null);
-    blockedYouTubeRequeueInFlight = false;
+    requeueInFlight = false;
   }
 }
