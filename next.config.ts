@@ -80,12 +80,22 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        // Keep deployed HTML and API responses fresh while hashed /_next/static assets stay immutable.
+        // Keep deployed HTML and API responses fresh.
         source: '/((?!_next/static|_next/image|favicon.ico).*)',
         headers: [
           {
             key: 'Cache-Control',
             value: 'no-store, max-age=0',
+          },
+        ],
+      },
+      {
+        // Hashed build assets can stay cached across deploys.
+        source: '/_next/static/:path*',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=31536000, immutable',
           },
         ],
       },
