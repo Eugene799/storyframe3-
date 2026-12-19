@@ -26,9 +26,49 @@ AI Studio builds and deploys the Cloud Run service from the synced app source. T
 - `instrumentation.ts` runs `scripts/apply-migrations.mjs` when the production Node.js server starts, including when the platform starts `.next/standalone/server.js` directly.
 - CI runs `npm run verify:standalone` after `npm run build`. It starts `.next/standalone/server.js` against a fresh test database, waits for `/api/health`, and checks that startup migrations are recorded and the `oauth_state_nonces` table exists. Locally, the script uses PGlite; in CI, it creates and removes `storyframe_standalone_test` in the PostgreSQL service.
 - The migrator applies pending `drizzle/*.sql` files, including `0002_oauth_state_nonces.sql`, and records them in `schema_migrations`.
-- Required database env vars: `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD`, plus `SQL_ADMIN_USER` and `SQL_ADMIN_PASSWORD` for schema changes. The script grants table access to `SQL_USER`.
+- Required database env vars: `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD`, plus `SQL_ADMIN_USER` and `SQL_ADMIN_PASSWORD` for schema changes. `SQL_PORT` is optional (default `5432`). The script grants table access to `SQL_USER`. See [Startup migration prerequisites](#startup-migration-prerequisites).
 - Run `npm run migrate` to apply migrations without starting the server.
 - `next.config.ts` sends `Cache-Control: no-store, max-age=0` for pages and API routes. Hashed `/_next/static` chunks keep immutable caching.
+
+## Startup migration prerequisites
+
+Check these in AI Studio (environment variables) and Cloud SQL before you republish.
+
+### Environment variables
+
+- Set `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD`.
+- Set `SQL_ADMIN_USER` and `SQL_ADMIN_PASSWORD` for schema changes.
+- If `SQL_ADMIN_USER` is not set, the migrator connects as `SQL_USER`. That only works when the app role can create and change tables.
+- `SQL_PORT` is optional. The default is `5432`.
+
+### Cloud SQL roles and schema
+
+- The app role (`SQL_USER`) must already exist in the database. A missing role fails with `role "..." does not exist`.
+- The admin role (`SQL_ADMIN_USER`) needs `CONNECT` on the database, and `USAGE` and `CREATE` on schema `public`.
+- The admin role must own the existing tables and sequences in `public`, or have grant rights on them. PostgreSQL refuses `GRANT ALL` when the admin role is not the owner or lacks grant option. The error is `permission denied for table ...`.
+- Schema `public` must exist and be on the admin role's search path. The migrator uses table names without a schema. Run `SHOW search_path;` and confirm `public` is listed.
+- Keep the app role as `NOSUPERUSER NOBYPASSRLS`, and do not make it the owner of the `discover_*` tables. Row-level security must still apply to the app role.
+
+### Schema baseline check
+
+Before you republish, confirm the database is empty or has the expected baseline tables. The migrator uses marker tables to record an existing schema as applied.
+
+| Migration | Marker tables |
+| --- | --- |
+| `0000_release_schema.sql` | `profiles`, `user_settings`, `projects`, `publishing_jobs` |
+| `0001_studio_workflow.sql` | `studio_brand_kits`, `publishing_presets`, `review_items`, `observability_events` |
+| `0002_oauth_state_nonces.sql` | `oauth_state_nonces` |
+
+If all marker tables exist, the migrator records the migration as applied and does not run its SQL. If only some marker tables exist, the migration can fail with duplicate table errors, or it can skip missing tables. Check `schema_migrations` and the table list in `public` before you republish.
+
+### Migration logs
+
+Check the AI Studio/Cloud Run startup log after you republish.
+
+- Success: `[migrate] Applied: <file>`, `[migrate] Marked existing schema as applied: <file>`, or `[migrate] Database schema is up to date.`
+- Failure: `[migrate] Failed: <message>`
+
+The server can still open its port and answer `/api/health` when the startup migration fails. Always check the logs for `[migrate] Failed:`.
 
 ## If the build fails before deploy
 
@@ -52,6 +92,6 @@ curl -sS https://untitled-369.ai.studio/api/health
 curl -sS https://untitled-369.ai.studio/ | grep -o '/_next/static/chunks/app/page-[^"]*\.js' | sort -u
 ```
 
-Also check the AI Studio/Cloud Run deploy log for `[migrate] Applied: 0002_oauth_state_nonces.sql` or `[migrate] Database schema is up to date.` and confirm `oauth_state_nonces` exists in the database.
+Also check the AI Studio/Cloud Run deploy log for `[migrate] Applied: 0002_oauth_state_nonces.sql` or `[migrate] Database schema is up to date.`, confirm the log has no `[migrate] Failed:`, and confirm `oauth_state_nonces` exists in the database.
 
 If the custom domain still serves the old HTML after a successful Republish, purge the cached HTML/CDN entry once; older responses were sent with a one-year shared cache header.
