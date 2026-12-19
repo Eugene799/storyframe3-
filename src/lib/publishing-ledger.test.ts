@@ -277,3 +277,64 @@ test('Requeue all button locks in-flight clicks and requeues duplicate rows once
     globalThis.fetch = originalFetch;
   }
 });
+
+test('single Requeue and Requeue all share a lock across overlapping clicks', async () => {
+  const originalFetch = globalThis.fetch;
+
+  const runOverlap = async (firstLabel: string, secondLabel: string) => {
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const refreshCalls: string[] = [];
+    const banners: PublishingActionBanner[] = [];
+    let requeuingJobId: number | null = null;
+    globalThis.fetch = async (input, init) => {
+      requests.push({ url: String(input), init });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const tree = PublishingLedger({
+      jobs: [{ ...failedJob, id: 401, status: 'blocked_oauth' }],
+      idToken: 'req-token',
+      requeuingJobId,
+      setRequeuingJobId: (jobId) => {
+        requeuingJobId = jobId;
+      },
+      setBanner: (banner) => {
+        banners.push(banner);
+      },
+      refreshWorkspace: async (token) => {
+        refreshCalls.push(token);
+      },
+    });
+
+    const firstButton = findButton(tree, firstLabel);
+    const secondButton = findButton(tree, secondLabel);
+    assert.ok(firstButton);
+    assert.ok(secondButton);
+    const firstClick = firstButton.props.onClick?.();
+    const secondClick = secondButton.props.onClick?.();
+    await Promise.all([firstClick, secondClick]);
+    return { requests, refreshCalls, banners, requeuingJobId };
+  };
+
+  try {
+    for (const [firstLabel, secondLabel] of [
+      ['Requeue', 'Requeue all blocked YouTube jobs'],
+      ['Requeue all blocked YouTube jobs', 'Requeue'],
+    ]) {
+      const result = await runOverlap(firstLabel, secondLabel);
+      assert.deepEqual(
+        result.requests.map((request) => JSON.parse(String(request.init?.body))),
+        [{ action: 'requeue_publishing_job', jobId: 401 }]
+      );
+      assert.deepEqual(result.refreshCalls, ['req-token']);
+      assert.equal(result.banners.length, 1);
+      assert.equal(result.requeuingJobId, null);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
