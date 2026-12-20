@@ -919,7 +919,8 @@ export async function compileRealMp4MasterFromScenes(params: {
 
     const filterParts: string[] = [];
     for (let i = 0; i < segmentSpecs.length; i++) {
-      filterParts.push(`[${i}:v]setpts=PTS-STARTPTS[v${i}]`);
+      // Keep a constant frame rate after setpts so xfade accepts the stream on FFmpeg 7.0.2+.
+      filterParts.push(`[${i}:v]setpts=PTS-STARTPTS,fps=${fps}[v${i}]`);
       filterParts.push(`[${i}:a]asetpts=PTS-STARTPTS[a${i}]`);
     }
 
