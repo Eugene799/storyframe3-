@@ -16,7 +16,7 @@ FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
-ENV PORT=3000
+ENV PORT=8080
 ENV HOSTNAME=0.0.0.0
 
 RUN apt-get update \
@@ -35,5 +35,5 @@ COPY --from=builder /app/node_modules/drizzle-orm ./node_modules/drizzle-orm
 COPY --from=builder /app/drizzle ./drizzle
 COPY --from=builder /app/scripts/release-migrate.mjs ./scripts/release-migrate.mjs
 
-EXPOSE 3000
+EXPOSE 8080
 CMD ["sh", "-c", "node scripts/release-migrate.mjs && node server.js"]
