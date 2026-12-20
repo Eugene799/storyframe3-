@@ -132,9 +132,18 @@ jobs:
         env:
           SQL_POOL_ALLOW_EXIT_ON_IDLE: 'true'
         run: |
+          set -o pipefail
           node node_modules/tsx/dist/cli.mjs --test --test-concurrency=1 \
+            --test-reporter=tap \
             --test-name-pattern='End-to-End 60s|Real Media Engine' \
-            src/lib/pipeline-upgrade-qa.test.ts src/lib/scene-planner.test.ts
+            src/lib/pipeline-upgrade-qa.test.ts src/lib/scene-planner.test.ts \
+            2>&1 | tee /tmp/ffmpeg-unit-tests.tap
+          for expected in 'End-to-End 60s' 'Real Media Engine'; do
+            if ! grep -Eq "^[[:space:]]*ok [0-9]+ - .*${expected}" /tmp/ffmpeg-unit-tests.tap; then
+              echo "Error: FFmpeg unit tests matched no test for: ${expected}" >&2
+              exit 1
+            fi
+          done
 
   browser-editor-blockers:
     name: Browser test - editor quality gate blockers
