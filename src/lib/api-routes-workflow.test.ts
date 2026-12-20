@@ -1084,11 +1084,18 @@ test('scenes API enforces auth, ownership, validation, and update/reorder/split 
     request('/api/scenes', {
       method: 'PATCH',
       token,
-      body: { sceneId: scene.id, title: 'Updated Scene', saveVersionSnapshot: true },
+      body: {
+        sceneId: scene.id,
+        title: 'Updated Scene',
+        visualDescription: 'Updated studio set.',
+        saveVersionSnapshot: true,
+      },
     })
   );
   assert.equal(updated.status, 200);
-  assert.equal((await updated.json()).scene.title, 'Updated Scene');
+  const updatedBody = await updated.json();
+  assert.equal(updatedBody.scene.title, 'Updated Scene');
+  assert.equal(updatedBody.scene.visualDescription, 'Updated studio set.');
   const snapshots = await db
     .select()
     .from(schema.projectVersions)

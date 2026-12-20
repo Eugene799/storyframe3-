@@ -243,6 +243,7 @@ export async function PATCH(req: NextRequest) {
       .update(scenes)
       .set({
         title: body.title ?? existingScene.title,
+        visualDescription: body.visualDescription ?? existingScene.visualDescription,
         narrationText: nextNarration,
         imagePrompt: body.imagePrompt ?? existingScene.imagePrompt,
         videoPrompt: body.videoPrompt ?? existingScene.videoPrompt,
