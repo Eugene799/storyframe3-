@@ -16,6 +16,7 @@
     "test": "node scripts/run-tests.mjs",
     "test:e2e": "playwright test",
     "verify:standalone": "node scripts/verify-standalone-startup.mjs",
+    "verify:standalone-port": "node scripts/verify-standalone-port.mjs",
     "typecheck": "tsc --noEmit",
     "clean": "next clean"
   },

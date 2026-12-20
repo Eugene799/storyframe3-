@@ -11,6 +11,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import { buildCaptionCues } from '../src/lib/scene-planner.ts';
 
 const ROOT = process.cwd();
 const NEXT_PORT = Number(process.env.E2E_PORT || 3100);
@@ -217,9 +218,9 @@ async function seedBlockedProject(db: PGlite, uid: string): Promise<number> {
   );
 
   for (const fixture of SCENE_FIXTURES) {
-    const captionCues = [
-      { index: 1, text: fixture.narrationText, startSec: 0, endSec: 6 },
-    ];
+    // Use the same caption builder as the scene PATCH handler so a title-only
+    // save leaves the caption cues unchanged.
+    const captionCues = buildCaptionCues(fixture.narrationText, 6);
     await db.query(
       `INSERT INTO scenes
          (project_id, scene_number, chapter_title, title, narration_text, visual_description, image_prompt, video_prompt, duration_sec, trim_start_sec, trim_end_sec, text_overlay, caption_cues_json, image_url, audio_clip_url, status, qa_score)

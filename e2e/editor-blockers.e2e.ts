@@ -106,7 +106,7 @@ async function expectBlockerPanelToShowEveryBlocker(
   }
 }
 
-test('editor shows every quality gate blocker with its scene number on first open and after a scene edit', async ({
+test('editor shows every quality gate blocker with its scene number on first open and after a title-only scene edit', async ({
   page,
   request,
 }) => {
@@ -139,18 +139,12 @@ test('editor shows every quality gate blocker with its scene number on first ope
   expect(initialBlockers).toEqual(INITIAL_BLOCKERS);
   await expectBlockerPanelToShowEveryBlocker(page, initialBlockers);
 
-  // Scene 1 starts clean. Clearing its label adds a Scene 1 blocker; changing
-  // the narration and duration updates the captions, which refreshes the gate.
+  // Scene 1 starts clean. Clear only its label, so the title is the only
+  // scene field that changes. The gate must still refresh.
   await expect(page.getByText(/Scene #1 ·/)).toBeVisible();
   const sceneLabel = page.getByRole('textbox', { name: 'Scene Label' });
   await expect(sceneLabel).toHaveValue('Ready scene');
   await sceneLabel.fill('');
-  const narration = page.getByRole('textbox', { name: /Narration & Subtitle Script/ });
-  await expect(narration).toHaveValue(/Scene one has a real keyframe/);
-  await narration.fill('Scene one narration was edited in the browser test.');
-  const duration = page.getByRole('spinbutton', { name: 'Duration (sec)' });
-  await expect(duration).toHaveValue('6');
-  await duration.fill('7');
 
   const patchDone = page.waitForResponse((res) => {
     return new URL(res.url()).pathname === '/api/scenes' && res.request().method() === 'PATCH';
@@ -163,8 +157,8 @@ test('editor shows every quality gate blocker with its scene number on first ope
   await gateRefreshed;
   await expect(page.getByText(/Saved Scene 1 updates/)).toBeVisible();
 
-  // After the edit: the quality gate response and the panel both show every
-  // blocker with its scene number, including the new Scene 1 blocker.
+  // After the title-only edit: the quality gate response and the panel both
+  // show every blocker with its scene number, including the new Scene 1 blocker.
   const editedBlockers = await fetchQualityGateBlockers(request, token, state.projectId);
   expect(editedBlockers).toEqual(EDITED_BLOCKERS);
   await expectBlockerPanelToShowEveryBlocker(page, editedBlockers);

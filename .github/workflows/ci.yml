@@ -76,6 +76,9 @@ jobs:
           STANDALONE_TEST_DB: storyframe_standalone_test
         run: npm run verify:standalone
 
+      - name: Verify standalone server answers on default port 8080
+        run: npm run verify:standalone-port
+
   browser-editor-blockers:
     name: Browser test - editor quality gate blockers
     runs-on: ubuntu-latest

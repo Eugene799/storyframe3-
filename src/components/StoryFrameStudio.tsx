@@ -783,6 +783,8 @@ export default function StoryFrameStudio() {
         activeProjectScenes.map((scene) => ({
           sceneNumber: scene.sceneNumber,
           status: scene.status,
+          title: scene.title,
+          visualDescription: scene.visualDescription,
           imageUrl: scene.imageUrl ? scene.imageUrl.trim().slice(0, 24) : null,
           videoClipUrl: scene.videoClipUrl ? scene.videoClipUrl.trim().slice(0, 24) : null,
           audioClipUrl: scene.audioClipUrl ? scene.audioClipUrl.trim().slice(0, 24) : null,
