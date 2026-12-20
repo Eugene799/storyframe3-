@@ -111,6 +111,7 @@ export default function VideoEditorCanvas({
   // Local editable inspector fields
   const selectedScene = sortedScenes.find((s) => s.id === selectedSceneId) || sortedScenes[0];
   const [editTitle, setEditTitle] = useState(selectedScene?.title || '');
+  const [editVisualDescription, setEditVisualDescription] = useState(selectedScene?.visualDescription || '');
   const [editOverlay, setEditOverlay] = useState(selectedScene?.textOverlay || '');
   const [editNarration, setEditNarration] = useState(selectedScene?.narrationText || '');
   const [editDuration, setEditDuration] = useState(selectedScene?.durationSec || 6);
@@ -126,6 +127,7 @@ export default function VideoEditorCanvas({
     if (!selectedScene) return;
     const timer = window.setTimeout(() => {
       setEditTitle(selectedScene.title);
+      setEditVisualDescription(selectedScene.visualDescription);
       setEditOverlay(selectedScene.textOverlay);
       setEditNarration(selectedScene.narrationText);
       setEditDuration(selectedScene.durationSec);
@@ -542,6 +544,7 @@ export default function VideoEditorCanvas({
     if (!selectedScene) return;
     const prevSnapshot: Partial<SceneItem> = {
       title: selectedScene.title,
+      visualDescription: selectedScene.visualDescription,
       textOverlay: selectedScene.textOverlay,
       narrationText: selectedScene.narrationText,
       durationSec: selectedScene.durationSec,
@@ -551,6 +554,7 @@ export default function VideoEditorCanvas({
     };
     const nextSnapshot: Partial<SceneItem> = {
       title: editTitle,
+      visualDescription: editVisualDescription,
       textOverlay: editOverlay,
       narrationText: editNarration,
       durationSec: editDuration,
@@ -1007,6 +1011,16 @@ export default function VideoEditorCanvas({
                     />
                   </label>
                 </div>
+
+                <label className="block text-xs text-slate-300">
+                  Visual Description
+                  <textarea
+                    rows={2}
+                    value={editVisualDescription}
+                    onChange={(e) => setEditVisualDescription(e.target.value)}
+                    className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-slate-100 text-xs leading-relaxed"
+                  />
+                </label>
 
                 <div className="grid grid-cols-3 gap-3">
                   <label className="block text-xs text-slate-300">

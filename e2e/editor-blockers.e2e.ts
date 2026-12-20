@@ -25,8 +25,14 @@ const INITIAL_BLOCKERS: ExpectedBlocker[] = [
   { sceneNumber: 4, message: 'audio is missing or invalid.' },
 ];
 
-const EDITED_BLOCKERS: ExpectedBlocker[] = [
+const TITLE_EDITED_BLOCKERS: ExpectedBlocker[] = [
   { sceneNumber: 1, message: 'scene title is missing.' },
+  ...INITIAL_BLOCKERS,
+];
+
+const VISUAL_EDITED_BLOCKERS: ExpectedBlocker[] = [
+  { sceneNumber: 1, message: 'scene title is missing.' },
+  { sceneNumber: 1, message: 'visual description is missing.' },
   ...INITIAL_BLOCKERS,
 ];
 
@@ -106,7 +112,19 @@ async function expectBlockerPanelToShowEveryBlocker(
   }
 }
 
-test('editor shows every quality gate blocker with its scene number on first open and after a title-only scene edit', async ({
+async function saveSceneAndWaitForGateRefresh(page: Page): Promise<void> {
+  const patchDone = page.waitForResponse((res) => {
+    return new URL(res.url()).pathname === '/api/scenes' && res.request().method() === 'PATCH';
+  });
+  const gateRefreshed = page.waitForResponse((res) => {
+    return new URL(res.url()).pathname === '/api/projects/pipeline' && res.request().method() === 'GET' && res.ok();
+  });
+  await page.getByRole('button', { name: 'Save Scene Changes & Update Captions' }).click();
+  expect((await patchDone).status()).toBe(200);
+  await gateRefreshed;
+}
+
+test('editor shows every quality gate blocker with its scene number on first open and after title-only and visual-only scene edits', async ({
   page,
   request,
 }) => {
@@ -145,21 +163,25 @@ test('editor shows every quality gate blocker with its scene number on first ope
   const sceneLabel = page.getByRole('textbox', { name: 'Scene Label' });
   await expect(sceneLabel).toHaveValue('Ready scene');
   await sceneLabel.fill('');
-
-  const patchDone = page.waitForResponse((res) => {
-    return new URL(res.url()).pathname === '/api/scenes' && res.request().method() === 'PATCH';
-  });
-  const gateRefreshed = page.waitForResponse((res) => {
-    return new URL(res.url()).pathname === '/api/projects/pipeline' && res.request().method() === 'GET' && res.ok();
-  });
-  await page.getByRole('button', { name: 'Save Scene Changes & Update Captions' }).click();
-  expect((await patchDone).status()).toBe(200);
-  await gateRefreshed;
+  await saveSceneAndWaitForGateRefresh(page);
   await expect(page.getByText(/Saved Scene 1 updates/)).toBeVisible();
 
   // After the title-only edit: the quality gate response and the panel both
   // show every blocker with its scene number, including the new Scene 1 blocker.
-  const editedBlockers = await fetchQualityGateBlockers(request, token, state.projectId);
-  expect(editedBlockers).toEqual(EDITED_BLOCKERS);
-  await expectBlockerPanelToShowEveryBlocker(page, editedBlockers);
+  const titleEditedBlockers = await fetchQualityGateBlockers(request, token, state.projectId);
+  expect(titleEditedBlockers).toEqual(TITLE_EDITED_BLOCKERS);
+  await expectBlockerPanelToShowEveryBlocker(page, titleEditedBlockers);
+
+  // Next, clear only the visual description, so the visual description is the
+  // only scene field that changes. The gate must refresh again.
+  const visualDescription = page.getByRole('textbox', { name: 'Visual Description' });
+  await expect(visualDescription).toHaveValue('Browser test scene visual');
+  await visualDescription.fill('');
+  await saveSceneAndWaitForGateRefresh(page);
+
+  // After the visual-only edit: the panel adds the missing visual description
+  // blocker for Scene 1.
+  const visualEditedBlockers = await fetchQualityGateBlockers(request, token, state.projectId);
+  expect(visualEditedBlockers).toEqual(VISUAL_EDITED_BLOCKERS);
+  await expectBlockerPanelToShowEveryBlocker(page, visualEditedBlockers);
 });
