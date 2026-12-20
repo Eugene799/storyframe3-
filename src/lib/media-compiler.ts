@@ -227,7 +227,8 @@ function buildCameraMotionFilter(params: {
         Number((params.durationSec - 0.25).toFixed(2))
       )}:d=0.25,`;
 
-  return `${scaleBase},zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=${totalFrames}:s=${params.width}x${params.height}:fps=${params.fps},${fadeClause}${params.colorGradeFilter},format=yuv420p,setsar=1`;
+  // Convert full-range JPEG stills to limited range; FFmpeg 8+ keeps them as yuvj420p otherwise.
+  return `${scaleBase},zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=${totalFrames}:s=${params.width}x${params.height}:fps=${params.fps},${fadeClause}${params.colorGradeFilter},scale=out_range=tv,format=yuv420p,setsar=1`;
 }
 
 /**
@@ -784,7 +785,7 @@ export async function compileRealMp4MasterFromScenes(params: {
 
       const preCrop = autoCropFilter ? `${autoCropFilter},` : '';
       const videoFilter = videoFilePath
-        ? `${preCrop}scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},${stockBrollColorGradeFilter},format=yuv420p,setsar=1`
+        ? `${preCrop}scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},${stockBrollColorGradeFilter},scale=out_range=tv,format=yuv420p,setsar=1`
         : buildCameraMotionFilter({
             cameraMovement: sc.cameraMovement,
             width,
@@ -952,7 +953,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         ? `,ass='${escapeFFmpegFilterPath(assPath)}'`
         : '';
     filterParts.push(
-      `${currentVLabel}fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28${assClause},format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
+      `${currentVLabel}fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28${assClause},scale=out_range=tv,format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
     );
 
     if (enableMusicBed) {
