@@ -34,11 +34,14 @@ import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
 import { persistSceneImageToR2 } from './crypto-and-storage.ts';
 import {
   buildGlobalStyleBible,
+  buildSingleShotVisualPrompt,
   detectVisualMetaphorRequirement,
+  extractCanonicalStoryBible,
   extractCleanStockQuery,
   injectGlobalStyleIntoVisualPrompt,
   repairOrRegenerateSceneNarration,
   type GlobalStyleBible,
+  type StoryBible,
 } from './script-sanitizer-and-bible.ts';
 import { measureAudioDataUriDurationSec } from './visual-qa-gate.ts';
 
@@ -130,6 +133,14 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       visualStyle: input.visualStyle,
       aspectRatio: input.aspectRatio,
     });
+  const storyBible: StoryBible =
+    payload.story_bible ||
+    extractCanonicalStoryBible({
+      prompt: input.prompt,
+      title: input.title,
+      visualStyle: input.visualStyle,
+      globalStyle,
+    });
 
   // Record Agent 1 (Creative Director + Viral Planner), Agent 2 (Scriptwriter), Agent 3 (Storyboard Architect), Agent 4 (Visual Prompt Engineer)
   const coreAgentLogs = [
@@ -147,6 +158,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       structuredOutputJson: {
         ...payload.creativeBrief,
         globalStyle,
+        storyBible,
         viralPlan,
       },
     },
@@ -167,29 +179,33 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       projectId: project.id,
       agentNumber: 3,
       agentName: 'Agent 3 — Storyboard Architect',
-      responsibility: 'Separates spoken narration from audio cues and builds shot continuity anchored to Global Visual Bible.',
+      responsibility: 'Locks canonical protagonist, vehicle, and single-shot continuity anchored to Story Bible.',
       status: 'completed',
       providerUsed: orchestration.providerUsed,
       modelUsed: orchestration.modelUsed,
       latencyMs: Math.round(orchestration.latencyMs * 0.25),
-      inputSummary: `${plan.sceneCount} scenes locked to "${globalStyle.time_of_day}"`,
+      inputSummary: `${plan.sceneCount} scenes locked to "${storyBible.canonical_visual_style}"`,
       outputSummary: payload.storyboard.styleGuide,
-      structuredOutputJson: payload.storyboard,
+      structuredOutputJson: {
+        ...payload.storyboard,
+        storyBible,
+      },
     },
     {
       projectId: project.id,
       agentNumber: 4,
       agentName: 'Agent 4 — Visual Prompt Engineer',
-      responsibility: 'Injects Global Visual Bible lighting, palette, camera, and negative rules into every scene.',
+      responsibility: 'Builds <=60-word single continuous camera shot prompts with locked protagonist, vehicle, and anti-collage negatives.',
       status: 'completed',
       providerUsed: orchestration.providerUsed,
       modelUsed: orchestration.modelUsed,
       latencyMs: Math.round(orchestration.latencyMs * 0.2),
-      inputSummary: `Style: ${input.visualStyle} | Palette: ${globalStyle.palette.slice(0, 60)}`,
-      outputSummary: `Locked ${plan.sceneCount} scene prompts to "${globalStyle.time_of_day}".`,
+      inputSummary: `Style: ${storyBible.canonical_visual_style} | Vehicle: ${storyBible.primary_vehicle}`,
+      outputSummary: `Locked ${plan.sceneCount} single-shot scene prompts cleanly.`,
       structuredOutputJson: {
         continuityRules: payload.storyboard.continuityRules,
         globalStyle,
+        storyBible,
       },
     },
   ];
@@ -246,20 +262,26 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       templateScene.must_match_lighting || `${globalStyle.time_of_day}, ${globalStyle.palette}`;
     const rawImagePrompt = showcaseSpec
       ? showcaseSpec.imagePrompt
-      : templateScene.visual_prompt || templateScene.imagePrompt || viralBeat.generation_prompt;
-    const lockedImagePrompt = injectGlobalStyleIntoVisualPrompt(
-      rawImagePrompt,
-      globalStyle,
-      mustMatchLighting
-    );
+      : templateScene.visual_prompt || templateScene.imagePrompt || templateScene.visualDescription;
+    const lockedImagePrompt = showcaseSpec
+      ? showcaseSpec.imagePrompt
+      : injectGlobalStyleIntoVisualPrompt(
+          rawImagePrompt,
+          globalStyle,
+          mustMatchLighting,
+          storyBible
+        );
     const rawVideoPrompt = showcaseSpec
       ? showcaseSpec.videoPrompt
-      : templateScene.videoPrompt || viralBeat.motion || rawImagePrompt;
-    const lockedVideoPrompt = injectGlobalStyleIntoVisualPrompt(
-      rawVideoPrompt,
-      globalStyle,
-      mustMatchLighting
-    );
+      : templateScene.videoPrompt || rawImagePrompt || viralBeat.motion;
+    const lockedVideoPrompt = showcaseSpec
+      ? showcaseSpec.videoPrompt
+      : injectGlobalStyleIntoVisualPrompt(
+          rawVideoPrompt,
+          globalStyle,
+          mustMatchLighting,
+          storyBible
+        );
     const stockQuery =
       templateScene.stock_query ||
       extractCleanStockQuery(
@@ -417,9 +439,16 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
 
         const slot = smartMixPlan.slots[draft.idx];
         const styledPrompt = input.customAiStyle
-          ? `${draft.imagePrompt}. Style override: ${input.customAiStyle}`
+          ? buildSingleShotVisualPrompt({
+              rawDescription: draft.imagePrompt,
+              artStyle: input.customAiStyle,
+              storyBible,
+              globalStyle,
+              maxWords: 58,
+            })
           : draft.imagePrompt;
         const sceneSeed = ((project.id * 9973 + draft.sceneNumber * 7919 + Date.now()) % 2147483000) + 1;
+        const forceAiScene = Boolean(draft.requiresAiVisualMetaphor || storyBible.is_stylized_fiction);
 
         // STEP 1: AUDIO-FIRST — generate sanitized TTS & measure exact duration via ffprobe
         const voiceRes = await generateVoiceoverNarration({
@@ -435,20 +464,21 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
           Math.max(2.35, measuredAudioSec + 0.35).toFixed(3)
         );
 
-        // STEP 2: Generate/fetch visuals matched to audio-driven duration + Global Visual Bible
+        // STEP 2: Generate/fetch visuals matched to audio-driven duration + canonical Story Bible
         const [imgRes, vidRes] = await Promise.all([
           generateSceneImageAsset({
             prompt: styledPrompt,
             stockQuery: draft.stockQuery,
             globalStyle,
+            storyBible,
             aspectRatio: input.aspectRatio,
             fallbackIndex: draft.idx,
-            preferFastStock: draft.requiresAiVisualMetaphor
+            preferFastStock: forceAiScene
               ? false
               : slot
               ? slot.preferFastStock
               : draft.idx >= 3,
-            forceAiGeneration: draft.requiresAiVisualMetaphor,
+            forceAiGeneration: forceAiScene,
             seed: sceneSeed,
             excludeUrls: excludeSnapshot,
           }),
@@ -456,6 +486,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
             prompt: draft.videoPrompt || styledPrompt,
             stockQuery: draft.stockQuery,
             globalStyle,
+            storyBible,
             aspectRatio: input.aspectRatio,
             durationSec: Math.max(2, Math.round(sceneDurationWithBreathingSec)),
             sceneIndex: draft.idx,
@@ -463,12 +494,12 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
             maxVideoGenPolls: 4,
             enableEverypixelVideo: slot ? slot.enableEverypixel : draft.idx < 2,
             maxEverypixelPolls: 3,
-            preferredVideoProvider: draft.requiresAiVisualMetaphor
+            preferredVideoProvider: forceAiScene
               ? 'ffmpeg_motion'
               : slot
               ? slot.videoChoice
               : undefined,
-            forceAiGeneration: draft.requiresAiVisualMetaphor,
+            forceAiGeneration: forceAiScene,
             aiStyle: input.customAiStyle,
             visualPacing: input.visualPacing || 'MEDIUM',
             convertImagesToVideos: input.convertImagesToVideos !== false,
@@ -905,6 +936,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       creativeBriefJson: {
         ...payload.creativeBrief,
         globalStyle,
+        storyBible,
         calibratedTotalDurationSec,
         sceneAudioCues: sceneDrafts.map((d) => ({
           sceneNumber: d.sceneNumber,
@@ -936,6 +968,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     scenes: insertedScenes,
     plan,
     globalStyle,
+    storyBible,
     sceneAudioCues: sceneDrafts.map((d) => ({
       sceneNumber: d.sceneNumber,
       audioCue: d.audioCue,

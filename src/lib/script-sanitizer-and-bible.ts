@@ -5,6 +5,28 @@ export interface GlobalStyleBible {
   camera_style: string;
   negative_rules: string;
   is_dark_night_mood: boolean;
+  is_stylized_fiction?: boolean;
+  canonical_visual_style?: string;
+}
+
+export type VehicleFamily =
+  | 'car'
+  | 'bike'
+  | 'motorcycle'
+  | 'train'
+  | 'boat'
+  | 'aircraft'
+  | 'none';
+
+export interface StoryBible {
+  protagonist: string;
+  protagonistKeyNoun: string;
+  primary_vehicle: string;
+  vehicleFamily: VehicleFamily;
+  setting: string;
+  canonical_visual_style: string;
+  is_stylized_fiction: boolean;
+  medium_noun: 'photograph' | 'illustration' | '3D animated film still';
 }
 
 export interface StructuredSceneSpec {
@@ -14,6 +36,7 @@ export interface StructuredSceneSpec {
   narration: string;
   audio_cue: string;
   visual_prompt: string;
+  negative_prompt?: string;
   stock_query: string;
   must_match_lighting: string;
   video_prompt: string;
@@ -733,10 +756,590 @@ export function detectVisualMetaphorRequirement(
   );
 }
 
+export const ANTI_COLLAGE_NEGATIVE_PROMPT =
+  'collage, grid, split screen, tiled panels, moodboard, poster mosaic, sticker overlay, floating logo, duplicate characters, extra character, multiple views, text, signage, letters, words, watermark, newspaper, billboard, banners, blurry, deformed';
+
+const STYLIZED_FICTION_REGEX =
+  /\b(rabbit|bunny|fox|bear|squirrel|mouse|hedgehog|owl|duck|frog|turtle|cat|dog|wolf|raccoon|deer|dragon|fairy|gnome|elf|pixar|3d animated|cartoon|storybook|fable|talking animal|wearing a|yellow raincoat|illustrated|illustration|watercolor|gouache|whimsical|mascot|plush)\b/i;
+
+const CAR_VEHICLE_REGEX =
+  /\b(?:vintage\s+|classic\s+|tiny\s+|small\s+|shiny\s+|old\s+|red\s+|blue\s+|yellow\s+|green\s+|white\s+|black\s+){0,4}(?:open[\s-]?top\s+)?(?:two[\s-]?seat\s+)?(?:convertible(?:\s+car)?|sports\s+car|vintage\s+car|red\s+car|sedan|coupe|roadster|truck|jeep|taxi|van|car)\b/i;
+
+const BIKE_VEHICLE_REGEX =
+  /\b(?:vintage\s+|small\s+|red\s+|blue\s+|yellow\s+){0,3}(?:bicycle|tricycle|unicycle|bike)\b/i;
+
+const MOTO_VEHICLE_REGEX =
+  /\b(?:vintage\s+|small\s+|red\s+|blue\s+){0,3}(?:motorcycle|motorbike|vespa|scooter|moped)\b/i;
+
+const VEHICLE_CONFLICT_LEXICON: Record<VehicleFamily, RegExp> = {
+  car: /\b(bike|bikes|bicycle|bicycles|tricycle|unicycle|handlebars|kickstand|bicycle bell|bike lane|motorcycle|motorbike|scooter|pedaling)\b/i,
+  bike: /\b(convertible|sedan|coupe|roadster|steering wheel|car door|car hood|windshield|glovebox|dashboard)\b/i,
+  motorcycle: /\b(convertible|sedan|bicycle|tricycle|steering wheel|car door)\b/i,
+  train: /\b(convertible|bicycle|handlebars|motorcycle|sailboat)\b/i,
+  boat: /\b(convertible|bicycle|handlebars|steering wheel|asphalt|highway)\b/i,
+  aircraft: /\b(convertible|bicycle|handlebars|subway|train track)\b/i,
+  none: /$^/,
+};
+
+/**
+ * Resolves ONE cohesive art style across all scenes depending on whether the prompt describes
+ * stylized fiction (e.g. a rabbit in a yellow raincoat) or grounded documentary/realism.
+ */
+export function resolveCohesiveStoryVisualStyle(params: {
+  prompt: string;
+  title?: string;
+  visualStyle?: string;
+}): {
+  is_stylized_fiction: boolean;
+  canonical_visual_style: string;
+  medium_noun: 'photograph' | 'illustration' | '3D animated film still';
+} {
+  const combined = `${params.prompt} ${params.title || ''} ${params.visualStyle || ''}`;
+  const lower = combined.toLowerCase();
+  const isStylized = STYLIZED_FICTION_REGEX.test(combined);
+
+  if (!isStylized) {
+    const cleanStyle = stripCollageAndTextTriggers(params.visualStyle || '')
+      .split(/\s+/)
+      .slice(0, 7)
+      .join(' ');
+    return {
+      is_stylized_fiction: false,
+      canonical_visual_style:
+        cleanStyle || 'clean 35mm documentary photograph, natural depth of field',
+      medium_noun: 'photograph',
+    };
+  }
+
+  if (/\b(watercolor|gouache|storybook|2d|sketch|pencil|illustrated|illustration|picture book)\b/i.test(lower)) {
+    return {
+      is_stylized_fiction: true,
+      canonical_visual_style:
+        'clean cinematic storybook illustration, warm cohesive lighting, shallow depth of field',
+      medium_noun: 'illustration',
+    };
+  }
+
+  return {
+    is_stylized_fiction: true,
+    canonical_visual_style:
+      'stylized 3D animated film still, Pixar-inspired lighting, clean depth of field',
+    medium_noun: '3D animated film still',
+  };
+}
+
+/**
+ * Extracts and locks the canonical Story Bible (`protagonist`, `primary_vehicle`, `setting`,
+ * `canonical_visual_style`) before any scenes are finalized or rendered.
+ */
+export function extractCanonicalStoryBible(params: {
+  prompt: string;
+  title?: string;
+  visualStyle?: string;
+  globalStyle: GlobalStyleBible;
+  llmStoryBible?: Partial<StoryBible> | null;
+}): StoryBible {
+  const styleResolved = resolveCohesiveStoryVisualStyle({
+    prompt: params.prompt,
+    title: params.title,
+    visualStyle: params.visualStyle,
+  });
+
+  const combined = `${params.prompt} ${params.title || ''}`.replace(/\s+/g, ' ').trim();
+  const llm = params.llmStoryBible || {};
+
+  // 1. Canonical protagonist
+  let protagonist = stripCollageAndTextTriggers(String(llm.protagonist || '').trim());
+  let protagonistKeyNoun = String(llm.protagonistKeyNoun || '').trim().toLowerCase();
+
+  if (!protagonist) {
+    const animalMatch = combined.match(
+      /\b(?:one\s+|a\s+|an\s+|the\s+)?((?:[a-z]+\s+){0,3}(?:rabbit|bunny|fox|bear|squirrel|mouse|owl|duck|cat|dog|frog|turtle|hedgehog|raccoon)(?:\s+(?:wearing|in|with)\s+(?:a\s+|an\s+|the\s+)?[a-z]+(?:\s+[a-z]+){0,3})?)/i
+    );
+    const humanMatch = combined.match(
+      /\b(?:one\s+|a\s+|an\s+|the\s+)?((?:[a-z]+\s+){0,2}(?:developer|engineer|founder|architect|chef|traveler|pilot|cyclist|runner|artist|driver|child|girl|boy)(?:\s+(?:wearing|in)\s+(?:a\s+|an\s+)?[a-z]+(?:\s+[a-z]+){0,2})?)/i
+    );
+    const picked = (animalMatch?.[1] || humanMatch?.[1] || '').trim();
+    if (picked) {
+      protagonist = picked.replace(/^(?:a|an|the)\s+/i, '');
+    }
+  }
+
+  if (protagonist) {
+    protagonist = protagonist
+      .replace(/^(?:exactly\s+one|only\s+one|one|a|an|the)\s+/i, '')
+      .trim();
+    if (protagonist) {
+      protagonist = `one ${protagonist}`;
+    }
+    if (!protagonistKeyNoun) {
+      const nounMatch = protagonist.match(
+        /\b(rabbit|bunny|fox|bear|squirrel|mouse|owl|duck|cat|dog|frog|turtle|hedgehog|raccoon|developer|engineer|founder|architect|chef|traveler|pilot|cyclist|runner|artist|driver|child|girl|boy)\b/i
+      );
+      protagonistKeyNoun = nounMatch?.[1]?.toLowerCase() || '';
+    }
+  }
+
+  // 2. Canonical primary_vehicle + strict vehicleFamily lock
+  let rawVehicle = stripCollageAndTextTriggers(String(llm.primary_vehicle || '').trim());
+  if (!rawVehicle || /^none$/i.test(rawVehicle)) {
+    const carMatch = combined.match(CAR_VEHICLE_REGEX);
+    const motoMatch = combined.match(MOTO_VEHICLE_REGEX);
+    const bikeMatch = combined.match(BIKE_VEHICLE_REGEX);
+    rawVehicle = (carMatch?.[0] || motoMatch?.[0] || bikeMatch?.[0] || '').trim();
+  }
+
+  let vehicleFamily: VehicleFamily = 'none';
+  if (rawVehicle && !/^none$/i.test(rawVehicle)) {
+    const vLower = rawVehicle.toLowerCase();
+    if (/\b(convertible|car|sedan|coupe|roadster|truck|jeep|taxi|van)\b/.test(vLower)) {
+      vehicleFamily = 'car';
+    } else if (/\b(motorcycle|motorbike|vespa|scooter|moped)\b/.test(vLower)) {
+      vehicleFamily = 'motorcycle';
+    } else if (/\b(bicycle|tricycle|unicycle|bike)\b/.test(vLower)) {
+      vehicleFamily = 'bike';
+    } else if (/\b(train|locomotive|tram)\b/.test(vLower)) {
+      vehicleFamily = 'train';
+    } else if (/\b(boat|ship|sailboat|yacht)\b/.test(vLower)) {
+      vehicleFamily = 'boat';
+    } else if (/\b(airplane|plane|jet|helicopter|rocket)\b/.test(vLower)) {
+      vehicleFamily = 'aircraft';
+    }
+    rawVehicle = rawVehicle.replace(/^(?:exactly\s+one|only\s+one|one|a|an|the)\s+/i, '').trim();
+  } else {
+    rawVehicle = 'none';
+  }
+
+  const setting =
+    stripCollageAndTextTriggers(String(llm.setting || '').trim()) ||
+    stripCollageAndTextTriggers(params.globalStyle.setting_world)
+      .split(/\s+/)
+      .slice(0, 12)
+      .join(' ') ||
+    'clean outdoor coastal road';
+
+  const canonicalStyle =
+    styleResolved.is_stylized_fiction
+      ? styleResolved.canonical_visual_style
+      : stripCollageAndTextTriggers(String(llm.canonical_visual_style || '').trim()) ||
+        styleResolved.canonical_visual_style;
+
+  return {
+    protagonist,
+    protagonistKeyNoun,
+    primary_vehicle: rawVehicle,
+    vehicleFamily,
+    setting,
+    canonical_visual_style: canonicalStyle,
+    is_stylized_fiction: styleResolved.is_stylized_fiction,
+    medium_noun: styleResolved.medium_noun,
+  };
+}
+
+/**
+ * Strips collage/grid/multi-panel/text-banner triggers AND quoted sign strings before
+ * building any prompt sent to image generators so diffusion models never render
+ * comic panels, moodboards, newspapers, posters, or garbled signage.
+ */
+export function stripCollageAndTextTriggers(rawText: string): string {
+  if (!rawText) return '';
+  return String(rawText)
+    .replace(/\[Global Style Lock:[^\]]*\]/gi, ' ')
+    .replace(/\[Avoid:[^\]]*\]/gi, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    // Strip quoted words like "SLOW DOWN" or 'STOP' that trigger text gibberish
+    .replace(/["“”][^"“”]{1,48}["“”]/g, ' ')
+    .replace(/'[A-Z0-9][A-Z0-9\s!?.,-]{1,36}'/g, ' ')
+    // Strip explicit anti-pattern trigger words (even when preceded by "no")
+    .replace(
+      /\b(?:no\s+)?(?:collage|collages|montage|storyboard|storyboards|sequence|multiple\s+(?:panels|frames|shots|views|characters)|multiple|newspaper|newspapers|posters|poster|signs|signage|billboard|billboards|split[\s-]?screen|tiled\s+panels|grid|moodboard|mosaic|sticker\s+overlay|stickers|floating\s+logo|logos|watermark|watermarks|comic\s+strip|comic\s+panels|garbled\s+text|words|letters)\b/gi,
+      ' '
+    )
+    .replace(/\b(?:beat|stage)\s*\d+\b/gi, ' ')
+    .replace(/\s*[,;]+\s*[,;]+/g, ',')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,;.:-]+|[\s,;.:-]+$/g, '')
+    .trim();
+}
+
+/**
+ * Rewrites ANY visual description into ONE concise, clean continuous camera shot (<= 60 words)
+ * matching `[shot framing + single subject + single concrete action + setting + lighting + one art style]`
+ * plus explicit full-frame anti-collage phrasing.
+ */
+export function buildSingleShotVisualPrompt(params: {
+  shotFraming?: string;
+  subject?: string;
+  action?: string;
+  setting?: string;
+  lighting?: string;
+  artStyle?: string;
+  rawDescription?: string;
+  storyBible?: StoryBible | null;
+  globalStyle?: GlobalStyleBible | null;
+  maxWords?: number;
+}): string {
+  const bible = params.storyBible;
+  const maxWords = Math.max(24, Math.min(60, params.maxWords ?? 58));
+  const framing =
+    stripCollageAndTextTriggers(params.shotFraming || '') || 'Medium wide eye-level shot';
+
+  let subjectPart = stripCollageAndTextTriggers(params.subject || '');
+  if (!subjectPart && bible?.protagonist) {
+    subjectPart = `exactly ${bible.protagonist}`;
+  } else if (
+    subjectPart &&
+    bible?.protagonist &&
+    !subjectPart.toLowerCase().includes(bible.protagonistKeyNoun || '___')
+  ) {
+    subjectPart = `exactly ${bible.protagonist}, ${subjectPart}`;
+  }
+  if (
+    bible?.primary_vehicle &&
+    bible.primary_vehicle !== 'none' &&
+    !/\b(no car|portrait only|inside café)\b/i.test(params.rawDescription || '')
+  ) {
+    const cleanVehicle = bible.primary_vehicle.replace(/^(?:one|only one)\s+/i, '');
+    const vehicleTail = cleanVehicle.split(/\s+/).slice(-1)[0]?.toLowerCase() || '';
+    if (vehicleTail && !subjectPart.toLowerCase().includes(vehicleTail)) {
+      subjectPart = subjectPart
+        ? `${subjectPart} with only one ${cleanVehicle}`
+        : `only one ${cleanVehicle}`;
+    }
+  }
+
+  let actionPart = stripCollageAndTextTriggers(params.action || '')
+    .replace(/^(?:medium|wide|close-up|low-angle|high-angle|over-the-shoulder)\s+(?:wide\s+)?(?:shot|view|angle|framing)\s+(?:of\s+)?/i, '')
+    .trim();
+  if (!actionPart && params.rawDescription) {
+    actionPart = stripCollageAndTextTriggers(params.rawDescription)
+      .replace(/^(?:medium|wide|close-up|low-angle|high-angle|over-the-shoulder)\s+(?:wide\s+)?(?:shot|view|angle|framing)\s+(?:of\s+)?/i, '')
+      .split(/\s+/)
+      .slice(0, 12)
+      .join(' ');
+  }
+  if (bible?.protagonistKeyNoun && actionPart.toLowerCase().includes(bible.protagonistKeyNoun)) {
+    actionPart = actionPart
+      .replace(new RegExp(`\\b(?:exactly\\s+)?(?:one|a|the)?\\s*(?:[a-z]+\\s+){0,3}${bible.protagonistKeyNoun}\\b`, 'gi'), '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  if (!actionPart) {
+    actionPart = 'moving steadily along an open path';
+  }
+
+  const settingPart = (
+    stripCollageAndTextTriggers(params.setting || '') ||
+    bible?.setting ||
+    stripCollageAndTextTriggers(params.globalStyle?.setting_world || '') ||
+    'scenic environment'
+  )
+    .split(/\s+/)
+    .slice(0, 8)
+    .join(' ');
+
+  const lightingPart = (
+    stripCollageAndTextTriggers(params.lighting || '') ||
+    (params.globalStyle?.is_dark_night_mood
+      ? 'warm tungsten night light'
+      : 'soft natural golden light')
+  )
+    .split(/\s+/)
+    .slice(0, 6)
+    .join(' ');
+
+  const artStylePart = (
+    stripCollageAndTextTriggers(params.artStyle || '') ||
+    bible?.canonical_visual_style ||
+    resolveCohesiveStoryVisualStyle({
+      prompt: settingPart,
+      visualStyle: params.globalStyle?.camera_style,
+    }).canonical_visual_style
+  )
+    .split(/\s+/)
+    .slice(0, 11)
+    .join(' ');
+
+  const medium =
+    bible?.medium_noun ||
+    (bible?.is_stylized_fiction ? '3D animated film still' : 'photograph');
+  const suffix = `single unified full-frame ${medium}, one coherent scene, clean negative space`;
+
+  const lead = subjectPart ? `${framing} of ${subjectPart}` : framing;
+  const fixedTailWords = [lightingPart, artStylePart, suffix]
+    .filter(Boolean)
+    .join(', ')
+    .split(/\s+/)
+    .filter(Boolean);
+  const leadWords = lead.split(/\s+/).filter(Boolean);
+
+  // Allocate remaining word budget cleanly to action & setting so style + suffix are never clipped
+  const remainingBudget = Math.max(6, maxWords - leadWords.length - fixedTailWords.length);
+  const actionBudget = Math.max(4, Math.min(12, Math.floor(remainingBudget * 0.6)));
+  const settingBudget = Math.max(2, remainingBudget - actionBudget);
+
+  const trimmedAction = actionPart.split(/\s+/).filter(Boolean).slice(0, actionBudget).join(' ');
+  const trimmedSetting = settingPart.split(/\s+/).filter(Boolean).slice(0, settingBudget).join(' ');
+
+  const assembled = [
+    `${lead} ${trimmedAction}`.replace(/\s+/g, ' ').trim(),
+    trimmedSetting,
+    lightingPart,
+    artStylePart,
+    suffix,
+  ]
+    .map((p) => p.replace(/[,;.\s]+$/, '').trim())
+    .filter(Boolean)
+    .join(', ');
+
+  return assembled.split(/\s+/).slice(0, maxWords).join(' ').replace(/[,;:\s]+$/, '').trim();
+}
+
+/**
+ * Strips extra adjectives/clutter when a visual failed the collage/overlay QA gate,
+ * leaving only `[framing + core subject + simple action + background + style]` for retry.
+ */
+export function simplifyVisualPromptForRetry(params: {
+  rawPrompt: string;
+  storyBible?: StoryBible | null;
+  globalStyle?: GlobalStyleBible | null;
+}): string {
+  const cleaned = stripCollageAndTextTriggers(params.rawPrompt);
+  const bible = params.storyBible;
+  const medium =
+    bible?.medium_noun ||
+    (bible?.is_stylized_fiction ? '3D animated film still' : 'photograph');
+
+  if (bible?.protagonist) {
+    const vehicleClause =
+      bible.primary_vehicle && bible.primary_vehicle !== 'none'
+        ? ` in only one ${bible.primary_vehicle.replace(/^(?:one|only one)\s+/i, '')}`
+        : '';
+    return `Medium shot of exactly ${bible.protagonist}${vehicleClause} in a simple uncluttered ${bible.setting.split(/\s+/).slice(0, 5).join(' ')}, ${bible.canonical_visual_style}, single unified full-frame ${medium}, one coherent scene, clean negative space`
+      .replace(/\s+/g, ' ')
+      .split(/\s+/)
+      .slice(0, 48)
+      .join(' ');
+  }
+
+  const coreWords = cleaned.split(/\s+/).filter(Boolean).slice(0, 20).join(' ');
+  const styleShort =
+    bible?.canonical_visual_style ||
+    (params.globalStyle?.is_dark_night_mood
+      ? 'moody dark night film still'
+      : 'clean natural film still');
+  return `Medium shot of ${coreWords || 'clean landscape view'}, ${styleShort}, single unified full-frame ${medium}, one coherent scene, clean negative space`
+    .replace(/\s+/g, ' ')
+    .split(/\s+/)
+    .slice(0, 46)
+    .join(' ');
+}
+
+function extractCoreActionSignature(text: string): {
+  verb: string | null;
+  tokens: Set<string>;
+} {
+  const low = text.toLowerCase();
+  const verbMatch = low.match(
+    /\b(salut\w*|wav\w*|park\w*|steer\w*|driv\w*|cruis\w*|accelerat\w*|brak\w*|stop\w*|turn\w*|look\w*|check\w*|open\w*|adjust\w*|step\w*|climb\w*|celebrat\w*|laugh\w*|typ\w*|build\w*|run\w*|walk\w*|gaze\w*)\b/
+  );
+  const stopWords = new Set([
+    'the', 'a', 'an', 'one', 'only', 'and', 'or', 'in', 'on', 'at', 'to', 'of', 'with', 'from', 'by', 'as', 'it', 'its', 'his', 'her', 'into', 'onto', 'over', 'under', 'across', 'down', 'up', 'shot', 'wide', 'close', 'medium', 'frame', 'scene',
+  ]);
+  const tokens = new Set(
+    low
+      .replace(/[^a-z\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !stopWords.has(w))
+  );
+  return {
+    verb: verbMatch?.[1]?.slice(0, 5) || null,
+    tokens,
+  };
+}
+
+function replaceConflictingVehicleText(text: string, storyBible: StoryBible): string {
+  if (!text || storyBible.vehicleFamily === 'none') return text;
+  if (storyBible.vehicleFamily === 'car') {
+    const vehicleShort =
+      storyBible.primary_vehicle.replace(/^(?:one|only one)\s+/i, '') || 'red convertible car';
+    return text
+      .replace(/\b(?:his|her|the|a|red|shiny)?\s*(?:bicycle|bike|tricycle|unicycle|scooter|motorbike|motorcycle)\b/gi, `the ${vehicleShort}`)
+      .replace(/\bhandlebars\b/gi, 'steering wheel')
+      .replace(/\bkickstand\b/gi, 'parking brake')
+      .replace(/\bbicycle bell\b/gi, 'brass car horn')
+      .replace(/\bbike lane\b/gi, 'sunlit road')
+      .replace(/\bpedaling\b/gi, 'steering steadily');
+  }
+  if (storyBible.vehicleFamily === 'bike') {
+    const vehicleShort =
+      storyBible.primary_vehicle.replace(/^(?:one|only one)\s+/i, '') || 'bicycle';
+    return text
+      .replace(/\b(?:the|a)?\s*(?:convertible|sedan|coupe|roadster|car)\b/gi, `the ${vehicleShort}`)
+      .replace(/\bsteering wheel\b/gi, 'handlebars')
+      .replace(/\bcar door\b/gi, 'frame');
+  }
+  return text;
+}
+
+const DISTINCT_STORY_PROGRESSION_BEATS = [
+  {
+    action: 'gripping the wheel and checking mirrors at the open road ahead',
+    narration: 'Hands steady on the wheel, the journey opens onto an unfamiliar bend.',
+  },
+  {
+    action: 'leaning forward while navigating around a gentle curve along tall trees',
+    narration: 'Each curve ahead demands calm balance instead of rushed speed.',
+  },
+  {
+    action: 'pausing beside an open overlook to study the sunlit horizon',
+    narration: 'A brief pause at the ridge turns uncertainty into clear direction.',
+  },
+  {
+    action: 'glancing down at a brass pocket compass before pulling smoothly forward',
+    narration: 'One small check keeps the whole route pointed in the right direction.',
+  },
+  {
+    action: 'cruising smoothly down a quiet sunlit lane past golden meadow grass',
+    narration: 'Momentum settles into an easy rhythm once the early nerves fade away.',
+  },
+  {
+    action: 'navigating past a weathered wooden bridge with focused eyes',
+    narration: 'Tricky crossings reward patience far more than sudden impulse.',
+  },
+  {
+    action: 'stopping cleanly at a scenic overlook bathed in warm late-day light',
+    narration: 'At the summit, every careful turn along the way finally pays off.',
+  },
+];
+
+/**
+ * Continuity validator run right after script generation:
+ * 1) Rejects & repairs contradicting vehicle nouns (e.g., bike/handlebars when primary_vehicle is convertible car).
+ * 2) Rejects & repairs duplicate consecutive scene actions/verbs (e.g., saluting twice in a row).
+ * 3) Injects exact canonical protagonist & primary_vehicle (`exactly one ...` / `only one ...`) into visual prompts
+ *    and enforces cohesive single-shot framing <= 60 words with zero collage/text trigger tokens.
+ */
+export function validateStoryContinuityAndRepair<
+  T extends {
+    sceneNumber: number;
+    narration: string;
+    visual_prompt: string;
+    visualDescription?: string;
+    cameraMovement?: string;
+    must_match_lighting?: string;
+  },
+>(params: {
+  scenes: T[];
+  storyBible: StoryBible;
+  globalStyle: GlobalStyleBible;
+}): {
+  scenes: T[];
+  repairsMade: string[];
+} {
+  const { storyBible, globalStyle } = params;
+  const repairsMade: string[] = [];
+  const conflictRegex = VEHICLE_CONFLICT_LEXICON[storyBible.vehicleFamily];
+
+  const shotAngles = [
+    'Medium wide eye-level shot',
+    'Over-the-shoulder close tracking shot',
+    'Low-angle three-quarter front shot',
+    'Wide scenic establishing shot',
+    'Close-up tactile detail shot',
+    'Medium side profile tracking shot',
+  ];
+
+  let prevActionSig: { verb: string | null; tokens: Set<string> } | null = null;
+
+  const repairedScenes = params.scenes.map((scene, idx) => {
+    let narration = scene.narration;
+    let visualDesc = scene.visualDescription || scene.visual_prompt;
+
+    // 1. Vehicle noun contradiction check
+    if (
+      storyBible.vehicleFamily !== 'none' &&
+      (conflictRegex.test(narration) || conflictRegex.test(visualDesc) || conflictRegex.test(scene.visual_prompt))
+    ) {
+      narration = replaceConflictingVehicleText(narration, storyBible);
+      visualDesc = replaceConflictingVehicleText(visualDesc, storyBible);
+      repairsMade.push(
+        `Scene ${scene.sceneNumber}: replaced contradicting vehicle noun to stay locked to "${storyBible.primary_vehicle}".`
+      );
+    }
+
+    // 2. Duplicate consecutive action / verb check
+    const curSig = extractCoreActionSignature(`${narration} ${visualDesc}`);
+    let isDuplicateBeat = false;
+    if (prevActionSig) {
+      const sameVerb =
+        curSig.verb !== null &&
+        prevActionSig.verb !== null &&
+        curSig.verb === prevActionSig.verb;
+      let sharedTokens = 0;
+      for (const tok of curSig.tokens) {
+        if (prevActionSig.tokens.has(tok)) sharedTokens++;
+      }
+      const overlapRatio =
+        curSig.tokens.size > 0 ? sharedTokens / Math.min(curSig.tokens.size, prevActionSig.tokens.size || 1) : 0;
+      if (sameVerb || overlapRatio >= 0.65) {
+        isDuplicateBeat = true;
+      }
+    }
+
+    if (isDuplicateBeat) {
+      const freshBeat =
+        DISTINCT_STORY_PROGRESSION_BEATS[idx % DISTINCT_STORY_PROGRESSION_BEATS.length];
+      visualDesc = freshBeat.action;
+      if (storyBible.vehicleFamily === 'bike') {
+        visualDesc = visualDesc
+          .replace(/gripping the wheel/gi, 'gripping the handlebars')
+          .replace(/wheel/gi, 'handlebars');
+      }
+      if (extractCoreActionSignature(narration).verb === prevActionSig?.verb) {
+        narration = freshBeat.narration;
+      }
+      repairsMade.push(
+        `Scene ${scene.sceneNumber}: replaced duplicate consecutive beat action ("${curSig.verb || 'repeated action'}").`
+      );
+    }
+
+    prevActionSig = extractCoreActionSignature(`${narration} ${visualDesc}`);
+
+    // 3. Build crisp single-shot <=60-word prompt with locked protagonist, vehicle & art style
+    const singleShotPrompt = buildSingleShotVisualPrompt({
+      shotFraming: shotAngles[idx % shotAngles.length],
+      subject: storyBible.protagonist
+        ? `exactly ${storyBible.protagonist}`
+        : undefined,
+      action: stripCollageAndTextTriggers(visualDesc)
+        .split(/\s+/)
+        .slice(0, 14)
+        .join(' '),
+      setting: storyBible.setting,
+      lighting: scene.must_match_lighting || (globalStyle.is_dark_night_mood ? 'warm practical night light' : 'soft natural daylight'),
+      artStyle: storyBible.canonical_visual_style,
+      rawDescription: visualDesc,
+      storyBible,
+      globalStyle,
+    });
+
+    return {
+      ...scene,
+      narration,
+      visual_prompt: singleShotPrompt,
+      negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
+      visualDescription: stripCollageAndTextTriggers(visualDesc) || singleShotPrompt,
+    };
+  });
+
+  return { scenes: repairedScenes, repairsMade };
+}
+
 /**
  * Builds the locked Global Visual Bible (`global_style`) before generating any scene visuals.
- * Inherits explicit dark/night or daytime mood from the prompt and visual style, enforcing
- * lighting, setting, camera, and negative continuity rules across every scene.
+ * Inherits explicit dark/night or daytime mood and detects stylized fiction vs realism so all
+ * scenes share one cohesive lighting, setting, camera, and art style.
  */
 export function buildGlobalStyleBible(params: {
   prompt: string;
@@ -746,6 +1349,11 @@ export function buildGlobalStyleBible(params: {
   llmGlobalStyle?: Partial<GlobalStyleBible> | null;
 }): GlobalStyleBible {
   const combined = `${params.prompt} ${params.title || ''} ${params.visualStyle}`.toLowerCase();
+  const styleLock = resolveCohesiveStoryVisualStyle({
+    prompt: params.prompt,
+    title: params.title,
+    visualStyle: params.visualStyle,
+  });
 
   const explicitNight =
     /\b(night|late night|midnight|1\s*am|2\s*am|3\s*am|after dark|nocturnal|noir|neon|lamp|glowing monitor|moonlight|rain-streaked|dark room|candlelight)\b/i.test(
@@ -758,7 +1366,7 @@ export function buildGlobalStyleBible(params: {
 
   const isDarkNightMood =
     explicitNight ||
-    (!explicitDay && /\b(dark|deep|shadow|cyberpunk|sci-fi|focus|coding|solo)\b/i.test(combined));
+    (!explicitDay && !styleLock.is_stylized_fiction && /\b(dark|deep|shadow|cyberpunk|sci-fi|focus|coding|solo)\b/i.test(combined));
 
   const defaultTimeOfDay = isDarkNightMood
     ? /\b1\s*am\b/i.test(combined)
@@ -766,28 +1374,23 @@ export function buildGlobalStyleBible(params: {
       : 'late night after dark, warm practical lamp light'
     : explicitDay && /\bmorning\b/i.test(combined)
     ? 'crisp early morning daylight'
-    : 'balanced moody indoor editorial lighting';
+    : 'soft natural daylight';
 
   const defaultPalette = isDarkNightMood
-    ? 'deep navy shadows, warm amber tungsten desk lamp highlights, restrained slate midtones'
-    : 'natural editorial daylight neutrals, clean contrast shadows, warm skin-tone highlights';
+    ? 'deep navy shadows, warm amber tungsten highlights, restrained slate midtones'
+    : 'clean natural color harmony, soft warm highlights, balanced midtones';
 
   const defaultSettingWorld =
-    sanitizeNarrationForTts(params.prompt).slice(0, 120) ||
-    `${params.visualStyle} real-world studio environment`;
+    stripCollageAndTextTriggers(sanitizeNarrationForTts(params.prompt)).slice(0, 100) ||
+    `${params.visualStyle} cohesive world`;
 
-  const frameLabel =
-    params.aspectRatio === '9:16'
-      ? 'vertical 9:16 framing'
-      : params.aspectRatio === '1:1'
-      ? 'square 1:1 framing'
-      : 'widescreen 16:9 framing';
-
-  const defaultCameraStyle = `steady cinematic 35mm lens, shallow depth of field, controlled micro-motion, ${frameLabel}`;
+  const defaultCameraStyle = styleLock.is_stylized_fiction
+    ? styleLock.canonical_visual_style
+    : `clean 35mm ${params.aspectRatio === '9:16' ? 'vertical' : 'cinematic'} lens, shallow depth of field`;
 
   const defaultNegativeRules = isDarkNightMood
-    ? 'no bright beige daytime office lighting, no sunny blue skies, no foreign street signs or storefront logos, no mall or hotel signage, no garbled text or cluttered yellow multi-monitor collages, no shaky handheld crowd shots, no heavy black borders, no unrelated sci-fi shifts, no watermarks'
-    : 'no heavy black borders, no washed-out overexposure, no foreign street signs or storefront logos, no garbled text or cluttered screen collages, no shaky handheld crowd shots, no blurry smeared textures, no watermarks';
+    ? `${ANTI_COLLAGE_NEGATIVE_PROMPT}, bright beige daytime office lighting, sunny blue skies, watermarks`
+    : `${ANTI_COLLAGE_NEGATIVE_PROMPT}, washed-out overexposure, watermarks`;
 
   const llm = params.llmGlobalStyle || {};
   const timeOfDay = (llm.time_of_day || '').trim() || defaultTimeOfDay;
@@ -802,30 +1405,42 @@ export function buildGlobalStyleBible(params: {
     time_of_day: timeOfDay,
     palette: (llm.palette || '').trim() || defaultPalette,
     setting_world: (llm.setting_world || '').trim() || defaultSettingWorld,
-    camera_style: (llm.camera_style || '').trim() || defaultCameraStyle,
+    camera_style: styleLock.is_stylized_fiction
+      ? styleLock.canonical_visual_style
+      : (llm.camera_style || '').trim() || defaultCameraStyle,
     negative_rules: (llm.negative_rules || '').trim() || defaultNegativeRules,
     is_dark_night_mood: resolvedDark,
+    is_stylized_fiction: styleLock.is_stylized_fiction,
+    canonical_visual_style: styleLock.canonical_visual_style,
   };
 }
 
 /**
- * Prepends/injects the Global Visual Bible into any image or video generation prompt
- * so lighting, world, palette, and negative constraints stay unified across all scenes.
+ * Formats a clean, compact single-shot visual prompt (never bloated bracketed tags or collage words)
+ * anchored to Global Visual Bible lighting & style rules.
  */
 export function injectGlobalStyleIntoVisualPrompt(
   rawPrompt: string,
   globalStyle: GlobalStyleBible,
-  mustMatchLighting?: string
+  mustMatchLighting?: string,
+  storyBible?: StoryBible | null
 ): string {
-  const base = rawPrompt.replace(/\s+/g, ' ').trim();
-  const lightingLock = (mustMatchLighting || '').trim() || globalStyle.palette;
-  const prefix = `[Global Style Lock: ${globalStyle.time_of_day}; Palette: ${lightingLock}; World: ${globalStyle.setting_world}; Camera: ${globalStyle.camera_style}]`;
-  const avoid = `[Avoid: ${globalStyle.negative_rules}]`;
-
-  if (base.includes('[Global Style Lock:')) {
-    return base;
+  const cleaned = stripCollageAndTextTriggers(rawPrompt);
+  if (
+    cleaned.toLowerCase().includes('single unified full-frame') &&
+    cleaned.split(/\s+/).length <= 60
+  ) {
+    return cleaned;
   }
-  return `${prefix} ${base}. ${avoid}`.slice(0, 960);
+
+  return buildSingleShotVisualPrompt({
+    rawDescription: cleaned,
+    lighting: mustMatchLighting || (globalStyle.is_dark_night_mood ? 'warm practical night lighting' : globalStyle.time_of_day),
+    artStyle: storyBible?.canonical_visual_style || globalStyle.canonical_visual_style || globalStyle.camera_style,
+    storyBible,
+    globalStyle,
+    maxWords: 56,
+  });
 }
 
 /**

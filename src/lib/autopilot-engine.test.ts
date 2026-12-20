@@ -105,4 +105,12 @@ test('analyzePromptReadiness accurately flags missing visual or goal cues withou
   assert.equal(strong.hasAudienceOrGoal, true);
   assert.equal(strong.hasPacingOrDurationCue, true);
   assert.equal(strong.suggestions.length, 0);
+
+  const stylizedSpec = buildAutopilotProductionSpec(
+    'Create a 60s 9:16 story about a small white fluffy rabbit wearing a yellow raincoat driving a red convertible car.'
+  );
+  assert.equal(
+    stylizedSpec.visualStyle,
+    'stylized 3D animated film still, Pixar-inspired lighting, clean depth of field'
+  );
 });

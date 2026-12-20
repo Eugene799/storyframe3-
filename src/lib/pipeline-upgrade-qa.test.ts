@@ -19,11 +19,19 @@ import {
   extractCleanStockQuery,
   evaluateStockMetadataRelevance,
   calculateTargetWordRange,
+  ANTI_COLLAGE_NEGATIVE_PROMPT,
+  resolveCohesiveStoryVisualStyle,
+  extractCanonicalStoryBible,
+  stripCollageAndTextTriggers,
+  buildSingleShotVisualPrompt,
+  simplifyVisualPromptForRetry,
+  validateStoryContinuityAndRepair,
 } from './script-sanitizer-and-bible.ts';
 import {
   evaluateVisualMetricsAgainstPolicy,
   inspectVisualAssetQuality,
   measureAudioDataUriDurationSec,
+  detectCollageGridAndOverlayMetrics,
 } from './visual-qa-gate.ts';
 import {
   runOrchestrationReasoning,
@@ -200,10 +208,14 @@ test('2 & 3. Orchestration enforces Global Visual Bible, complete sentences, zer
       );
     }
 
-    // Separate non-empty audio_cue & global visual lock
+    // Separate non-empty audio_cue & crisp single-shot visual prompt (<= 60 words, zero bracketed bloat/collage words)
     assert.ok(scene.audio_cue.length > 3);
-    assert.ok(scene.visual_prompt.includes('[Global Style Lock:'));
-    assert.ok(scene.videoPrompt.includes('[Global Style Lock:'));
+    assert.equal(scene.visual_prompt.includes('[Global Style Lock:'), false);
+    assert.equal(scene.videoPrompt.includes('[Global Style Lock:'), false);
+    assert.ok(scene.visual_prompt.split(/\s+/).filter(Boolean).length <= 60);
+    assert.ok(scene.visual_prompt.toLowerCase().includes('single unified full-frame'));
+    assert.ok(scene.visual_prompt.toLowerCase().includes('one coherent scene'));
+    assert.equal(/\b(collage|montage|storyboard|newspaper|posters|billboard)\b/i.test(scene.visual_prompt), false);
     assert.ok(scene.stock_query.split(/\s+/).length <= 5);
     assert.ok(scene.must_match_lighting.length > 5);
   }
@@ -354,7 +366,7 @@ test('4. Visual QA gate rejects bright daytime stock, low-detail smears, heavy l
       '-f',
       'lavfi',
       '-i',
-      'testsrc2=s=720x1280:d=1,eq=brightness=-0.38:contrast=0.9',
+      "color=c=0x161E2E:s=720x1280:d=1,geq=lum='clip(22+56*exp(-((X-360)*(X-360)+(Y-520)*(Y-520))/90000),0,255)':cb=128:cr=128,drawbox=x=120:y=320:w=480:h=300:color=0x4A78B8:t=4,drawbox=x=160:y=360:w=220:h=16:color=0xE8A850:t=fill,drawbox=x=160:y=400:w=360:h=12:color=0x88B8E8:t=fill,drawbox=x=160:y=440:w=290:h=12:color=0x88B8E8:t=fill,noise=alls=14:allf=t",
       '-frames:v',
       '1',
       texturedDarkImg,
@@ -367,11 +379,101 @@ test('4. Visual QA gate rejects bright daytime stock, low-detail smears, heavy l
     assert.equal(
       darkDecision.passed,
       true,
-      `Textured dark 9:16 image should pass QA, reasons=${darkDecision.reasons.join('; ')}`
+      `Textured dark 9:16 single-scene image should pass QA, reasons=${darkDecision.reasons.join('; ')}`
+    );
+
+    // Also verify a real studio vault image passes collage & quality QA cleanly
+    const studioImgPath = path.join(
+      process.cwd(),
+      'public',
+      'assets',
+      'images',
+      'scene_oceanic_observatory_1796698006023.jpg'
+    );
+    const studioDecision = await inspectVisualAssetQuality({
+      filePath: studioImgPath,
+      targetAspectRatio: '9:16',
+    });
+    assert.equal(
+      studioDecision.passed,
+      true,
+      `Cohesive studio still should pass QA, reasons=${studioDecision.reasons.join('; ')}`
+    );
+
+    // Test 4b: Synthesized 2x2 collage grid MUST be rejected by inspectVisualAssetQuality
+    const collageGridImg = path.join(tmpDir, 'collage_2x2.jpg');
+    const s1 = path.join(process.cwd(), 'public', 'assets', 'images', 'scene_cyberpunk_laboratory_1796698003884.jpg');
+    const s2 = path.join(process.cwd(), 'public', 'assets', 'images', 'scene_oceanic_observatory_1796698006023.jpg');
+    const s3 = path.join(process.cwd(), 'public', 'assets', 'images', 'scene_vertical_kinetic_architecture_1796698007282.jpg');
+    const s4 = path.join(process.cwd(), 'public', 'assets', 'images', 'scene_alpine_expedition_1796698005532.jpg');
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-i', s1, '-i', s2, '-i', s3, '-i', s4,
+      '-filter_complex',
+      '[0:v]scale=360:640[a];[1:v]scale=360:640[b];[2:v]scale=360:640[c];[3:v]scale=360:640[d];[a][b]hstack=inputs=2[top];[c][d]hstack=inputs=2[bot];[top][bot]vstack=inputs=2[out]',
+      '-map', '[out]',
+      '-frames:v', '1',
+      collageGridImg,
+    ]);
+    const collageDecision = await inspectVisualAssetQuality({
+      filePath: collageGridImg,
+      targetAspectRatio: '9:16',
+    });
+    assert.equal(collageDecision.passed, false, '2x2 multi-panel collage image MUST fail Visual QA gate');
+    assert.ok(
+      collageDecision.reasons.some((r) => /collage|grid/i.test(r)),
+      `Expected collage/grid rejection reason, got: ${collageDecision.reasons.join('; ')}`
     );
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
+
+  // Test upper-frame floating sticker/logo island detector + 4x4 mosaic check
+  const overlayPixels = Buffer.alloc(256 * 256, 130);
+  // Draw an isolated high-contrast high-stroke badge in upper frame [y=12..46, x=80..120]
+  for (let y = 14; y <= 46; y++) {
+    for (let x = 84; x <= 118; x++) {
+      overlayPixels[y * 256 + x] = (x + y) % 2 === 0 ? 245 : 25;
+    }
+  }
+  const overlayMetrics = detectCollageGridAndOverlayMetrics(overlayPixels, 256, 256);
+  assert.ok(
+    overlayMetrics.upperOverlayContrastScore >= 1.0,
+    `Expected upperOverlayContrastScore >= 1.0, got ${overlayMetrics.upperOverlayContrastScore}`
+  );
+  const overlayDecision = evaluateVisualMetricsAgainstPolicy(
+    {
+      width: 1080,
+      height: 1920,
+      avgLuminanceY: 110,
+      luminanceSpread: 90,
+      edgeDensityScore: 10,
+      blackBorderRatio: 0,
+      ...overlayMetrics,
+    },
+    { targetAspectRatio: '9:16', isDarkNightMood: false }
+  );
+  assert.equal(overlayDecision.passed, false);
+  assert.ok(overlayDecision.reasons.some((r) => /logo|sticker|overlay/i.test(r)));
+
+  const mosaicReject = evaluateVisualMetricsAgainstPolicy(
+    {
+      width: 1080,
+      height: 1920,
+      avgLuminanceY: 110,
+      luminanceSpread: 120,
+      edgeDensityScore: 18,
+      blackBorderRatio: 0,
+      fragmentedCellCount: 15,
+      cellMeanVariance: 1850,
+    },
+    { targetAspectRatio: '9:16', isDarkNightMood: false }
+  );
+  assert.equal(mosaicReject.passed, false);
+  assert.ok(mosaicReject.reasons.some((r) => /mosaic|moodboard/i.test(r)));
 });
 
 test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps, 48kHz/160k AAC, start_time 0.000s, 54-60s duration, B-roll dark grade)', async () => {
@@ -541,8 +643,126 @@ test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps
     const injectedOnce = injectGlobalStyleIntoVisualPrompt('developer desk', globalStyle);
     const injectedTwice = injectGlobalStyleIntoVisualPrompt(injectedOnce, globalStyle);
     assert.equal(injectedOnce, injectedTwice);
+    assert.ok(injectedOnce.split(/\s+/).filter(Boolean).length <= 60);
+    assert.equal(injectedOnce.includes('[Global Style Lock:'), false);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     if (prevEleven !== undefined) process.env.ELEVENLABS_API_KEY = prevEleven;
   }
+});
+
+test('7. v4 Story Bible locks character, vehicle, cohesive stylized art direction, and strips collage/text triggers', async () => {
+  const rabbitPrompt =
+    'Create a 60-second 9:16 story about one small white fluffy rabbit wearing a yellow raincoat driving a vintage shiny red open-top convertible car down a sunlit coastal road.';
+
+  const styleCheck = resolveCohesiveStoryVisualStyle({ prompt: rabbitPrompt });
+  assert.equal(styleCheck.is_stylized_fiction, true);
+  assert.equal(
+    styleCheck.canonical_visual_style,
+    'stylized 3D animated film still, Pixar-inspired lighting, clean depth of field'
+  );
+
+  const orchestration = await runOrchestrationReasoning({
+    title: 'Sunny Coast Rabbit Roadtrip',
+    prompt: rabbitPrompt,
+    formatType: 'short_form',
+    targetDurationSec: 60,
+    aspectRatio: '9:16',
+    visualStyle: styleCheck.canonical_visual_style,
+    targetPlatform: 'YouTube Shorts',
+    sceneCountToGenerate: 9,
+    skipLiveApis: true,
+  });
+
+  const { story_bible, global_style, scenes } = orchestration.payload;
+  assert.equal(story_bible.is_stylized_fiction, true);
+  assert.equal(story_bible.vehicleFamily, 'car');
+  assert.ok(story_bible.protagonist.toLowerCase().includes('rabbit'));
+  assert.ok(story_bible.protagonist.toLowerCase().includes('yellow raincoat'));
+  assert.ok(story_bible.primary_vehicle.toLowerCase().includes('convertible'));
+  assert.equal(global_style.is_stylized_fiction, true);
+  assert.ok(ANTI_COLLAGE_NEGATIVE_PROMPT.includes('collage'));
+  assert.ok(ANTI_COLLAGE_NEGATIVE_PROMPT.includes('watermark'));
+
+  for (const scene of scenes) {
+    const words = scene.visual_prompt.split(/\s+/).filter(Boolean);
+    assert.ok(
+      words.length <= 60,
+      `Scene ${scene.sceneNumber} visual_prompt exceeded 60 words (${words.length}): "${scene.visual_prompt}"`
+    );
+    assert.ok(
+      scene.visual_prompt.toLowerCase().includes('rabbit'),
+      `Scene ${scene.sceneNumber} lost canonical protagonist: "${scene.visual_prompt}"`
+    );
+    assert.ok(
+      scene.visual_prompt.toLowerCase().includes('convertible'),
+      `Scene ${scene.sceneNumber} lost canonical convertible car: "${scene.visual_prompt}"`
+    );
+    assert.equal(
+      /\b(bike|bicycle|handlebars|collage|montage|storyboard|newspaper|posters|billboard)\b/i.test(
+        scene.visual_prompt
+      ),
+      false,
+      `Forbidden trigger/conflict word leaked into scene ${scene.sceneNumber}: "${scene.visual_prompt}"`
+    );
+  }
+
+  // Test post-generation continuity validator directly on a buggy draft with bike drift, duplicated saluting, and quoted signs
+  const brokenScenes = [
+    {
+      sceneNumber: 1,
+      narration: 'The traveler salutes a tall sign at the corner.',
+      visual_prompt:
+        'A collage storyboard of a rabbit saluting a bright billboard reading "SLOW DOWN" next to newspaper posters',
+      visualDescription:
+        'saluting a tall street sign reading "SLOW DOWN" in front of collage of posters',
+      cameraMovement: 'Slow Dolly In',
+      must_match_lighting: 'warm morning sunlight',
+    },
+    {
+      sceneNumber: 2,
+      narration: 'The traveler salutes again while holding the bicycle handlebars tightly.',
+      visual_prompt:
+        'Multiple frames of the rabbit saluting while gripping his red bicycle handlebars on the road',
+      visualDescription: 'saluting while pedaling the red bike with gleaming handlebars',
+      cameraMovement: 'Smooth Tracking Shot',
+      must_match_lighting: 'warm morning sunlight',
+    },
+  ];
+
+  const repaired = validateStoryContinuityAndRepair({
+    scenes: brokenScenes,
+    storyBible: story_bible,
+    globalStyle: global_style,
+  });
+
+  assert.ok(repaired.repairsMade.length >= 2, `Expected vehicle + duplicate-beat repairs, got ${JSON.stringify(repaired.repairsMade)}`);
+  assert.equal(/\b(bike|bicycle|handlebars|pedaling)\b/i.test(repaired.scenes[1].narration), false);
+  assert.equal(/\b(bike|bicycle|handlebars|collage|newspaper|posters)\b/i.test(repaired.scenes[1].visual_prompt), false);
+  assert.equal(/SLOW DOWN|collage|storyboard|multiple/i.test(repaired.scenes[0].visual_prompt), false);
+  assert.equal(/\bsalut/i.test(repaired.scenes[1].visualDescription || ''), false);
+  assert.ok(repaired.scenes[0].visual_prompt.toLowerCase().includes('exactly one small white fluffy rabbit'));
+  assert.ok(repaired.scenes[0].visual_prompt.toLowerCase().includes('only one'));
+
+  const strippedTriggerText = stripCollageAndTextTriggers(
+    'Storyboard collage of posters and "SLOW DOWN" signs in multiple newspaper panels'
+  );
+  assert.equal(/\b(collage|storyboard|posters|signs|multiple|newspaper)\b/i.test(strippedTriggerText), false);
+  assert.equal(strippedTriggerText.includes('SLOW DOWN'), false);
+
+  const builtSingleShot = buildSingleShotVisualPrompt({
+    shotFraming: 'Low-angle three-quarter shot',
+    action: 'steering smoothly along cliffside road past wildflowers',
+    storyBible: story_bible,
+    globalStyle: global_style,
+  });
+  assert.ok(builtSingleShot.split(/\s+/).filter(Boolean).length <= 58);
+
+  const retryPrompt = simplifyVisualPromptForRetry({
+    rawPrompt: repaired.scenes[0].visual_prompt,
+    storyBible: story_bible,
+    globalStyle: global_style,
+  });
+  assert.ok(retryPrompt.split(/\s+/).filter(Boolean).length <= 48);
+  assert.ok(retryPrompt.toLowerCase().includes('single unified full-frame'));
 });

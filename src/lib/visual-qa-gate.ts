@@ -15,6 +15,11 @@ export interface VisualFrameMetrics {
   edgeDensityScore: number;
   blackBorderRatio: number;
   recommendedCropFilter?: string;
+  horizontalSeamCount?: number;
+  verticalSeamCount?: number;
+  fragmentedCellCount?: number;
+  cellMeanVariance?: number;
+  upperOverlayContrastScore?: number;
 }
 
 export interface VisualQaPolicy {
@@ -108,11 +113,321 @@ export function evaluateVisualMetricsAgainstPolicy(
     }
   }
 
+  // Multi-panel grid / collage / moodboard / floating upper-frame overlay checks
+  const hSeams = metrics.horizontalSeamCount ?? 0;
+  const vSeams = metrics.verticalSeamCount ?? 0;
+  if (hSeams >= 1 && vSeams >= 1) {
+    reasons.push(
+      `Multi-panel collage/grid detected (${hSeams} horizontal x ${vSeams} vertical grid seams).`
+    );
+  } else if (hSeams >= 2 || vSeams >= 2) {
+    reasons.push(
+      `Multi-panel split-screen collage seams detected (h=${hSeams}, v=${vSeams}).`
+    );
+  }
+
+  if (
+    (metrics.fragmentedCellCount ?? 0) >= 14 &&
+    (metrics.cellMeanVariance ?? 0) >= 1400
+  ) {
+    reasons.push(
+      `Moodboard/poster mosaic fragmentation detected across 4x4 scan (${metrics.fragmentedCellCount}/16 fragmented cells, var=${Math.round(
+        metrics.cellMeanVariance ?? 0
+      )}).`
+    );
+  }
+
+  if ((metrics.upperOverlayContrastScore ?? 0) >= 1.0) {
+    reasons.push(
+      `Floating logo/sticker or text banner overlay detected in upper frame (score=${(
+        metrics.upperOverlayContrastScore ?? 0
+      ).toFixed(2)}).`
+    );
+  }
+
   return {
     passed: reasons.length === 0,
     reasons,
     metrics,
     autoCropFilter,
+  };
+}
+
+/**
+ * Pure 256x256 grayscale pixel scanner that detects:
+ * 1) Strong continuous horizontal/vertical collage & grid seams
+ * 2) 4x4 high-entropy moodboard/mosaic block fragmentation
+ * 3) Isolated high-contrast floating sticker/logo/text badges in the upper frame
+ */
+export function detectCollageGridAndOverlayMetrics(
+  pixels: Buffer,
+  width = 256,
+  height = 256
+): {
+  horizontalSeamCount: number;
+  verticalSeamCount: number;
+  fragmentedCellCount: number;
+  cellMeanVariance: number;
+  upperOverlayContrastScore: number;
+} {
+  if (!pixels || pixels.byteLength < width * height) {
+    return {
+      horizontalSeamCount: 0,
+      verticalSeamCount: 0,
+      fragmentedCellCount: 0,
+      cellMeanVariance: 0,
+      upperOverlayContrastScore: 0,
+    };
+  }
+
+  const at = (x: number, y: number) => pixels[y * width + x];
+
+  // 1. Scan interior horizontal & vertical rows/cols for straight full-span panel boundaries
+  const rowMean = new Float32Array(height);
+  const rowStd = new Float32Array(height);
+  const rowStep = new Float32Array(height);
+  const rowEdgeFrac = new Float32Array(height);
+  const rowStartFrac = new Float32Array(height);
+  const rowEndFrac = new Float32Array(height);
+
+  const rowStartLimit = Math.floor(width * 0.18);
+  const rowEndLimit = Math.floor(width * 0.82);
+
+  for (let y = 1; y < height; y++) {
+    let sum = 0;
+    let sumSq = 0;
+    let stepSum = 0;
+    let edgeHits = 0;
+    let startHits = 0;
+    let startTotal = 0;
+    let endHits = 0;
+    let endTotal = 0;
+    for (let x = 8; x < width - 8; x++) {
+      const v = at(x, y);
+      const prev = at(x, y - 1);
+      const d = Math.abs(v - prev);
+      sum += v;
+      sumSq += v * v;
+      stepSum += d;
+      if (d >= 18) edgeHits++;
+      if (x < rowStartLimit) {
+        startTotal++;
+        if (d >= 16) startHits++;
+      } else if (x >= rowEndLimit) {
+        endTotal++;
+        if (d >= 16) endHits++;
+      }
+    }
+    const span = width - 16;
+    const mean = sum / span;
+    rowMean[y] = mean;
+    rowStd[y] = Math.sqrt(Math.max(0, sumSq / span - mean * mean));
+    rowStep[y] = stepSum / span;
+    rowEdgeFrac[y] = edgeHits / span;
+    rowStartFrac[y] = startHits / Math.max(1, startTotal);
+    rowEndFrac[y] = endHits / Math.max(1, endTotal);
+  }
+
+  const colMean = new Float32Array(width);
+  const colStd = new Float32Array(width);
+  const colStep = new Float32Array(width);
+  const colEdgeFrac = new Float32Array(width);
+  const colStartFrac = new Float32Array(width);
+  const colEndFrac = new Float32Array(width);
+
+  const colStartLimit = Math.floor(height * 0.18);
+  const colEndLimit = Math.floor(height * 0.82);
+
+  for (let x = 1; x < width; x++) {
+    let sum = 0;
+    let sumSq = 0;
+    let stepSum = 0;
+    let edgeHits = 0;
+    let startHits = 0;
+    let startTotal = 0;
+    let endHits = 0;
+    let endTotal = 0;
+    for (let y = 8; y < height - 8; y++) {
+      const v = at(x, y);
+      const prev = at(x - 1, y);
+      const d = Math.abs(v - prev);
+      sum += v;
+      sumSq += v * v;
+      stepSum += d;
+      if (d >= 18) edgeHits++;
+      if (y < colStartLimit) {
+        startTotal++;
+        if (d >= 16) startHits++;
+      } else if (y >= colEndLimit) {
+        endTotal++;
+        if (d >= 16) endHits++;
+      }
+    }
+    const span = height - 16;
+    const mean = sum / span;
+    colMean[x] = mean;
+    colStd[x] = Math.sqrt(Math.max(0, sumSq / span - mean * mean));
+    colStep[x] = stepSum / span;
+    colEdgeFrac[x] = edgeHits / span;
+    colStartFrac[x] = startHits / Math.max(1, startTotal);
+    colEndFrac[x] = endHits / Math.max(1, endTotal);
+  }
+
+  const countDedupedSeams = (
+    len: number,
+    stepArr: Float32Array,
+    fracArr: Float32Array,
+    startFracArr: Float32Array,
+    endFracArr: Float32Array,
+    stdArr: Float32Array,
+    meanArr: Float32Array
+  ): number => {
+    const minMargin = Math.round(len * 0.08);
+    const maxMargin = len - minMargin;
+    const hits: number[] = [];
+
+    for (let i = minMargin; i <= maxMargin; i++) {
+      const crossesBothHalves = startFracArr[i] >= 0.42 && endFracArr[i] >= 0.42;
+      if (!crossesBothHalves) continue;
+
+      // Local median background gradient over [i-6..i+6] excluding [i-1..i+1]
+      const neighbors: number[] = [];
+      for (let d = -6; d <= 6; d++) {
+        if (Math.abs(d) <= 1) continue;
+        const idx = i + d;
+        if (idx >= 1 && idx < len) neighbors.push(stepArr[idx]);
+      }
+      neighbors.sort((a, b) => a - b);
+      const localMed = neighbors[Math.floor(neighbors.length / 2)] || 1;
+
+      const isSharpStepSeam =
+        stepArr[i] >= 20 &&
+        fracArr[i] >= 0.66 &&
+        stepArr[i] >= Math.max(16, localMed * 2.35);
+
+      const isSolidGutterLine =
+        i >= 3 &&
+        stdArr[i] <= 6.5 &&
+        Math.abs(meanArr[i] - meanArr[i - 3]) >= 26 &&
+        fracArr[i] >= 0.84;
+
+      if (isSharpStepSeam || isSolidGutterLine) {
+        if (hits.length === 0 || i - hits[hits.length - 1] > 10) {
+          hits.push(i);
+        }
+      }
+    }
+    return hits.length;
+  };
+
+  const horizontalSeamCount = countDedupedSeams(
+    height,
+    rowStep,
+    rowEdgeFrac,
+    rowStartFrac,
+    rowEndFrac,
+    rowStd,
+    rowMean
+  );
+  const verticalSeamCount = countDedupedSeams(
+    width,
+    colStep,
+    colEdgeFrac,
+    colStartFrac,
+    colEndFrac,
+    colStd,
+    colMean
+  );
+
+  // 2. 4x4 grid cell scan for fragmented mosaic/moodboards
+  const cols = 4;
+  const rows = 4;
+  const cellW = Math.floor(width / cols);
+  const cellH = Math.floor(height / rows);
+  const cellMeans: number[] = [];
+  let fragmentedCellCount = 0;
+
+  for (let cy = 0; cy < rows; cy++) {
+    for (let cx = 0; cx < cols; cx++) {
+      let sum = 0;
+      let sumSq = 0;
+      let gradSum = 0;
+      let n = 0;
+      const x0 = cx * cellW;
+      const y0 = cy * cellH;
+      for (let y = y0; y < y0 + cellH - 1; y++) {
+        for (let x = x0; x < x0 + cellW - 1; x++) {
+          const v = at(x, y);
+          sum += v;
+          sumSq += v * v;
+          gradSum += (Math.abs(at(x + 1, y) - v) + Math.abs(at(x, y + 1) - v)) * 0.5;
+          n++;
+        }
+      }
+      const mean = sum / Math.max(1, n);
+      const std = Math.sqrt(Math.max(0, sumSq / Math.max(1, n) - mean * mean));
+      const edgeDensity = gradSum / Math.max(1, n);
+      cellMeans.push(mean);
+      if (edgeDensity >= 18 && std >= 28) {
+        fragmentedCellCount++;
+      }
+    }
+  }
+
+  const grandMean = cellMeans.reduce((a, b) => a + b, 0) / Math.max(1, cellMeans.length);
+  const cellMeanVariance =
+    cellMeans.reduce((acc, m) => acc + (m - grandMean) * (m - grandMean), 0) /
+    Math.max(1, cellMeans.length);
+
+  // 3. Upper-frame floating sticker / logo / text banner detector (top 22% excluding outer edges)
+  let upperOverlayContrastScore = 0;
+  const topY0 = 8;
+  const topY1 = Math.floor(height * 0.22);
+  const tileW = 36;
+  for (let tx = 12; tx <= width - 12 - tileW; tx += 18) {
+    let highStrokeRows = 0;
+    let totalBoxPixels = 0;
+    let boxSum = 0;
+    let boxSumSq = 0;
+    for (let y = topY0; y < topY1; y++) {
+      let rowTransitions = 0;
+      for (let x = tx + 1; x < tx + tileW; x++) {
+        const v = at(x, y);
+        const prev = at(x - 1, y);
+        boxSum += v;
+        boxSumSq += v * v;
+        totalBoxPixels++;
+        if (Math.abs(v - prev) >= 34) rowTransitions++;
+      }
+      if (rowTransitions >= 8) highStrokeRows++;
+    }
+
+    // Compare box perimeter contrast vs surrounding smooth padding
+    if (highStrokeRows >= 7) {
+      let surroundStep = 0;
+      let surroundCount = 0;
+      const sx0 = Math.max(4, tx - 8);
+      const sx1 = Math.min(width - 5, tx + tileW + 8);
+      for (let x = sx0; x < sx1; x++) {
+        surroundStep += Math.abs(at(x, topY0 - 3) - at(x, topY0 - 2));
+        surroundStep += Math.abs(at(x, topY1 + 2) - at(x, topY1 + 3));
+        surroundCount += 2;
+      }
+      const avgSurroundStep = surroundStep / Math.max(1, surroundCount);
+      const boxMean = boxSum / Math.max(1, totalBoxPixels);
+      const boxStd = Math.sqrt(Math.max(0, boxSumSq / Math.max(1, totalBoxPixels) - boxMean * boxMean));
+      if (avgSurroundStep <= 7.5 && (Math.abs(boxMean - grandMean) >= 24 || boxStd >= 48)) {
+        upperOverlayContrastScore = Math.max(upperOverlayContrastScore, highStrokeRows / 7);
+      }
+    }
+  }
+
+  return {
+    horizontalSeamCount,
+    verticalSeamCount,
+    fragmentedCellCount,
+    cellMeanVariance,
+    upperOverlayContrastScore,
   };
 }
 
@@ -321,6 +636,40 @@ export async function inspectVisualAssetQuality(params: {
     }
   }
 
+  // Run fast 256x256 raw grayscale collage/grid seam + 4x4 fragmentation + upper overlay scan
+  let collageMetrics = {
+    horizontalSeamCount: 0,
+    verticalSeamCount: 0,
+    fragmentedCellCount: 0,
+    cellMeanVariance: 0,
+    upperOverlayContrastScore: 0,
+  };
+  try {
+    const { stdout: rawGray } = await execFileAsync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        params.filePath,
+        '-vframes',
+        '1',
+        '-vf',
+        'scale=256:256:flags=area,format=gray',
+        '-f',
+        'rawvideo',
+        'pipe:1',
+      ],
+      { timeout: 8000, encoding: 'buffer', maxBuffer: 512 * 1024 }
+    );
+    if (Buffer.isBuffer(rawGray) && rawGray.byteLength >= 256 * 256) {
+      collageMetrics = detectCollageGridAndOverlayMetrics(rawGray, 256, 256);
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+
   return evaluateVisualMetricsAgainstPolicy(
     {
       width,
@@ -330,6 +679,7 @@ export async function inspectVisualAssetQuality(params: {
       edgeDensityScore,
       blackBorderRatio,
       recommendedCropFilter,
+      ...collageMetrics,
     },
     {
       targetAspectRatio: params.targetAspectRatio,

@@ -28,17 +28,24 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   type GlobalStyleBible,
+  type StoryBible,
+  ANTI_COLLAGE_NEGATIVE_PROMPT,
   buildGlobalStyleBible,
+  buildSingleShotVisualPrompt,
   calculateTargetWordRange,
   detectVisualMetaphorRequirement,
   evaluateStockMetadataRelevance,
+  extractCanonicalStoryBible,
   extractCleanStockQuery,
   injectGlobalStyleIntoVisualPrompt,
   repairOrRegenerateSceneNarration,
   rewriteAndValidateNarrationNaturalness,
   sanitizeNarrationForTts,
+  simplifyVisualPromptForRetry,
   splitTextIntoSubtitlePhrases,
+  stripCollageAndTextTriggers,
   validateCompleteNarrationSentence,
+  validateStoryContinuityAndRepair,
 } from './script-sanitizer-and-bible.ts';
 import { inspectVisualAssetQuality } from './visual-qa-gate.ts';
 import {
@@ -59,6 +66,7 @@ export { unifiedProviderRegistry };
 
 export interface GeneratedStoryboardPayload {
   global_style: GlobalStyleBible;
+  story_bible: StoryBible;
   creativeBrief: {
     objective: string;
     targetAudience: string;
@@ -85,6 +93,7 @@ export interface GeneratedStoryboardPayload {
     narrationText: string;
     audio_cue: string;
     visual_prompt: string;
+    negative_prompt: string;
     stock_query: string;
     must_match_lighting: string;
     visualDescription: string;
@@ -164,9 +173,20 @@ export async function runOrchestrationReasoning(params: {
     aspectRatio: params.aspectRatio,
   });
 
+  const baseStoryBible = extractCanonicalStoryBible({
+    prompt: params.prompt,
+    title: params.title,
+    visualStyle: params.visualStyle,
+    globalStyle: baseGlobalStyle,
+  });
+
   const normalizeAndRepairLlmPayload = (
     raw: Record<string, unknown>
-  ): { payload: GeneratedStoryboardPayload; invalidCount: number } => {
+  ): {
+    payload: GeneratedStoryboardPayload;
+    invalidCount: number;
+    continuityRepairCount: number;
+  } => {
     const rawGlobal = (raw.global_style || {}) as Partial<GlobalStyleBible>;
     const globalStyle = buildGlobalStyleBible({
       prompt: params.prompt,
@@ -175,11 +195,19 @@ export async function runOrchestrationReasoning(params: {
       aspectRatio: params.aspectRatio,
       llmGlobalStyle: rawGlobal,
     });
+    const rawBible = (raw.story_bible || {}) as Partial<StoryBible>;
+    const storyBible = extractCanonicalStoryBible({
+      prompt: params.prompt,
+      title: params.title,
+      visualStyle: params.visualStyle,
+      globalStyle,
+      llmStoryBible: rawBible,
+    });
 
     const rawScenes = Array.isArray(raw.scenes) ? (raw.scenes as Array<Record<string, unknown>>) : [];
     let invalidCount = 0;
 
-    const normalizedScenes: GeneratedStoryboardPayload['scenes'] = rawScenes.map((sc, idx) => {
+    const draftScenes: GeneratedStoryboardPayload['scenes'] = rawScenes.map((sc, idx) => {
       const sceneNum = Number(sc.sceneNumber || idx + 1);
       const rawSpoken = String(sc.narration ?? sc.narrationText ?? '').trim();
       const preCheck = rewriteAndValidateNarrationNaturalness(rawSpoken);
@@ -198,25 +226,26 @@ export async function runOrchestrationReasoning(params: {
       const mustMatchLighting =
         String(sc.must_match_lighting || '').trim() ||
         `${globalStyle.time_of_day}, ${globalStyle.palette}`;
-      const rawVisualPrompt = String(
-        sc.visual_prompt || sc.imagePrompt || sc.visualDescription || params.prompt
-      ).trim();
-      const lockedVisualPrompt = injectGlobalStyleIntoVisualPrompt(
-        rawVisualPrompt,
-        globalStyle,
-        mustMatchLighting
+      const rawVisualPrompt = stripCollageAndTextTriggers(
+        String(sc.visual_prompt || sc.imagePrompt || sc.visualDescription || params.prompt).trim()
       );
-      const rawStockQuery = String(sc.stock_query || rawVisualPrompt).trim();
-      const stockQuery = extractCleanStockQuery(rawStockQuery, globalStyle);
       const cameraMovement = String(sc.cameraMovement || 'Slow Dolly In').trim();
-      const videoPrompt = injectGlobalStyleIntoVisualPrompt(
-        String(sc.video_prompt || sc.videoPrompt || `${rawVisualPrompt}. ${cameraMovement}`),
-        globalStyle,
-        mustMatchLighting
-      );
       const requiresAiVisualMetaphor =
+        storyBible.is_stylized_fiction ||
         Boolean(sc.requires_ai_visual || sc.requiresAiVisualMetaphor) ||
         detectVisualMetaphorRequirement(rawVisualPrompt, repaired.narration);
+
+      const singleShotPrompt = buildSingleShotVisualPrompt({
+        rawDescription: rawVisualPrompt,
+        lighting: mustMatchLighting,
+        artStyle: storyBible.canonical_visual_style,
+        storyBible,
+        globalStyle,
+      });
+      const stockQuery = extractCleanStockQuery(
+        String(sc.stock_query || rawVisualPrompt).trim(),
+        globalStyle
+      );
 
       return {
         sceneNumber: sceneNum,
@@ -225,12 +254,13 @@ export async function runOrchestrationReasoning(params: {
         narration: repaired.narration,
         narrationText: repaired.narration,
         audio_cue: audioCue,
-        visual_prompt: lockedVisualPrompt,
+        visual_prompt: singleShotPrompt,
+        negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
         stock_query: stockQuery,
         must_match_lighting: mustMatchLighting,
         visualDescription: String(sc.visualDescription || rawVisualPrompt),
-        imagePrompt: lockedVisualPrompt,
-        videoPrompt,
+        imagePrompt: singleShotPrompt,
+        videoPrompt: `${singleShotPrompt}. ${cameraMovement}`,
         cameraMovement,
         lightingNotes: mustMatchLighting,
         transitionType: String(sc.transitionType || 'Cross Dissolve'),
@@ -244,6 +274,18 @@ export async function runOrchestrationReasoning(params: {
       };
     });
 
+    const continuityChecked = validateStoryContinuityAndRepair({
+      scenes: draftScenes,
+      storyBible,
+      globalStyle,
+    });
+    const normalizedScenes = continuityChecked.scenes.map((sc) => ({
+      ...sc,
+      narrationText: sc.narration,
+      imagePrompt: sc.visual_prompt,
+      videoPrompt: `${sc.visual_prompt}. ${sc.cameraMovement}`,
+    }));
+
     const rawScript = (raw.script || {}) as Record<string, unknown>;
     const cleanHook =
       sanitizeNarrationForTts(String(rawScript.hookText || '')) ||
@@ -255,11 +297,33 @@ export async function runOrchestrationReasoning(params: {
 
     const creativeBrief = (raw.creativeBrief || {}) as GeneratedStoryboardPayload['creativeBrief'];
     const storyboard = (raw.storyboard || {}) as GeneratedStoryboardPayload['storyboard'];
+    const derivedCharacterBible = [
+      ...(storyBible.protagonist
+        ? [
+            {
+              name: storyBible.protagonistKeyNoun || 'Lead Protagonist',
+              role: 'Protagonist (Locked Across All Scenes)',
+              visualTraits: `${storyBible.protagonist} · Style: ${storyBible.canonical_visual_style}`,
+            },
+          ]
+        : []),
+      ...(storyBible.primary_vehicle && storyBible.primary_vehicle !== 'none'
+        ? [
+            {
+              name: storyBible.primary_vehicle,
+              role: 'Canonical Primary Vehicle',
+              visualTraits: `Strictly locked to ${storyBible.primary_vehicle} (${storyBible.vehicleFamily})`,
+            },
+          ]
+        : []),
+    ];
 
     return {
       invalidCount,
+      continuityRepairCount: continuityChecked.repairsMade.length,
       payload: {
         global_style: globalStyle,
+        story_bible: storyBible,
         creativeBrief: {
           objective:
             creativeBrief.objective ||
@@ -270,7 +334,7 @@ export async function runOrchestrationReasoning(params: {
           toneAndPacing:
             creativeBrief.toneAndPacing ||
             `Audio-driven pacing (${wordBudget.minTotalWords}-${wordBudget.maxTotalWords} spoken words total) with 0.35s breathing room per cut.`,
-          visualMotif: creativeBrief.visualMotif || globalStyle.setting_world,
+          visualMotif: storyBible.setting || creativeBrief.visualMotif || globalStyle.setting_world,
           colorGrading: creativeBrief.colorGrading || globalStyle.palette,
         },
         script: {
@@ -284,13 +348,14 @@ export async function runOrchestrationReasoning(params: {
         storyboard: {
           styleGuide:
             storyboard.styleGuide ||
-            `${globalStyle.time_of_day} · ${globalStyle.palette} · ${globalStyle.camera_style}`,
+            `${storyBible.canonical_visual_style} · ${globalStyle.time_of_day} · ${globalStyle.palette}`,
           continuityRules:
             storyboard.continuityRules ||
-            `${globalStyle.setting_world}. ${globalStyle.negative_rules}`,
-          characterBible: Array.isArray(storyboard.characterBible)
-            ? storyboard.characterBible
-            : [],
+            `Protagonist: ${storyBible.protagonist || 'Subject'}. Vehicle: ${storyBible.primary_vehicle}. Setting: ${storyBible.setting}. ${globalStyle.negative_rules}`,
+          characterBible:
+            Array.isArray(storyboard.characterBible) && storyboard.characterBible.length > 0
+              ? storyboard.characterBible
+              : derivedCharacterBible,
         },
         scenes: normalizedScenes,
       },
@@ -301,12 +366,12 @@ export async function runOrchestrationReasoning(params: {
     const cleanSubject = sanitizeNarrationForTts(params.title) || 'This craft';
     const shortSubject = cleanSubject.split(/\s+/).slice(0, 4).join(' ');
     const shotAngles = [
-      'close-up perspective over workspace',
-      'medium three-quarter subject shot',
-      'wide room framing showing environment',
-      'detail macro shot of hands and tools',
-      'low-angle atmospheric framing',
-      'over-the-shoulder view of focused work',
+      'Medium wide eye-level shot',
+      'Over-the-shoulder close tracking shot',
+      'Low-angle three-quarter front shot',
+      'Wide scenic establishing shot',
+      'Close-up tactile detail shot',
+      'Medium side profile tracking shot',
     ];
     const cameras = [
       'Slow Dolly In',
@@ -323,12 +388,27 @@ export async function runOrchestrationReasoning(params: {
       'gentle lo-fi keys, light instrumental swell',
     ];
 
-    const scenes: GeneratedStoryboardPayload['scenes'] = Array.from(
+    const sceneActions = [
+      'starting steadily on the open route ahead',
+      'checking details calmly before accelerating forward',
+      'navigating around a gentle tree-lined bend',
+      'pausing near a quiet overlook in warm light',
+      'adjusting grip while keeping an even pace',
+      'moving smoothly along a calm unobstructed stretch',
+      'focusing ahead as the surrounding light shifts',
+      'gliding past open scenery with steady poise',
+      'approaching the sunlit ridge with confident control',
+      'finishing cleanly on a bright open horizon',
+    ];
+
+    const rawDraftScenes: GeneratedStoryboardPayload['scenes'] = Array.from(
       { length: params.sceneCountToGenerate },
       (_, idx) => {
         const num = idx + 1;
         const angleCue = shotAngles[idx % shotAngles.length];
-        const lightCue = baseGlobalStyle.palette;
+        const lightCue = baseGlobalStyle.is_dark_night_mood
+          ? 'warm tungsten night light'
+          : 'soft natural golden light';
         const narrationTemplates = [
           `${shortSubject} starts when every distraction fades, and your real work begins.`,
           `Most people chase busy habits all week, yet miss what steady execution truly demands.`,
@@ -349,19 +429,21 @@ export async function runOrchestrationReasoning(params: {
           topicTitle: cleanSubject,
         });
 
-        const concreteVisual = `${angleCue} showing ${cleanSubject} in ${baseGlobalStyle.setting_world}, beat ${num}, ${params.visualStyle}`;
-        const lockedVisual = injectGlobalStyleIntoVisualPrompt(
-          concreteVisual,
-          baseGlobalStyle,
-          `${baseGlobalStyle.time_of_day}, ${lightCue}`
-        );
-        const videoPrompt = injectGlobalStyleIntoVisualPrompt(
-          `${cameras[idx % cameras.length]} across ${angleCue} in ${baseGlobalStyle.setting_world}`,
-          baseGlobalStyle,
-          `${baseGlobalStyle.time_of_day}, ${lightCue}`
-        );
+        const actionText = sceneActions[idx % sceneActions.length];
+        const singleShot = buildSingleShotVisualPrompt({
+          shotFraming: angleCue,
+          subject: baseStoryBible.protagonist
+            ? `exactly ${baseStoryBible.protagonist}`
+            : cleanSubject,
+          action: actionText,
+          setting: baseStoryBible.setting,
+          lighting: lightCue,
+          artStyle: baseStoryBible.canonical_visual_style,
+          storyBible: baseStoryBible,
+          globalStyle: baseGlobalStyle,
+        });
         const stockQuery = extractCleanStockQuery(
-          `${cleanSubject} ${angleCue} ${baseGlobalStyle.setting_world}`,
+          `${cleanSubject} ${actionText} ${baseStoryBible.setting}`,
           baseGlobalStyle
         );
 
@@ -373,12 +455,13 @@ export async function runOrchestrationReasoning(params: {
           narration: repaired.narration,
           narrationText: repaired.narration,
           audio_cue: audioCues[idx % audioCues.length],
-          visual_prompt: lockedVisual,
+          visual_prompt: singleShot,
+          negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
           stock_query: stockQuery,
           must_match_lighting: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
-          visualDescription: `${concreteVisual} (${baseGlobalStyle.time_of_day})`,
-          imagePrompt: lockedVisual,
-          videoPrompt,
+          visualDescription: `${angleCue} showing ${baseStoryBible.protagonist || cleanSubject} ${actionText}`,
+          imagePrompt: singleShot,
+          videoPrompt: `${singleShot}. ${cameras[idx % cameras.length]}`,
           cameraMovement: cameras[idx % cameras.length],
           lightingNotes: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
           transitionType: transitions[idx % transitions.length],
@@ -386,21 +469,33 @@ export async function runOrchestrationReasoning(params: {
             num === 1
               ? cleanSubject.split(/\s+/).slice(0, 4).join(' ').toUpperCase()
               : `STEP ${String(num).padStart(2, '0')}`,
-          requiresAiVisualMetaphor: detectVisualMetaphorRequirement(
-            concreteVisual,
-            repaired.narration
-          ),
+          requiresAiVisualMetaphor:
+            baseStoryBible.is_stylized_fiction ||
+            detectVisualMetaphorRequirement(singleShot, repaired.narration),
         };
       }
     );
 
+    const validated = validateStoryContinuityAndRepair({
+      scenes: rawDraftScenes,
+      storyBible: baseStoryBible,
+      globalStyle: baseGlobalStyle,
+    });
+    const scenes = validated.scenes.map((sc) => ({
+      ...sc,
+      narrationText: sc.narration,
+      imagePrompt: sc.visual_prompt,
+      videoPrompt: `${sc.visual_prompt}. ${sc.cameraMovement}`,
+    }));
+
     return {
       global_style: baseGlobalStyle,
+      story_bible: baseStoryBible,
       creativeBrief: {
         objective: `Produce an audio-driven ${params.targetDurationSec}s ${params.formatType.replace('_', '-')} production for ${params.targetPlatform}.`,
         targetAudience: 'Creators and viewers seeking cohesive, focused visual storytelling.',
         toneAndPacing: `Natural spoken cadence (${wordBudget.minTotalWords}-${wordBudget.maxTotalWords} words) with 0.35s breathing room per scene.`,
-        visualMotif: baseGlobalStyle.setting_world,
+        visualMotif: baseStoryBible.setting || baseGlobalStyle.setting_world,
         colorGrading: baseGlobalStyle.palette,
       },
       script: {
@@ -413,9 +508,17 @@ export async function runOrchestrationReasoning(params: {
         ],
       },
       storyboard: {
-        styleGuide: `${baseGlobalStyle.time_of_day} · ${baseGlobalStyle.palette} · ${baseGlobalStyle.camera_style}`,
-        continuityRules: `${baseGlobalStyle.setting_world}. ${baseGlobalStyle.negative_rules}`,
-        characterBible: [],
+        styleGuide: `${baseStoryBible.canonical_visual_style} · ${baseGlobalStyle.time_of_day} · ${baseGlobalStyle.palette}`,
+        continuityRules: `Protagonist: ${baseStoryBible.protagonist || 'Subject'}. Vehicle: ${baseStoryBible.primary_vehicle}. ${baseGlobalStyle.negative_rules}`,
+        characterBible: baseStoryBible.protagonist
+          ? [
+              {
+                name: baseStoryBible.protagonistKeyNoun || 'Lead Protagonist',
+                role: 'Protagonist (Locked Across All Scenes)',
+                visualTraits: `${baseStoryBible.protagonist} · ${baseStoryBible.canonical_visual_style}`,
+              },
+            ]
+          : [],
       },
       scenes,
     };
@@ -452,22 +555,24 @@ export async function runOrchestrationReasoning(params: {
                   content:
                     'You are StoryFrame AI Multi-Agent Orchestrator. Output ONLY strict valid JSON with keys:\n' +
                     '- global_style: {time_of_day, palette, setting_world, camera_style, negative_rules}\n' +
+                    '- story_bible: {protagonist, primary_vehicle, setting, canonical_visual_style}\n' +
                     '- creativeBrief: {objective, targetAudience, toneAndPacing, visualMotif, colorGrading}\n' +
                     '- script: {hookText, fullNarration, callToAction, alternativeHooks: string[]}\n' +
                     '- storyboard: {styleGuide, continuityRules, characterBible: [{name, role, visualTraits}]}\n' +
                     '- scenes: [{sceneNumber, chapterTitle, title, narration, audio_cue, visual_prompt, stock_query, must_match_lighting, video_prompt, cameraMovement, transitionType, textOverlay, requires_ai_visual}]\n\n' +
                     'STRICT RULES FOR EVERY SCENE:\n' +
-                    '1) "narration" MUST read like natural spoken human storytelling — NOT literal visual descriptions or padded filler. Keep short punchy lines short; NEVER end any sentence with forced filler adverbs ("deeply", "silently", "brightly", "softly", "still", "above", "tonight").\n' +
-                    '2) ZERO meta/camera/style words inside "narration": NEVER mention "the camera", "pulls away", "morphs into", "warm amber", "navy", "final loop", "frame", "scene", or "visual". Keep ALL camera, lighting, color-palette, and transition terms strictly inside visual_prompt and video_prompt.\n' +
-                    '3) ZERO brackets [...], ZERO parentheses (...), ZERO stage/music/SFX directions inside narration (put sound/music strictly in "audio_cue").\n' +
-                    '4) Ground "narration" in what real B-roll shows cleanly: NEVER promise unfilmable micro-actions ("the developer smiles", "pulses with hope", "rocket launches from tallest tower", "the empty street"). If a literal visual metaphor (e.g. code dissolving into a skyline) is required, set "requires_ai_visual": true.\n' +
-                    '5) "stock_query" MUST be 3-5 concrete filmable keywords matching time_of_day (never street signage, mall signs, storefront logos, or bright beige daytime offices for night scenes).\n' +
-                    `6) Total spoken words across ALL scenes MUST stay strictly between ${wordBudget.minTotalWords} and ${wordBudget.maxTotalWords} words (~${wordBudget.wordsPerScene} words/scene) so final duration lands tightly between ${wordBudget.minDurationSec}s and ${wordBudget.maxDurationSec}s.\n` +
-                    '7) Keep every textOverlay to max 4 uppercase words.',
+                    '1) Lock canonical story_bible FIRST: exact protagonist (e.g. "one small white fluffy rabbit wearing a yellow raincoat"), exact primary_vehicle (e.g. "vintage shiny red two-seat open-top convertible car", or "none"), single setting, and ONE cohesive art style across all scenes.\n' +
+                    '2) Every visual_prompt MUST be under 55 words describing ONE single continuous camera shot using "[shot framing + single subject + single concrete action + setting + lighting + one art style]". NEVER include words like "collage", "montage", "storyboard", "sequence", "multiple", "newspaper", "posters", "signs", "billboard", or quoted text.\n' +
+                    '3) NEVER contradict primary_vehicle (never mention bike/bicycle/handlebars when primary_vehicle is a car/convertible) and NEVER repeat the same core action/verb across consecutive scenes.\n' +
+                    '4) "narration" MUST read like natural spoken human storytelling — NOT literal visual descriptions or padded filler. Keep short punchy lines short; NEVER end any sentence with forced filler adverbs ("deeply", "silently", "brightly", "softly", "still", "above", "tonight").\n' +
+                    '5) ZERO meta/camera/style words inside "narration": NEVER mention "the camera", "pulls away", "morphs into", "warm amber", "navy", "final loop", "frame", "scene", or "visual".\n' +
+                    '6) ZERO brackets [...], ZERO parentheses (...), ZERO stage/music/SFX directions inside narration (put sound/music strictly in "audio_cue").\n' +
+                    `7) Total spoken words across ALL scenes MUST stay strictly between ${wordBudget.minTotalWords} and ${wordBudget.maxTotalWords} words (~${wordBudget.wordsPerScene} words/scene) so final duration lands between ${wordBudget.minDurationSec}s and ${wordBudget.maxDurationSec}s.\n` +
+                    '8) Keep every textOverlay to max 4 uppercase words.',
                 },
                 {
                   role: 'user',
-                  content: `Create a ${params.targetDurationSec}s ${params.formatType} (${params.aspectRatio}) video production plan for "${params.title}" targeting ${params.targetPlatform} in ${params.visualStyle} style. Brief: ${params.prompt}. Recommended baseline visual bible: ${JSON.stringify(baseGlobalStyle)}. Generate exactly ${params.sceneCountToGenerate} distinct scenes.${correctionHint}`,
+                  content: `Create a ${params.targetDurationSec}s ${params.formatType} (${params.aspectRatio}) video production plan for "${params.title}" targeting ${params.targetPlatform} in "${baseStoryBible.canonical_visual_style}" style. Brief: ${params.prompt}. Canonical Story Bible baseline: ${JSON.stringify(baseStoryBible)}. Global Visual Bible baseline: ${JSON.stringify(baseGlobalStyle)}. Generate exactly ${params.sceneCountToGenerate} distinct non-repeating scenes.${correctionHint}`,
                 },
               ],
             }),
@@ -496,9 +601,10 @@ export async function runOrchestrationReasoning(params: {
             if (
               attempt === 0 &&
               (normalized.invalidCount > Math.ceil(normalized.payload.scenes.length * 0.25) ||
+                normalized.continuityRepairCount > 2 ||
                 totalWords > wordBudget.maxTotalWords + 8)
             ) {
-              correctionHint = ` REJECTED PREVIOUS DRAFT: Keep total spoken narration strictly within ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords} words (got ${totalWords}), zero trailing filler adverbs (deeply/silently/brightly/softly/still/above/tonight), zero camera/palette meta words, and complete natural sentences.`;
+              correctionHint = ` REJECTED PREVIOUS DRAFT: Keep total spoken narration strictly within ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords} words (got ${totalWords}), zero contradicting vehicles, zero duplicate consecutive actions, zero trailing filler adverbs, zero camera/palette meta words, and short single-shot visual_prompts without collage/text triggers.`;
               continue;
             }
             return { payload: normalized.payload, modelUsed: modelId };
@@ -557,10 +663,78 @@ const SCENE_CAMERA_VARIATIONS = [
   'shallow depth-of-field subject focus',
 ];
 
+/**
+ * Optional lightweight Cloudflare Vision QA check on generated AI images
+ * to catch multi-panel grids, upper-frame stickers/logos, garbled signs, or duplicate heroes.
+ * Gracefully returns { passed: true } if Vision API is unconfigured or unavailable.
+ */
+async function checkImageWithVisionModel(params: {
+  dataUri: string;
+  protagonistHint?: string;
+}): Promise<{ passed: boolean; reason?: string }> {
+  const cfg = getServerEnvConfig();
+  if (
+    !cfg.cloudflare.workersAiConfigured ||
+    !cfg.cloudflare.apiToken ||
+    !cfg.cloudflare.accountId ||
+    !params.dataUri.startsWith('data:image/')
+  ) {
+    return { passed: true };
+  }
+  const m = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(params.dataUri);
+  if (!m) return { passed: true };
+
+  try {
+    const accountId = cfg.cloudflare.accountId.trim();
+    const apiToken = cfg.cloudflare.apiToken.trim();
+    const imgBytes = Array.from(Buffer.from(m[1].replace(/\s+/g, ''), 'base64'));
+    const res = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/llava-hf/llava-1.5-7b-hf`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(4500),
+        body: JSON.stringify({
+          image: imgBytes,
+          prompt: `Reply ONLY valid JSON: {"isCollageOrGrid": boolean, "hasFloatingLogoOrText": boolean, "hasDuplicateHero": boolean}. Is this image a multi-panel collage/grid, has floating sticker/logo/garbled text, or duplicates ${params.protagonistHint || 'the main hero'}?`,
+          max_tokens: 90,
+        }),
+      }
+    );
+    if (!res.ok) return { passed: true };
+    const json = await res.json().catch(() => null);
+    const rawDesc = String(json?.result?.description || json?.result?.response || '').trim();
+    const jsonMatch = rawDesc.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return { passed: true };
+    const verdict = JSON.parse(jsonMatch[0]) as {
+      isCollageOrGrid?: boolean;
+      hasFloatingLogoOrText?: boolean;
+      hasDuplicateHero?: boolean;
+    };
+    if (verdict.isCollageOrGrid) {
+      return { passed: false, reason: 'Vision QA flagged multi-panel collage/grid.' };
+    }
+    if (verdict.hasFloatingLogoOrText) {
+      return { passed: false, reason: 'Vision QA flagged floating logo, sticker overlay, or garbled text.' };
+    }
+    if (verdict.hasDuplicateHero) {
+      return { passed: false, reason: 'Vision QA flagged duplicate hero characters in frame.' };
+    }
+  } catch {
+    // Non-fatal pass-open when vision endpoint unavailable
+  }
+  return { passed: true };
+}
+
 async function runQaGateOnRemoteOrDataVisual(params: {
   sourceUrl: string;
   targetAspectRatio: string;
   globalStyle?: GlobalStyleBible | null;
+  storyBible?: StoryBible | null;
+  runVisionCheck?: boolean;
 }): Promise<{ passed: boolean; reasons: string[]; autoCropFilter?: string }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-visqa-'));
   try {
@@ -595,9 +769,31 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       targetAspectRatio: params.targetAspectRatio,
       globalStyle: params.globalStyle,
     });
+    if (!decision.passed) {
+      return {
+        passed: false,
+        reasons: decision.reasons,
+        autoCropFilter: decision.autoCropFilter,
+      };
+    }
+
+    if (params.runVisionCheck && params.sourceUrl.startsWith('data:image/')) {
+      const vision = await checkImageWithVisionModel({
+        dataUri: params.sourceUrl,
+        protagonistHint: params.storyBible?.protagonist,
+      });
+      if (!vision.passed) {
+        return {
+          passed: false,
+          reasons: [vision.reason || 'Vision QA flagged collage/overlay defect.'],
+          autoCropFilter: decision.autoCropFilter,
+        };
+      }
+    }
+
     return {
-      passed: decision.passed,
-      reasons: decision.reasons,
+      passed: true,
+      reasons: [],
       autoCropFilter: decision.autoCropFilter,
     };
   } catch {
@@ -666,6 +862,7 @@ async function tryPexelsImageCandidate(params: {
 async function tryLeonardoImageCandidate(params: {
   apiKey: string;
   prompt: string;
+  negativePrompt?: string;
   aspectRatio: string;
   excludeSet: Set<string>;
 }): Promise<string | null> {
@@ -685,7 +882,8 @@ async function tryLeonardoImageCandidate(params: {
     },
     signal: AbortSignal.timeout(9000),
     body: JSON.stringify({
-      prompt: params.prompt.slice(0, 900),
+      prompt: params.prompt.slice(0, 480),
+      negative_prompt: params.negativePrompt || ANTI_COLLAGE_NEGATIVE_PROMPT,
       width: dims.width,
       height: dims.height,
       num_images: 1,
@@ -726,8 +924,8 @@ async function tryLeonardoImageCandidate(params: {
 
 /**
  * Agent 5 — Real Image Generation via:
- * 1. Cloudflare Workers AI FREE tier (`@cf/black-forest-labs/flux-1-schnell` + SDXL fallback with unique per-call seeds)
- * 2. Leonardo AI (`LEONARDO_API_KEY`) & Pexels Editorial Photography (`PEXELS_API_KEY`) with deduplication
+ * 1. Cloudflare Workers AI FREE tier (`@cf/black-forest-labs/flux-1-schnell` + SDXL with negative_prompt + simplified retry)
+ * 2. Leonardo AI (`LEONARDO_API_KEY` with negative_prompt) & Pexels Editorial Photography (skipped for stylized fiction)
  * 3. Honest curated studio reference fallback (marked `isFallback: true`)
  */
 export async function generateSceneImageAsset(params: {
@@ -739,6 +937,7 @@ export async function generateSceneImageAsset(params: {
   seed?: number;
   excludeUrls?: string[];
   globalStyle?: GlobalStyleBible | null;
+  storyBible?: StoryBible | null;
   stockQuery?: string;
 }): Promise<{ imageUrl: string; providerUsed: string; modelUsed: string; latencyMs: number; isFallback?: boolean; qaNotes?: string }> {
   const start = Date.now();
@@ -752,12 +951,32 @@ export async function generateSceneImageAsset(params: {
     typeof params.seed === 'number' && Number.isFinite(params.seed)
       ? Math.max(1, Math.round(params.seed))
       : Math.floor(Math.random() * 2147483640) + 1 + sceneIdx * 97;
-  const framingCue = SCENE_CAMERA_VARIATIONS[sceneIdx % SCENE_CAMERA_VARIATIONS.length];
-  const basePrompt = params.globalStyle
-    ? injectGlobalStyleIntoVisualPrompt(params.prompt, params.globalStyle)
-    : params.prompt;
-  const enrichedPrompt = `${basePrompt.slice(0, 780)}, ${framingCue}, aspect ratio ${validRatio}, distinct clean single composition, no garbled text, no multi-monitor yellow collage, no foreign street signs or storefront logos`;
 
+  const framingCue = SCENE_CAMERA_VARIATIONS[sceneIdx % SCENE_CAMERA_VARIATIONS.length];
+  const concisePrompt = params.globalStyle
+    ? injectGlobalStyleIntoVisualPrompt(
+        params.prompt,
+        params.globalStyle,
+        framingCue,
+        params.storyBible
+      )
+    : buildSingleShotVisualPrompt({
+        shotFraming: framingCue,
+        rawDescription: params.prompt,
+        storyBible: params.storyBible,
+      });
+
+  const simplifiedRetryPrompt = simplifyVisualPromptForRetry({
+    rawPrompt: params.prompt,
+    storyBible: params.storyBible,
+    globalStyle: params.globalStyle,
+  });
+
+  const isStylizedStory = Boolean(
+    params.forceAiGeneration ||
+      params.storyBible?.is_stylized_fiction ||
+      params.globalStyle?.is_stylized_fiction
+  );
   const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
 
   const imageRun = await unifiedProviderRegistry.executeWithFailover<{
@@ -770,8 +989,9 @@ export async function generateSceneImageAsset(params: {
     {
       capability: 'image',
       aspectRatio: validRatio,
-      preferFast: params.forceAiGeneration ? false : params.preferFastStock,
-      preferredProvider: params.forceAiGeneration ? 'cloudflare_workers_ai' : undefined,
+      preferFast: isStylizedStory ? false : params.preferFastStock,
+      preferredProvider: isStylizedStory ? 'cloudflare_workers_ai' : undefined,
+      excludeProviders: isStylizedStory ? ['pexels_photo'] : undefined,
     },
     async (ctx) => {
       if (ctx.provider.id === 'cloudflare_workers_ai') {
@@ -783,6 +1003,7 @@ export async function generateSceneImageAsset(params: {
         const primaryModel = ctx.modelId || cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
 
         for (let attempt = 0; attempt < 2; attempt++) {
+          const promptForAttempt = attempt === 0 ? concisePrompt : simplifiedRetryPrompt;
           const cfRes = await fetch(
             `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${primaryModel}`,
             {
@@ -793,7 +1014,7 @@ export async function generateSceneImageAsset(params: {
               },
               signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
               body: JSON.stringify({
-                prompt: enrichedPrompt,
+                prompt: promptForAttempt,
                 steps: 4,
                 seed: randomSeed + attempt * 17,
               }),
@@ -821,13 +1042,18 @@ export async function generateSceneImageAsset(params: {
                 sourceUrl: candidateUri,
                 targetAspectRatio: validRatio,
                 globalStyle: params.globalStyle,
+                storyBible: params.storyBible,
+                runVisionCheck: true,
               });
               if (qa.passed) {
                 return {
                   imageUrl: candidateUri,
                   providerUsed: 'cloudflare_workers_ai',
                   modelUsed: primaryModel,
-                  qaNotes: 'Passed visual QA gate (sharpness, lighting, aspect).',
+                  qaNotes:
+                    attempt === 0
+                      ? 'Passed visual + anti-collage QA gate on first pass.'
+                      : 'Passed visual + anti-collage QA gate after simplified prompt retry.',
                 };
               }
               if (attempt === 0) continue;
@@ -846,54 +1072,61 @@ export async function generateSceneImageAsset(params: {
           break;
         }
 
-        // Secondary free Cloudflare Workers AI model: SDXL
+        // Secondary free Cloudflare Workers AI model: SDXL with explicit negative_prompt + simplified retry
         const sdxlModel = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
-        const sdxlRes = await fetch(
-          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${sdxlModel}`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${apiToken}`,
-              'Content-Type': 'application/json',
-            },
-            signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
-            body: JSON.stringify({
-              prompt: enrichedPrompt,
-              num_steps: 16,
-              seed: randomSeed + 31,
-            }),
-          }
-        );
-        if (sdxlRes.ok) {
-          const arrBuf = await sdxlRes.arrayBuffer();
-          if (arrBuf.byteLength > 256) {
-            const candidateUri = `data:image/png;base64,${Buffer.from(arrBuf).toString('base64')}`;
-            const qa = await runQaGateOnRemoteOrDataVisual({
-              sourceUrl: candidateUri,
-              targetAspectRatio: validRatio,
-              globalStyle: params.globalStyle,
-            });
-            if (qa.passed) {
-              return {
-                imageUrl: candidateUri,
-                providerUsed: 'cloudflare_workers_ai',
-                modelUsed: sdxlModel,
-                qaNotes: 'Passed visual QA gate (SDXL fallback).',
-              };
+        for (let sdxlAttempt = 0; sdxlAttempt < 2; sdxlAttempt++) {
+          const sdxlRes = await fetch(
+            `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${sdxlModel}`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${apiToken}`,
+                'Content-Type': 'application/json',
+              },
+              signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
+              body: JSON.stringify({
+                prompt: sdxlAttempt === 0 ? concisePrompt : simplifiedRetryPrompt,
+                negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
+                num_steps: 16,
+                seed: randomSeed + 31 + sdxlAttempt * 19,
+              }),
             }
+          );
+          if (sdxlRes.ok) {
+            const arrBuf = await sdxlRes.arrayBuffer();
+            if (arrBuf.byteLength > 256) {
+              const candidateUri = `data:image/png;base64,${Buffer.from(arrBuf).toString('base64')}`;
+              const qa = await runQaGateOnRemoteOrDataVisual({
+                sourceUrl: candidateUri,
+                targetAspectRatio: validRatio,
+                globalStyle: params.globalStyle,
+                storyBible: params.storyBible,
+                runVisionCheck: true,
+              });
+              if (qa.passed) {
+                return {
+                  imageUrl: candidateUri,
+                  providerUsed: 'cloudflare_workers_ai',
+                  modelUsed: sdxlModel,
+                  qaNotes: 'Passed visual + anti-collage QA gate (SDXL negative_prompt).',
+                };
+              }
+              if (sdxlAttempt === 0) continue;
+            }
+          } else if (sdxlRes.status === 429 || sdxlRes.status >= 500) {
+            throw new ProviderInvocationError(`Cloudflare SDXL HTTP ${sdxlRes.status}`, {
+              statusCode: sdxlRes.status,
+              retryAfterMs: parseRetryAfterMs(sdxlRes.headers.get('retry-after')),
+              retryable: true,
+            });
           }
-        } else if (sdxlRes.status === 429 || sdxlRes.status >= 500) {
-          throw new ProviderInvocationError(`Cloudflare SDXL HTTP ${sdxlRes.status}`, {
-            statusCode: sdxlRes.status,
-            retryAfterMs: parseRetryAfterMs(sdxlRes.headers.get('retry-after')),
-            retryable: true,
-          });
+          break;
         }
         return null;
       }
 
       if (ctx.provider.id === 'pexels_photo') {
-        if (!cfg.pexels.configured || !cfg.pexels.apiKey) return null;
+        if (isStylizedStory || !cfg.pexels.configured || !cfg.pexels.apiKey) return null;
         const photoUrl = await tryPexelsImageCandidate({
           apiKey: cfg.pexels.apiKey,
           query: cleanQuery,
@@ -913,25 +1146,31 @@ export async function generateSceneImageAsset(params: {
 
       if (ctx.provider.id === 'leonardo_ai') {
         if (!cfg.leonardo.configured || !cfg.leonardo.apiKey) return null;
-        const leoUrl = await tryLeonardoImageCandidate({
-          apiKey: cfg.leonardo.apiKey,
-          prompt: enrichedPrompt,
-          aspectRatio: validRatio,
-          excludeSet,
-        });
-        if (!leoUrl) return null;
-        const qa = await runQaGateOnRemoteOrDataVisual({
-          sourceUrl: leoUrl,
-          targetAspectRatio: validRatio,
-          globalStyle: params.globalStyle,
-        });
-        if (!qa.passed) return null;
-        return {
-          imageUrl: leoUrl,
-          providerUsed: 'leonardo_ai',
-          modelUsed: 'leonardo-rest-v1',
-          qaNotes: 'Passed visual QA gate.',
-        };
+        for (let leoAttempt = 0; leoAttempt < 2; leoAttempt++) {
+          const leoUrl = await tryLeonardoImageCandidate({
+            apiKey: cfg.leonardo.apiKey,
+            prompt: leoAttempt === 0 ? concisePrompt : simplifiedRetryPrompt,
+            negativePrompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
+            aspectRatio: validRatio,
+            excludeSet,
+          });
+          if (!leoUrl) break;
+          const qa = await runQaGateOnRemoteOrDataVisual({
+            sourceUrl: leoUrl,
+            targetAspectRatio: validRatio,
+            globalStyle: params.globalStyle,
+            storyBible: params.storyBible,
+          });
+          if (qa.passed) {
+            return {
+              imageUrl: leoUrl,
+              providerUsed: 'leonardo_ai',
+              modelUsed: 'leonardo-rest-v1',
+              qaNotes: 'Passed visual + anti-collage QA gate.',
+            };
+          }
+        }
+        return null;
       }
 
       return {
@@ -1355,6 +1594,7 @@ export async function generateSceneVideoClip(params: {
   visualPacing?: VideoGenVisualPacing;
   convertImagesToVideos?: boolean;
   globalStyle?: GlobalStyleBible | null;
+  storyBible?: StoryBible | null;
   stockQuery?: string;
 }): Promise<{
   videoUrl: string | null;
@@ -1372,13 +1612,25 @@ export async function generateSceneVideoClip(params: {
   const sceneIdx = Math.max(0, params.sceneIndex ?? 0);
   const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
   const lockedPrompt = params.globalStyle
-    ? injectGlobalStyleIntoVisualPrompt(params.prompt, params.globalStyle)
-    : params.prompt;
+    ? injectGlobalStyleIntoVisualPrompt(params.prompt, params.globalStyle, undefined, params.storyBible)
+    : buildSingleShotVisualPrompt({
+        rawDescription: params.prompt,
+        storyBible: params.storyBible,
+      });
   let pendingEverypixelTaskId: string | null = null;
   let pendingVideoGenRunId: string | null = null;
 
-  // Explicit FFmpeg motion slot (used by Smart Budget Router or literal AI metaphor scenes to animate bespoke AI keyframes cleanly)
-  if (params.preferredVideoProvider === 'ffmpeg_motion') {
+  const isStylizedStory = Boolean(
+    params.forceAiGeneration ||
+      params.storyBible?.is_stylized_fiction ||
+      params.globalStyle?.is_stylized_fiction
+  );
+
+  // Explicit FFmpeg motion slot (used by Smart Budget Router, stylized fiction, or visual metaphor scenes to animate bespoke AI keyframes cleanly)
+  if (
+    params.preferredVideoProvider === 'ffmpeg_motion' ||
+    (isStylizedStory && params.preferredVideoProvider === 'pexels_video')
+  ) {
     return {
       videoUrl: null,
       providerUsed: 'ffmpeg_motion_compiler',
@@ -1397,13 +1649,13 @@ export async function generateSceneVideoClip(params: {
   if (params.enableEverypixelVideo === false && !params.forceAiGeneration) {
     excludeVideoProviders.push('everypixel_video');
   }
-  if (params.forceAiGeneration) {
-    // Do not fall back to unrelated B-roll when scene explicitly depicts a scripted visual metaphor
+  if (isStylizedStory) {
+    // Do not fall back to live-action Pexels B-roll for stylized fiction or visual metaphors
     excludeVideoProviders.push('pexels_video');
   }
 
   const tryPexelsVideo = async (queryText: string) => {
-    if (!cfg.pexels.configured || !cfg.pexels.apiKey) return null;
+    if (isStylizedStory || !cfg.pexels.configured || !cfg.pexels.apiKey) return null;
     try {
       const orientation = validAspect === '9:16' ? 'portrait' : 'landscape';
       const res = await fetch(
@@ -1457,6 +1709,7 @@ export async function generateSceneVideoClip(params: {
             sourceUrl: hdFile.link,
             targetAspectRatio: validAspect,
             globalStyle: params.globalStyle,
+            storyBible: params.storyBible,
           });
           if (!qa.passed) continue;
 

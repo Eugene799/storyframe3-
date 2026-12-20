@@ -48,10 +48,14 @@ import { createProjectVersionSnapshot } from './project-versions.ts';
 import { recordObservabilityEvent } from './observability.ts';
 import {
   buildGlobalStyleBible,
+  buildSingleShotVisualPrompt,
   detectVisualMetaphorRequirement,
+  extractCanonicalStoryBible,
   extractCleanStockQuery,
+  injectGlobalStyleIntoVisualPrompt,
   repairOrRegenerateSceneNarration,
   type GlobalStyleBible,
+  type StoryBible,
 } from './script-sanitizer-and-bible.ts';
 
 export interface ProductionRunInput {
@@ -1062,6 +1066,14 @@ function buildSceneDrafts(params: {
       visualStyle: input.visualStyle,
       aspectRatio: input.aspectRatio,
     });
+  const storyBible: StoryBible =
+    payload.story_bible ||
+    extractCanonicalStoryBible({
+      prompt: input.prompt,
+      title: input.title,
+      visualStyle: input.visualStyle,
+      globalStyle,
+    });
 
   return Array.from({ length: maxDbScenes }, (_, idx) => {
     const planSlot = plan.scenes[idx];
@@ -1094,6 +1106,26 @@ function buildSceneDrafts(params: {
       ? `${templateScene.title} · ${roleBadge}${toolLabel}`
       : `Beat ${String(idx + 1).padStart(2, '0')} (${roleBadge}${toolLabel}) — ${planSlot.chapterTitle}`;
 
+    const mustMatchLighting =
+      templateScene.must_match_lighting ||
+      (globalStyle.is_dark_night_mood ? 'warm practical night lighting' : globalStyle.time_of_day);
+    const lockedImagePrompt = showcaseSpec
+      ? showcaseSpec.imagePrompt
+      : injectGlobalStyleIntoVisualPrompt(
+          templateScene.visual_prompt || templateScene.imagePrompt || templateScene.visualDescription,
+          globalStyle,
+          mustMatchLighting,
+          storyBible
+        );
+    const lockedVideoPrompt = showcaseSpec
+      ? showcaseSpec.videoPrompt
+      : injectGlobalStyleIntoVisualPrompt(
+          templateScene.videoPrompt || lockedImagePrompt || viralBeat.motion,
+          globalStyle,
+          mustMatchLighting,
+          storyBible
+        );
+
     return {
       idx,
       sceneNumber: idx + 1,
@@ -1102,20 +1134,16 @@ function buildSceneDrafts(params: {
       narrationText,
       visualDescription: showcaseSpec
         ? showcaseSpec.visualDescription
-        : viralBeat.visual || templateScene.visualDescription,
-      imagePrompt: showcaseSpec
-        ? showcaseSpec.imagePrompt
-        : viralBeat.generation_prompt || templateScene.imagePrompt,
-      videoPrompt: showcaseSpec
-        ? showcaseSpec.videoPrompt
-        : viralBeat.motion || templateScene.videoPrompt,
+        : templateScene.visualDescription || viralBeat.visual,
+      imagePrompt: lockedImagePrompt,
+      videoPrompt: lockedVideoPrompt,
       cameraMovement: showcaseSpec ? showcaseSpec.cameraMovement : templateScene.cameraMovement,
       lightingNotes: showcaseSpec
         ? showcaseSpec.lightingNotes
-        : viralPlan.style?.palette || templateScene.lightingNotes,
+        : mustMatchLighting,
       transitionType: showcaseSpec
         ? showcaseSpec.transitionType
-        : viralBeat.transition_out || templateScene.transitionType,
+        : templateScene.transitionType || viralBeat.transition_out || 'Cross Dissolve',
       durationSec,
       textOverlay: showcaseSpec
         ? showcaseSpec.textOverlay
@@ -1179,6 +1207,14 @@ async function handleCreativeBrief(ctx: StageContext): Promise<StageHandlerResul
       visualStyle: ctx.input.visualStyle,
       aspectRatio: ctx.input.aspectRatio,
     });
+  const storyBible: StoryBible =
+    payload.story_bible ||
+    extractCanonicalStoryBible({
+      prompt: ctx.input.prompt,
+      title: ctx.input.title,
+      visualStyle: ctx.input.visualStyle,
+      globalStyle,
+    });
   await db
     .update(projects)
     .set({
@@ -1186,6 +1222,7 @@ async function handleCreativeBrief(ctx: StageContext): Promise<StageHandlerResul
         ...existingBrief,
         ...payload.creativeBrief,
         globalStyle,
+        storyBible,
         viralPlan,
       },
       updatedAt: new Date(),
@@ -1484,13 +1521,34 @@ async function handleAssetGeneration(ctx: StageContext): Promise<StageHandlerRes
               visualStyle: ctx.input.visualStyle,
               aspectRatio: ctx.input.aspectRatio,
             });
+          const storyBible =
+            (briefRecord.storyBible as StoryBible | undefined) ||
+            extractCanonicalStoryBible({
+              prompt: ctx.input.prompt,
+              title: ctx.input.title,
+              visualStyle: ctx.input.visualStyle,
+              globalStyle,
+            });
           const styledPrompt = ctx.input.customAiStyle
-            ? `${scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`}. Style direction: ${ctx.input.customAiStyle}`
-            : scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`;
+            ? buildSingleShotVisualPrompt({
+                rawDescription: scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`,
+                artStyle: ctx.input.customAiStyle,
+                storyBible,
+                globalStyle,
+                maxWords: 58,
+              })
+            : scene.imagePrompt ||
+              buildSingleShotVisualPrompt({
+                rawDescription: ctx.input.title,
+                storyBible,
+                globalStyle,
+                maxWords: 56,
+              });
           const requiresAiMetaphor = detectVisualMetaphorRequirement(
             styledPrompt,
             scene.narrationText
           );
+          const forceAiScene = Boolean(requiresAiMetaphor || storyBible.is_stylized_fiction);
           const stockQuery = extractCleanStockQuery(
             scene.visualDescription || scene.title || ctx.input.title,
             globalStyle
@@ -1501,14 +1559,15 @@ async function handleAssetGeneration(ctx: StageContext): Promise<StageHandlerRes
             prompt: styledPrompt,
             stockQuery,
             globalStyle,
+            storyBible,
             aspectRatio: ctx.input.aspectRatio,
             fallbackIndex: scene.sceneNumber - 1,
-            preferFastStock: requiresAiMetaphor
+            preferFastStock: forceAiScene
               ? false
               : slot
               ? slot.preferFastStock
               : scene.sceneNumber > 3,
-            forceAiGeneration: requiresAiMetaphor,
+            forceAiGeneration: forceAiScene,
             seed,
             excludeUrls: excludeSnapshot,
           });
@@ -1894,21 +1953,43 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
               visualStyle: ctx.input.visualStyle,
               aspectRatio: ctx.input.aspectRatio,
             });
+          const storyBible =
+            (briefRecord.storyBible as StoryBible | undefined) ||
+            extractCanonicalStoryBible({
+              prompt: ctx.input.prompt,
+              title: ctx.input.title,
+              visualStyle: ctx.input.visualStyle,
+              globalStyle,
+            });
           const styledPrompt = ctx.input.customAiStyle
-            ? `${scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`}. Style direction: ${ctx.input.customAiStyle}`
-            : scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`;
+            ? buildSingleShotVisualPrompt({
+                rawDescription: scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`,
+                artStyle: ctx.input.customAiStyle,
+                storyBible,
+                globalStyle,
+                maxWords: 58,
+              })
+            : scene.imagePrompt ||
+              buildSingleShotVisualPrompt({
+                rawDescription: ctx.input.title,
+                storyBible,
+                globalStyle,
+                maxWords: 56,
+              });
           const requiresAiMetaphor = detectVisualMetaphorRequirement(
             styledPrompt,
             scene.narrationText
           );
+          const forceAiScene = Boolean(requiresAiMetaphor || storyBible.is_stylized_fiction);
           const stockQuery = extractCleanStockQuery(
             scene.visualDescription || scene.title || ctx.input.title,
             globalStyle
           );
           const vidRes = await generateSceneVideoClip({
-            prompt: `${scene.title} ${scene.videoPrompt || styledPrompt}`,
+            prompt: scene.videoPrompt || styledPrompt,
             stockQuery,
             globalStyle,
+            storyBible,
             aspectRatio: ctx.input.aspectRatio,
             durationSec: scene.durationSec,
             sceneIndex: scene.sceneNumber - 1,
@@ -1916,12 +1997,12 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
             maxVideoGenPolls: 4,
             enableEverypixelVideo: slot ? slot.enableEverypixel : scene.sceneNumber <= 2,
             maxEverypixelPolls: 3,
-            preferredVideoProvider: requiresAiMetaphor
+            preferredVideoProvider: forceAiScene
               ? 'ffmpeg_motion'
               : slot
               ? slot.videoChoice
               : undefined,
-            forceAiGeneration: requiresAiMetaphor,
+            forceAiGeneration: forceAiScene,
             aiStyle: ctx.input.customAiStyle,
             visualPacing: ctx.input.visualPacing || 'MEDIUM',
             convertImagesToVideos: ctx.input.convertImagesToVideos !== false,

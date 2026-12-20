@@ -1,6 +1,7 @@
 import type { VideoGenVisualPacing, VideoRoutingMode } from './smart-video-router.ts';
 import { QUALITY_TRACK_CATALOG, type QualityTrackId } from './pricing-plans.ts';
 import { calculateScenePlan } from './scene-planner.ts';
+import { resolveCohesiveStoryVisualStyle } from './script-sanitizer-and-bible.ts';
 
 export type AutopilotStageId =
   | 'brief_and_plan'
@@ -287,9 +288,15 @@ export function buildAutopilotProductionSpec(
   // 3. Visual style, Voice, & Pacing inference
   let visualStyle = overrides.visualStyle?.trim() || '';
   if (!visualStyle) {
-    if (/\b(noir|cyberpunk|neon|sci-fi|futuristic)\b/i.test(lower)) {
+    const styleLock = resolveCohesiveStoryVisualStyle({
+      prompt,
+      title: overrides.title,
+    });
+    if (styleLock.is_stylized_fiction) {
+      visualStyle = styleLock.canonical_visual_style;
+    } else if (/\b(noir|cyberpunk|neon|sci-fi|futuristic)\b/i.test(lower)) {
       visualStyle = 'Anamorphic Sci-Fi Noir';
-    } else if (/\b(isometric|diagram|technical|3d|saas)\b/i.test(lower)) {
+    } else if (/\b(isometric|diagram|technical|saas)\b/i.test(lower)) {
       visualStyle = 'Clean Isometric Technical Render';
     } else if (/\b(architecture|architectural|museum|building|interior|editorial)\b/i.test(lower)) {
       visualStyle = 'Cinematic Architectural Realism';
