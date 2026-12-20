@@ -79,6 +79,63 @@ jobs:
       - name: Verify standalone server answers on default port 8080
         run: npm run verify:standalone-port
 
+  ffmpeg-unit-tests:
+    name: FFmpeg unit tests (${{ matrix.ffmpeg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ffmpeg: ['6.1.1', '7.0.2']
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.20.2'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Ubuntu 24.04 ships FFmpeg 6.1.1; FFmpeg 7.0.2 comes from a static build.
+      - name: Install FFmpeg 6.1.1
+        if: matrix.ffmpeg == '6.1.1'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install FFmpeg 7.0.2
+        if: matrix.ffmpeg == '7.0.2'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core xz-utils
+          curl -fsSL --retry 3 -o /tmp/ffmpeg-7.0.2.tar.xz \
+            https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-amd64-static.tar.xz
+          echo "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67  /tmp/ffmpeg-7.0.2.tar.xz" | sha256sum -c -
+          mkdir -p /tmp/ffmpeg-7.0.2
+          tar -xJf /tmp/ffmpeg-7.0.2.tar.xz -C /tmp/ffmpeg-7.0.2 --strip-components=1
+          echo "/tmp/ffmpeg-7.0.2" >> "$GITHUB_PATH"
+
+      - name: Verify FFmpeg ${{ matrix.ffmpeg }}
+        run: |
+          ffmpeg -version | grep -F "version ${{ matrix.ffmpeg }}"
+          ffprobe -version | grep -F "version ${{ matrix.ffmpeg }}"
+
+      - name: Run FFmpeg unit tests
+        env:
+          SQL_POOL_ALLOW_EXIT_ON_IDLE: 'true'
+        run: |
+          node node_modules/tsx/dist/cli.mjs --test --test-concurrency=1 \
+            --test-name-pattern='End-to-End 60s|Real Media Engine' \
+            src/lib/pipeline-upgrade-qa.test.ts src/lib/scene-planner.test.ts
+
   browser-editor-blockers:
     name: Browser test - editor quality gate blockers
     runs-on: ubuntu-latest
