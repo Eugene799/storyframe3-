@@ -8,8 +8,12 @@ import path from 'node:path';
 
 import {
   sanitizeNarrationForTts,
+  stripTrailingPaddingAdverbs,
   validateCompleteNarrationSentence,
+  rewriteAndValidateNarrationNaturalness,
   repairOrRegenerateSceneNarration,
+  splitTextIntoSubtitlePhrases,
+  detectVisualMetaphorRequirement,
   buildGlobalStyleBible,
   injectGlobalStyleIntoVisualPrompt,
   extractCleanStockQuery,
@@ -24,6 +28,7 @@ import {
 import {
   runOrchestrationReasoning,
   generateVoiceoverNarration,
+  alignAudioWithDeepgramNova2,
 } from './provider-registry.ts';
 import {
   compileRealMp4MasterFromScenes,
@@ -52,15 +57,44 @@ test('1. Pre-TTS sanitizer strips stage directions, music cues, and repairs frag
   assert.equal(cueOnly.sanitized, '');
 
   // Truncated fragment ending on preposition/article is repaired to a full grammatical sentence
+  // and NEVER leaks raw visualContext fragments into spoken lines
   const repaired = repairOrRegenerateSceneNarration({
     rawNarration: 'When you ship code at one in the morning under the',
     sceneNumber: 2,
     totalScenes: 10,
     topicTitle: 'Late Night Coding Flow',
-    visualContext: 'developer typing at warm desk lamp',
+    visualContext: 'warm amber against navy back to monitor macro',
   });
   const check = validateCompleteNarrationSentence(repaired.narration);
   assert.equal(check.valid, true, `Expected repaired sentence to be valid, got: ${repaired.narration}`);
+  assert.equal(repaired.narration.toLowerCase().includes('warm amber'), false);
+  assert.equal(repaired.narration.toLowerCase().includes('navy'), false);
+
+  // Forced trailing filler adverbs are stripped or rejected, never left as padding
+  const stripped = stripTrailingPaddingAdverbs('The quiet room holds focus tonight.');
+  assert.equal(stripped.text, 'The quiet room holds focus.');
+  const bannedAdverbCheck = validateCompleteNarrationSentence('You finish the work silently.');
+  assert.equal(bannedAdverbCheck.valid, false);
+
+  // Broken telegraphic / camera / palette leakage & unfilmable micro-actions are caught & rewritten
+  for (const badLine of [
+    'Here, single bright star morphs into monitor glow, warm amber against navy reveals the practical shift behind back to monitor.',
+    'The camera pulls away across the glowing frame in this scene.',
+    'The developer smiles as the final line pulses with hope.',
+    'A rocket launches from the tallest tower over the empty street.',
+  ]) {
+    const naturalCheck = rewriteAndValidateNarrationNaturalness(badLine);
+    assert.equal(naturalCheck.valid, false, `Expected "${badLine}" to fail naturalness validation`);
+    const fixed = repairOrRegenerateSceneNarration({
+      rawNarration: badLine,
+      sceneNumber: 5,
+      totalScenes: 10,
+      topicTitle: 'Scene 05 — Midnight Build',
+    });
+    assert.equal(validateCompleteNarrationSentence(fixed.narration).valid, true);
+    assert.equal(fixed.narration.toLowerCase().includes('morphs into'), false);
+    assert.equal(fixed.narration.toLowerCase().includes('the camera'), false);
+  }
 });
 
 test('1b. generateVoiceoverNarration rejects cue-only input and strips audio_cue tokens from TTS input', async () => {
@@ -110,11 +144,46 @@ test('2 & 3. Orchestration enforces Global Visual Bible, complete sentences, zer
   assert.ok(/night|1:00|dark/i.test(global_style.time_of_day));
   assert.ok(scenes.length === 9);
 
-  const wordBudget = calculateTargetWordRange(60, 9);
-  assert.ok(wordBudget.minTotalWords >= 110 && wordBudget.maxTotalWords <= 185);
+  const wordBudget = calculateTargetWordRange(60, 10);
+  assert.ok(
+    wordBudget.minTotalWords >= 120 && wordBudget.maxTotalWords <= 145,
+    `Expected ~125-140 word budget, got ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords}`
+  );
+  assert.equal(wordBudget.minDurationSec, 54);
+  assert.equal(wordBudget.maxDurationSec, 60);
+
+  const totalSpokenWords = scenes.reduce(
+    (sum, s) => sum + s.narration.split(/\s+/).filter(Boolean).length,
+    0
+  );
+  assert.ok(
+    totalSpokenWords >= 120 && totalSpokenWords <= 140,
+    `Expected 9-scene 60s narration words within ~125-140 budget, got ${totalSpokenWords}`
+  );
+
+  // Also check exact 10-scene 60s orchestration stays within 125-140 spoken words
+  const tenSceneOrch = await runOrchestrationReasoning({
+    title: 'Late Night Focus Flow',
+    prompt: 'Create a 60-second vertical 9:16 late night studio documentary.',
+    formatType: 'short_form',
+    targetDurationSec: 60,
+    aspectRatio: '9:16',
+    visualStyle: 'Moody Cinematic Documentary',
+    targetPlatform: 'YouTube Shorts',
+    sceneCountToGenerate: 10,
+    skipLiveApis: true,
+  });
+  const tenSceneWords = tenSceneOrch.payload.scenes.reduce(
+    (sum, s) => sum + s.narration.split(/\s+/).filter(Boolean).length,
+    0
+  );
+  assert.ok(
+    tenSceneWords >= 125 && tenSceneWords <= 142,
+    `Expected 10-scene 60s narration words within 125-140 range, got ${tenSceneWords}`
+  );
 
   for (const scene of scenes) {
-    // Complete sentence validation
+    // Complete sentence validation (no banned adverbs, no meta/camera leakage, no unfilmable micro-actions)
     const check = validateCompleteNarrationSentence(scene.narration);
     assert.equal(
       check.valid,
@@ -138,6 +207,44 @@ test('2 & 3. Orchestration enforces Global Visual Bible, complete sentences, zer
     assert.ok(scene.stock_query.split(/\s+/).length <= 5);
     assert.ok(scene.must_match_lighting.length > 5);
   }
+
+  // Metaphorical prompts trigger AI visual generation instead of generic stock
+  assert.equal(
+    detectVisualMetaphorRequirement('Code dissolves into a glowing city skyline above dark water'),
+    true
+  );
+  assert.equal(
+    detectVisualMetaphorRequirement('Developer hands typing on mechanical keyboard under desk lamp'),
+    false
+  );
+});
+
+test('3b. Subtitle phrase chunking breaks cleanly at punctuation/clauses and never strands articles/prepositions', async () => {
+  const sample = 'It is one in the morning, the street lies calm.';
+  const chunks = splitTextIntoSubtitlePhrases(sample, {
+    maxWordsPerLine: 4,
+    maxCharsPerLine: 28,
+  });
+
+  assert.ok(chunks.length >= 2);
+  assert.equal(
+    chunks.some((line) => /\bin the$/i.test(line.trim())),
+    false,
+    `Subtitles must never break awkwardly at "in the": ${JSON.stringify(chunks)}`
+  );
+  assert.ok(chunks.some((line) => line.includes('morning,')));
+
+  const aligned = await alignAudioWithDeepgramNova2({
+    audioBuffer: Buffer.alloc(600),
+    contentType: 'audio/wav',
+    fallbackText: sample,
+    fallbackDurationSec: 4.5,
+  });
+  assert.equal(
+    aligned.cues.some((c) => /\bin the$/i.test(c.text.trim())),
+    false,
+    `Deepgram fallback alignment stranded dangling words: ${JSON.stringify(aligned.cues)}`
+  );
 });
 
 test('4. Visual QA gate rejects bright daytime stock, low-detail smears, heavy letterbox, and checks real FFmpeg frames', async () => {
@@ -148,19 +255,31 @@ test('4. Visual QA gate rejects bright daytime stock, low-detail smears, heavy l
   });
   assert.equal(nightBible.is_dark_night_mood, true);
 
-  // Stock metadata relevance rejects sunny beach daytime tags
+  // Stock metadata relevance rejects sunny beach daytime tags, foreign signage/store logos, yellow monitor collages, and bright beige offices
   const badStock = evaluateStockMetadataRelevance('sunny beach blue sky bright daylight', nightBible);
   assert.equal(badStock.accepted, false);
+  assert.equal(
+    evaluateStockMetadataRelevance('german richtung street-sign outside storefront mall-sign', nightBible).accepted,
+    false
+  );
+  assert.equal(
+    evaluateStockMetadataRelevance('cluttered yellow-screen multi-monitor trading collage', nightBible).accepted,
+    false
+  );
+  assert.equal(
+    evaluateStockMetadataRelevance('bright-office beige-office daytime-typing laptop', nightBible).accepted,
+    false
+  );
   const goodStock = evaluateStockMetadataRelevance('developer typing desk lamp dark night room', nightBible);
   assert.equal(goodStock.accepted, true);
 
-  // Pure threshold checks
+  // Pure threshold checks (night luminance ceiling tightened to YAVG <= 118)
   const brightReject = evaluateVisualMetricsAgainstPolicy(
     {
       width: 1080,
       height: 1920,
-      avgLuminanceY: 205,
-      luminanceSpread: 120,
+      avgLuminanceY: 132,
+      luminanceSpread: 90,
       edgeDensityScore: 14,
       blackBorderRatio: 0,
     },
@@ -205,6 +324,27 @@ test('4. Visual QA gate rejects bright daytime stock, low-detail smears, heavy l
     });
     assert.equal(brightDecision.passed, false, 'Bright flat image must fail night + detail gate');
 
+    const beigeOfficeImg = path.join(tmpDir, 'beige_day_office.png');
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=s=720x1280:d=1,eq=brightness=0.22:contrast=0.75:saturation=0.45',
+      '-frames:v',
+      '1',
+      beigeOfficeImg,
+    ]);
+    const beigeDecision = await inspectVisualAssetQuality({
+      filePath: beigeOfficeImg,
+      targetAspectRatio: '9:16',
+      globalStyle: nightBible,
+    });
+    assert.equal(beigeDecision.passed, false, 'Bright beige daytime indoor frame must fail night QA gate');
+
     const texturedDarkImg = path.join(tmpDir, 'dark_studio.png');
     await execFileAsync('ffmpeg', [
       '-y',
@@ -234,7 +374,7 @@ test('4. Visual QA gate rejects bright daytime stock, low-detail smears, heavy l
   }
 });
 
-test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps, 48kHz/160k AAC, start_time 0.000s)', async () => {
+test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps, 48kHz/160k AAC, start_time 0.000s, 54-60s duration, B-roll dark grade)', async () => {
   const prevEleven = process.env.ELEVENLABS_API_KEY;
   delete process.env.ELEVENLABS_API_KEY;
 
@@ -256,8 +396,26 @@ test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps
     const globalStyle = orchestration.payload.global_style;
     const rawScenes = orchestration.payload.scenes;
 
-    // Varying target voice durations (~5.8s–7.3s per scene => ~60.5s - 2.0s crossfades ≈ 58.5s total)
-    const variedVoiceSecs = [5.8, 6.9, 6.1, 7.2, 6.3, 6.5, 7.1, 5.9, 7.0];
+    // Synthesize a local dark-graded B-roll keyboard-like MP4 clip for Scene 8 to exercise real video clip grading
+    const brollClipPath = path.join(tmpDir, 'scene8_broll.mp4');
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=s=720x1280:d=7:r=30,eq=brightness=-0.12:contrast=0.95',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      brollClipPath,
+    ]);
+
+    // Varying target voice durations (sums cleanly inside 54s-60s after xfade overlap)
+    const variedVoiceSecs = [5.8, 6.4, 6.1, 6.6, 6.2, 6.3, 6.7, 5.9, 6.5];
     const compilerScenes = [];
 
     for (let i = 0; i < rawScenes.length; i++) {
@@ -296,6 +454,7 @@ test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps
         transitionType: sc.transitionType,
         textOverlay: sc.textOverlay,
         imageUrl: stillImages[i % stillImages.length],
+        videoUrl: i === 7 ? brollClipPath : undefined,
         audioClipUrl: voice.audioDataUrl,
       });
     }
@@ -368,8 +527,8 @@ test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps
     const qa = compiled.qaReport;
     assert.equal(qa.passed, true, `Post-render QA flagged: ${qa.flags.join('; ')}`);
     assert.ok(
-      qa.exactDurationSec >= 55 && qa.exactDurationSec <= 65,
-      `Expected total 60s tolerance (55-65s), got ${qa.exactDurationSec}s`
+      qa.exactDurationSec >= 54 && qa.exactDurationSec <= 60.2,
+      `Expected tightened 60s window (54-60s), got ${qa.exactDurationSec}s`
     );
     assert.ok(qa.audioBitrateKbps >= 80 && qa.audioBitrateKbps <= 200);
     assert.equal(qa.clippedAudio, false);

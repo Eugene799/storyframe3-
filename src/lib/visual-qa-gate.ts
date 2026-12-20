@@ -57,12 +57,12 @@ export function evaluateVisualMetricsAgainstPolicy(
     );
   }
 
-  // Time-of-day / lighting consistency check
-  if (policy.isDarkNightMood && metrics.avgLuminanceY > 162) {
+  // Time-of-day / lighting consistency check (118 YAVG rejects bright beige daytime indoor offices while preserving moody night shots)
+  if (policy.isDarkNightMood && metrics.avgLuminanceY > 118) {
     reasons.push(
-      `Brightness mismatch: night/dark story rejected high-luminance daytime frame (YAVG=${metrics.avgLuminanceY.toFixed(
+      `Brightness mismatch: night/dark story rejected bright daytime/indoor frame (YAVG=${metrics.avgLuminanceY.toFixed(
         1
-      )} > 162).`
+      )} > 118).`
     );
   } else if (!policy.isDarkNightMood && metrics.avgLuminanceY < 12) {
     reasons.push(

@@ -20,6 +20,7 @@ export interface StructuredSceneSpec {
   cameraMovement: string;
   transitionType: string;
   textOverlay: string;
+  requiresAiVisualMetaphor?: boolean;
 }
 
 export interface NarrationValidationResult {
@@ -115,7 +116,101 @@ const HANGING_END_WORDS = new Set([
   'are',
   'was',
   'were',
+  'my',
+  'your',
+  'our',
+  'their',
+  'his',
+  'her',
+  'its',
+  'this',
+  'these',
+  'those',
 ]);
+
+const SUBTITLE_CLAUSE_START_WORDS = new Set([
+  'and',
+  'but',
+  'or',
+  'so',
+  'yet',
+  'when',
+  'while',
+  'where',
+  'until',
+  'before',
+  'after',
+  'because',
+  'since',
+  'if',
+  'that',
+  'which',
+  'in',
+  'on',
+  'at',
+  'to',
+  'for',
+  'from',
+  'with',
+  'without',
+  'into',
+  'onto',
+  'through',
+  'across',
+  'under',
+  'over',
+  'around',
+  'against',
+  'inside',
+  'behind',
+  'beneath',
+]);
+
+const BANNED_TRAILING_FILLER_ADVERBS = new Set([
+  'deeply',
+  'silently',
+  'brightly',
+  'softly',
+  'still',
+  'above',
+  'tonight',
+]);
+
+const TRAILING_ADVERB_UNSAFE_PREDECESSORS = new Set([
+  ...Array.from(HANGING_END_WORDS),
+  'be',
+  'been',
+  'being',
+  'become',
+  'becomes',
+  'became',
+  'stay',
+  'stays',
+  'stayed',
+  'feel',
+  'feels',
+  'felt',
+  'seem',
+  'seems',
+  'seemed',
+  'appear',
+  'appears',
+  'rise',
+  'rises',
+  'look',
+  'looks',
+  'Wait',
+  'wait',
+]);
+
+const BANNED_NARRATION_META_REGEX =
+  /\b(?:the camera|camera pulls|pulls away|morphs into|warm amber|deep navy|navy|final loop|frame|scene|visual|visuals|dolly in|rack focus|zoompan|lighting lock|global style|stock footage)\b/i;
+
+const BANNED_MICRO_ACTION_REGEX =
+  /\b(?:the developer smiles|developer smiles|smiles warmly|pulses with hope|rocket launches from (?:the )?tallest tower|tallest tower|the empty street|tears of joy|frowns at the screen|nods approvingly)\b/i;
+
+const BROKEN_TELEGRAPHIC_REGEX =
+  /(?:^here,\s+(?:[a-z]+\s+){1,5}(?:morphs|dissolves|fades|cuts|reveals|glows)\b|\breveals the practical shift behind\b|\bbehind back to\b|\bto back to\b|^here,\s+(?:single|dark|warm|cold|bright)\s+[a-z]+\s+[a-z]+)/i;
 
 const STOCK_STOP_WORDS = new Set([
   'a',
@@ -189,6 +284,14 @@ const STOCK_STOP_WORDS = new Set([
   'high',
   'contrast',
   'detail',
+  'morphs',
+  'pulls',
+  'amber',
+  'navy',
+  'loop',
+  'bright',
+  'daylight',
+  'beige',
 ]);
 
 /**
@@ -240,8 +343,65 @@ export function sanitizeNarrationForTts(rawText: string): string {
 }
 
 /**
- * Checks whether a sanitized narration string is a complete, grammatical spoken sentence
- * (non-empty, not cue-only, no dangling clause/fragment at the end).
+ * Strips forced padded trailing adverbs ("deeply", "silently", "brightly", "softly",
+ * "still", "above", "tonight") when a sentence already stands cleanly without padding,
+ * leaving crisp punchy spoken cadence before TTS.
+ */
+export function stripTrailingPaddingAdverbs(rawText: string): {
+  text: string;
+  strippedWords: string[];
+} {
+  const sanitized = sanitizeNarrationForTts(rawText);
+  if (!sanitized) return { text: '', strippedWords: [] };
+
+  const sentences = sanitized.match(/[^.!?]+[.!?]*["'”’]?/g) || [sanitized];
+  const strippedWords: string[] = [];
+
+  const cleanedSentences = sentences
+    .map((sentence) => {
+      const trimmed = sentence.trim();
+      if (!trimmed) return '';
+
+      const punctMatch = trimmed.match(/([.!?]["'”’]?)$/);
+      const endPunct = punctMatch ? punctMatch[1] : '';
+      const body = endPunct ? trimmed.slice(0, -endPunct.length).trim() : trimmed;
+      const words = body.split(/\s+/).filter(Boolean);
+      if (words.length < 4) return trimmed;
+
+      const lastRaw = words[words.length - 1];
+      const lastLower = lastRaw.replace(/[^a-zA-Z']/g, '').toLowerCase();
+      if (!BANNED_TRAILING_FILLER_ADVERBS.has(lastLower)) {
+        return trimmed;
+      }
+
+      const prevWords = words.slice(0, -1);
+      const prevLast = prevWords[prevWords.length - 1]
+        ?.replace(/[^a-zA-Z']/g, '')
+        .toLowerCase();
+      if (
+        prevWords.length >= 3 &&
+        prevLast &&
+        !TRAILING_ADVERB_UNSAFE_PREDECESSORS.has(prevLast)
+      ) {
+        strippedWords.push(lastLower);
+        const rebuiltBody = prevWords.join(' ').replace(/[,;:\-]+$/, '').trim();
+        return `${rebuiltBody}${endPunct || '.'}`;
+      }
+
+      return trimmed;
+    })
+    .filter(Boolean);
+
+  return {
+    text: cleanedSentences.join(' ').replace(/\s+/g, ' ').trim(),
+    strippedWords,
+  };
+}
+
+/**
+ * Checks whether a sanitized narration string is a natural, complete, grammatical spoken sentence
+ * with zero stage cues, zero meta/camera/style leakage, zero padded trailing filler adverbs,
+ * zero telegraphic broken phrasing, and zero unfilmable micro-action promises.
  */
 export function validateCompleteNarrationSentence(rawText: string): NarrationValidationResult {
   const sanitized = sanitizeNarrationForTts(rawText);
@@ -272,6 +432,39 @@ export function validateCompleteNarrationSentence(rawText: string): NarrationVal
     reasons.push(`Narration ends on an incomplete dangling word ("${lastWord}").`);
   }
 
+  const sentences = sanitized.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [sanitized];
+  for (const s of sentences) {
+    const sWords = s
+      .trim()
+      .replace(/[.!?]["'”’]?$/, '')
+      .split(/\s+/)
+      .filter(Boolean);
+    const tail = sWords[sWords.length - 1]
+      ?.replace(/[^a-zA-Z']/g, '')
+      .toLowerCase();
+    if (tail && BANNED_TRAILING_FILLER_ADVERBS.has(tail)) {
+      reasons.push(`Sentence ends with banned padded filler adverb ("${tail}").`);
+    }
+  }
+
+  if (BANNED_NARRATION_META_REGEX.test(sanitized)) {
+    const match = sanitized.match(BANNED_NARRATION_META_REGEX);
+    reasons.push(
+      `Narration leaked visual/camera/style meta vocabulary ("${match?.[0] || 'meta term'}").`
+    );
+  }
+
+  if (BROKEN_TELEGRAPHIC_REGEX.test(sanitized)) {
+    reasons.push('Narration contains broken or telegraphic visual-prompt phrasing.');
+  }
+
+  if (BANNED_MICRO_ACTION_REGEX.test(sanitized)) {
+    const match = sanitized.match(BANNED_MICRO_ACTION_REGEX);
+    reasons.push(
+      `Narration promises an unfilmable stock micro-action ("${match?.[0] || 'micro-action'}").`
+    );
+  }
+
   // Ensure no leftover stage cue vocabulary slipped through
   const lower = sanitized.toLowerCase();
   if (
@@ -291,27 +484,101 @@ export function validateCompleteNarrationSentence(rawText: string): NarrationVal
 }
 
 /**
- * Repairs or deterministically regenerates an incomplete/cue-polluted scene narration
- * so every scene speaks cleanly as a grammatical sentence without truncated fragments.
+ * Pre-TTS grammar & naturalness rewrite/validation pass.
+ * Rewrites fixable padding adverbs cleanly and validates grammar, cadence, and grounding.
+ */
+export function rewriteAndValidateNarrationNaturalness(rawText: string): {
+  valid: boolean;
+  text: string;
+  wasRewritten: boolean;
+  wordCount: number;
+  reasons: string[];
+} {
+  const { text: depadded, strippedWords } = stripTrailingPaddingAdverbs(rawText);
+  const cleaned = depadded
+    // Repair double spaces / stray commas from stripping
+    .replace(/,\s*,+/g, ',')
+    .replace(/\s+([.,!?])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const check = validateCompleteNarrationSentence(cleaned);
+  return {
+    valid: check.valid,
+    text: check.sanitized,
+    wasRewritten: strippedWords.length > 0 || check.sanitized !== sanitizeNarrationForTts(rawText),
+    wordCount: check.wordCount,
+    reasons: check.reasons,
+  };
+}
+
+const NATURAL_FALLBACK_LINES = [
+  (subject: string) =>
+    `${subject} starts in the quiet hour when every notification goes silent.`,
+  () =>
+    'You sit down without fanfare, clear the noise, and open what actually matters.',
+  () =>
+    'Most distractions pull your focus apart before real momentum can ever build.',
+  () =>
+    'One deliberate hour of calm execution beats a full day of scattered effort.',
+  () =>
+    'Progress rarely feels dramatic in the moment; it compounds line by patient line.',
+  () =>
+    'Slow down, keep the rhythm steady, and solve only the next problem in front of you.',
+  () =>
+    'Under pressure, simple habits hold together far better than bursts of urgency.',
+  () =>
+    'Step by step, loose ideas harden into working craft that speaks for itself.',
+  () =>
+    'The hardest work finishes quietly long before anyone else wakes up to see it.',
+  (subject: string) =>
+    `Trust that quiet standard inside ${subject.toLowerCase()}, and carry it into tomorrow.`,
+];
+
+/**
+ * Cleans structural labels ("Scene 08 — Back to monitor") into a natural conversational subject.
+ */
+function cleanTopicSubject(rawTitle: string): string {
+  const stripped = sanitizeNarrationForTts(rawTitle)
+    .replace(/^(?:scene|beat|step|chapter)\s*\d+\s*[:—–-]\s*/i, '')
+    .replace(/^(?:back to monitor|title card|hook|bridge|payoff)\s*$/i, '')
+    .trim();
+  if (!stripped || stripped.split(/\s+/).length < 2) {
+    return 'this focused routine';
+  }
+  return stripped.split(/\s+/).slice(0, 6).join(' ');
+}
+
+/**
+ * Repairs or deterministically regenerates an incomplete/cue-polluted/meta-leaked scene narration
+ * so every scene speaks as natural human storytelling. Never splices raw visual_prompt fragments.
  */
 export function repairOrRegenerateSceneNarration(params: {
   rawNarration: string;
   sceneNumber: number;
   totalScenes: number;
   topicTitle: string;
-  visualContext: string;
+  visualContext?: string;
   previousFallbackText?: string;
 }): { narration: string; wasRepaired: boolean; reasons: string[] } {
-  const firstCheck = validateCompleteNarrationSentence(params.rawNarration);
-  if (firstCheck.valid) {
-    return { narration: firstCheck.sanitized, wasRepaired: false, reasons: [] };
+  const naturalPass = rewriteAndValidateNarrationNaturalness(params.rawNarration);
+  if (naturalPass.valid) {
+    return {
+      narration: naturalPass.text,
+      wasRepaired: naturalPass.wasRewritten,
+      reasons: naturalPass.wasRewritten ? ['Trimmed trailing filler adverb for crisp spoken cadence.'] : [],
+    };
   }
 
-  let candidate = firstCheck.sanitized;
+  let candidate = naturalPass.text;
 
-  // Attempt surgical sentence-boundary repair if candidate has enough substance
-  if (candidate) {
-    // Strip any dangling trailing clause after the last complete sentence if >= 5 words survive
+  // Attempt surgical sentence-boundary repair if candidate has clean narrative substance
+  if (
+    candidate &&
+    !BANNED_NARRATION_META_REGEX.test(candidate) &&
+    !BROKEN_TELEGRAPHIC_REGEX.test(candidate) &&
+    !BANNED_MICRO_ACTION_REGEX.test(candidate)
+  ) {
     const lastPeriodIdx = Math.max(
       candidate.lastIndexOf('.'),
       candidate.lastIndexOf('!'),
@@ -319,55 +586,151 @@ export function repairOrRegenerateSceneNarration(params: {
     );
     if (lastPeriodIdx > 12) {
       const prefix = candidate.slice(0, lastPeriodIdx + 1).trim();
-      const prefixCheck = validateCompleteNarrationSentence(prefix);
-      if (prefixCheck.valid) {
+      const prefixPass = rewriteAndValidateNarrationNaturalness(prefix);
+      if (prefixPass.valid) {
         return {
-          narration: prefixCheck.sanitized,
+          narration: prefixPass.text,
           wasRepaired: true,
-          reasons: [...firstCheck.reasons, 'Trimmed trailing fragment to last complete sentence.'],
+          reasons: [...naturalPass.reasons, 'Trimmed trailing fragment to last complete sentence.'],
         };
       }
     }
 
-    // If candidate is a clean phrase ending only without punctuation and not on a dangling word
     const words = candidate.split(/\s+/).filter(Boolean);
     const lastWord = words[words.length - 1]?.replace(/[^a-zA-Z']/g, '').toLowerCase();
-    if (words.length >= 5 && lastWord && !HANGING_END_WORDS.has(lastWord)) {
+    if (words.length >= 4 && lastWord && !HANGING_END_WORDS.has(lastWord)) {
       const punctuated = `${candidate.replace(/[,;:\-]+$/, '').trim()}.`;
-      const pCheck = validateCompleteNarrationSentence(punctuated);
-      if (pCheck.valid) {
+      const pPass = rewriteAndValidateNarrationNaturalness(punctuated);
+      if (pPass.valid) {
         return {
-          narration: pCheck.sanitized,
+          narration: pPass.text,
           wasRepaired: true,
-          reasons: [...firstCheck.reasons, 'Closed sentence punctuation cleanly.'],
+          reasons: [...naturalPass.reasons, 'Closed sentence punctuation cleanly.'],
         };
       }
     }
   }
 
-  // Deterministic full-sentence regeneration grounded in the scene subject
-  const cleanTopic = sanitizeNarrationForTts(params.topicTitle) || 'this breakthrough';
-  const cleanVisual = sanitizeNarrationForTts(params.visualContext)
-    .split(/[.!?]/)[0]
-    ?.trim();
+  // Deterministic natural storytelling fallback (NEVER splices visualContext / visual_prompt)
+  const cleanSubject = cleanTopicSubject(params.topicTitle);
+  const templateFn =
+    NATURAL_FALLBACK_LINES[
+      Math.max(0, params.sceneNumber - 1) % NATURAL_FALLBACK_LINES.length
+    ];
+  const candidateFallback =
+    params.sceneNumber >= params.totalScenes
+      ? NATURAL_FALLBACK_LINES[NATURAL_FALLBACK_LINES.length - 1](cleanSubject)
+      : templateFn(cleanSubject);
 
-  const regenerated =
-    params.sceneNumber === 1
-      ? `${cleanTopic} starts with one quiet moment where discipline outperforms motivation.`
-      : params.sceneNumber >= params.totalScenes
-      ? `When the final details lock together, ${cleanTopic.toLowerCase()} delivers steady results you can repeat every single day.`
-      : cleanVisual && cleanVisual.split(/\s+/).length >= 4
-      ? `Here, ${cleanVisual.charAt(0).toLowerCase() + cleanVisual.slice(1)} reveals the practical shift behind ${cleanTopic.toLowerCase()}.`
-      : `Each focused step inside ${cleanTopic.toLowerCase()} compounds small improvements into measurable momentum.`;
-
-  const finalCheck = validateCompleteNarrationSentence(regenerated);
+  const finalCheck = validateCompleteNarrationSentence(candidateFallback);
   return {
     narration: finalCheck.valid
       ? finalCheck.sanitized
-      : `Focused execution turns ${cleanTopic.toLowerCase()} into lasting real-world progress.`,
+      : 'Quiet discipline turns small deliberate habits into steady, visible results.',
     wasRepaired: true,
-    reasons: [...firstCheck.reasons, 'Regenerated complete grammatical sentence for scene.'],
+    reasons: [...naturalPass.reasons, 'Rewrote broken narration into natural spoken storytelling.'],
   };
+}
+
+/**
+ * Splits spoken text on natural phrase & punctuation boundaries (never blindly mid-phrase)
+ * so subtitles never break like "It is one in the" / "morning, the street lies silent".
+ */
+export function splitTextIntoSubtitlePhrases(
+  rawText: string,
+  options?: { maxWordsPerLine?: number; maxCharsPerLine?: number }
+): string[] {
+  const clean = sanitizeNarrationForTts(rawText);
+  if (!clean) return [];
+
+  const maxWords = Math.max(3, options?.maxWordsPerLine ?? 5);
+  const maxChars = Math.max(18, options?.maxCharsPerLine ?? 30);
+
+  // Step 1: Split strictly on major & minor punctuation boundaries while keeping closing marks
+  const clauses = clean
+    .split(/(?<=[.!?,;:—–])\s+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const splitClauseNaturally = (words: string[]): string[] => {
+    if (words.length === 0) return [];
+    const joined = words.join(' ');
+    if (words.length <= maxWords && joined.length <= maxChars) {
+      return [joined];
+    }
+    if (words.length <= 2) {
+      return [joined];
+    }
+
+    // Search for the highest-scoring split point k (left = [0..k), right = [k..n))
+    let bestIdx = -1;
+    let bestScore = -Infinity;
+    const mid = words.length / 2;
+
+    for (let k = 1; k < words.length; k++) {
+      const leftWords = words.slice(0, k);
+      const rightWords = words.slice(k);
+      const leftStr = leftWords.join(' ');
+      const rightStr = rightWords.join(' ');
+
+      let score = -Math.abs(k - mid) * 2.5; // Favor balanced splits
+
+      if (leftWords.length > maxWords) score -= (leftWords.length - maxWords) * 35;
+      if (leftStr.length > maxChars) score -= (leftStr.length - maxChars) * 2.5;
+      if (rightWords.length === 1 && words.length >= 4) score -= 45; // Avoid single-word orphan
+
+      const leftEnd = leftWords[leftWords.length - 1]
+        .replace(/[^a-zA-Z']/g, '')
+        .toLowerCase();
+      const rightStart = rightWords[0]
+        .replace(/[^a-zA-Z']/g, '')
+        .toLowerCase();
+
+      if (HANGING_END_WORDS.has(leftEnd)) {
+        score -= 120; // Strongly forbid stranding articles/prepositions like "in the"
+      }
+      if (SUBTITLE_CLAUSE_START_WORDS.has(rightStart)) {
+        score += 55; // Strongly reward breaking cleanly before "in", "when", "and", "under", etc.
+      }
+      if (/[,;:—–.!?]$/.test(leftWords[leftWords.length - 1])) {
+        score += 90;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = k;
+      }
+    }
+
+    if (bestIdx <= 0 || bestIdx >= words.length) {
+      bestIdx = Math.max(1, Math.min(words.length - 1, maxWords));
+    }
+
+    const leftPart = words.slice(0, bestIdx);
+    const rightPart = words.slice(bestIdx);
+    return [...splitClauseNaturally(leftPart), ...splitClauseNaturally(rightPart)];
+  };
+
+  const result: string[] = [];
+  for (const clause of clauses) {
+    const cWords = clause.split(/\s+/).filter(Boolean);
+    result.push(...splitClauseNaturally(cWords));
+  }
+  return result.filter(Boolean);
+}
+
+/**
+ * Detects when a scene explicitly requires an AI-generated keyframe/motion clip rather than generic B-roll
+ * (e.g. surreal visual metaphors like code dissolving into a skyline).
+ */
+export function detectVisualMetaphorRequirement(
+  visualPrompt: string,
+  narration?: string
+): boolean {
+  const combined = `${visualPrompt || ''} ${narration || ''}`.toLowerCase();
+  return /\b(dissolv\w*|morph\w*|transform\w*|code into|skyline made of|constellation|floating|surreal|metaphor|hologram|particles|glowing lines rising|impossible|split-diopter)\b/i.test(
+    combined
+  );
 }
 
 /**
@@ -393,7 +756,9 @@ export function buildGlobalStyleBible(params: {
       combined
     );
 
-  const isDarkNightMood = explicitNight || (!explicitDay && /\b(dark|deep|shadow|cyberpunk|sci-fi|focus|coding|solo)\b/i.test(combined));
+  const isDarkNightMood =
+    explicitNight ||
+    (!explicitDay && /\b(dark|deep|shadow|cyberpunk|sci-fi|focus|coding|solo)\b/i.test(combined));
 
   const defaultTimeOfDay = isDarkNightMood
     ? /\b1\s*am\b/i.test(combined)
@@ -421,8 +786,8 @@ export function buildGlobalStyleBible(params: {
   const defaultCameraStyle = `steady cinematic 35mm lens, shallow depth of field, controlled micro-motion, ${frameLabel}`;
 
   const defaultNegativeRules = isDarkNightMood
-    ? 'no bright daylight, no sunny blue skies, no beach or harsh midday sun, no shaky handheld crowd shots, no heavy black borders, no unrelated sci-fi/cyberpunk shifts, no on-image text or watermarks'
-    : 'no heavy black borders, no washed-out overexposure, no shaky handheld crowd shots, no unrelated sci-fi/cyberpunk shifts, no blurry smeared textures, no on-image text or watermarks';
+    ? 'no bright beige daytime office lighting, no sunny blue skies, no foreign street signs or storefront logos, no mall or hotel signage, no garbled text or cluttered yellow multi-monitor collages, no shaky handheld crowd shots, no heavy black borders, no unrelated sci-fi shifts, no watermarks'
+    : 'no heavy black borders, no washed-out overexposure, no foreign street signs or storefront logos, no garbled text or cluttered screen collages, no shaky handheld crowd shots, no blurry smeared textures, no watermarks';
 
   const llm = params.llmGlobalStyle || {};
   const timeOfDay = (llm.time_of_day || '').trim() || defaultTimeOfDay;
@@ -493,22 +858,47 @@ export function extractCleanStockQuery(
     keywords.push('night');
   }
 
-  return keywords.slice(0, 5).join(' ') || (globalStyle?.is_dark_night_mood ? 'person desk night lamp' : 'person studio workspace');
+  return (
+    keywords.slice(0, 5).join(' ') ||
+    (globalStyle?.is_dark_night_mood ? 'person desk night lamp' : 'person studio workspace')
+  );
 }
 
 /**
  * Checks stock video/photo metadata text/URL against global_style lighting and negative rules
- * so bright sunny daytime or off-tone stock results are rejected before downloading.
+ * so bright daytime offices, foreign street signs, store logos, and cluttered yellow monitor
+ * collages are rejected before downloading.
  */
 export function evaluateStockMetadataRelevance(
   metadataText: string,
   globalStyle?: GlobalStyleBible | null
 ): { accepted: boolean; reason?: string } {
-  if (!globalStyle) return { accepted: true };
   const text = (metadataText || '').toLowerCase();
 
+  // Always block commercial storefront/street-sign clutter & garbled multi-screen collages
+  const clutterSignageClash =
+    /\b(?:richtung|ausfahrt|eingang|strasse|straße|shopping-mall|mall-sign|hotel-sign|storefront|billboard|street-sign|traffic-sign|direction-sign|shop-window|retail-sign|brand-logo|cafe-logo|commercial-sign)\b/i;
+  if (clutterSignageClash.test(text)) {
+    return {
+      accepted: false,
+      reason: `Stock metadata mentions street/store signage or commercial logos ("${text.slice(0, 80)}").`,
+    };
+  }
+
+  const monitorCollageClash =
+    /\b(?:multi-monitor|multiple-monitors|multiple-screens|screen-collage|monitor-collage|yellow-screen|dashboard-collage|wall-of-screens)\b/i;
+  if (monitorCollageClash.test(text)) {
+    return {
+      accepted: false,
+      reason: 'Stock metadata mentions cluttered multi-monitor or yellow screen collage.',
+    };
+  }
+
+  if (!globalStyle) return { accepted: true };
+
   if (globalStyle.is_dark_night_mood) {
-    const daytimeClash = /\b(sunny|bright-daylight|midday-sun|sunny-beach|blue-sky|sunlit-meadow|summer-day|bright-day|sunshine)\b/i;
+    const daytimeClash =
+      /\b(?:sunny|bright-daylight|midday-sun|sunny-beach|blue-sky|sunlit-meadow|summer-day|bright-day|sunshine|bright-office|daylight-office|beige-office|sunny-office|morning-office|sunlit-desk|fluorescent-office|white-desk-daylight|daytime-typing|bright-indoor)\b/i;
     if (daytimeClash.test(text)) {
       return {
         accepted: false,
@@ -517,14 +907,20 @@ export function evaluateStockMetadataRelevance(
     }
   }
 
-  if (/no shaky handheld crowd/i.test(globalStyle.negative_rules) && /\b(crowd|festival-crowd|concert-crowd|packed-street)\b/i.test(text)) {
+  if (
+    /no shaky handheld crowd/i.test(globalStyle.negative_rules) &&
+    /\b(?:crowd|festival-crowd|concert-crowd|packed-street)\b/i.test(text)
+  ) {
     return {
       accepted: false,
       reason: 'Stock metadata mentions crowd shot banned by negative_rules.',
     };
   }
 
-  if (!/\b(cyberpunk|sci-fi|futuristic)\b/i.test(globalStyle.setting_world) && /\b(cyberpunk|spaceship|alien-planet)\b/i.test(text)) {
+  if (
+    !/\b(?:cyberpunk|sci-fi|futuristic)\b/i.test(globalStyle.setting_world) &&
+    /\b(?:cyberpunk|spaceship|alien-planet)\b/i.test(text)
+  ) {
     return {
       accepted: false,
       reason: 'Stock metadata introduces unrelated sci-fi/cyberpunk shift.',
@@ -536,8 +932,8 @@ export function evaluateStockMetadataRelevance(
 
 /**
  * Computes speaking-rate-calibrated word count bounds and duration tolerance for a production.
- * For 60s across ~9-10 scenes with 0.35s breathing room per scene:
- * ~56.5s speaking * ~2.55 words/sec ≈ 144 words (range 130–160 words).
+ * Accounts for 0.35s per-scene breathing room minus 0.25s xfade overlaps (`~1.25s` overhead on 10 scenes)
+ * and ElevenLabs spoken pace (~2.34 words/sec), targeting ~125–140 words for 60s -> 54s–60s final MP4.
  */
 export function calculateTargetWordRange(
   targetDurationSec: number,
@@ -552,20 +948,20 @@ export function calculateTargetWordRange(
 } {
   const safeDur = Math.max(15, targetDurationSec);
   const safeScenes = Math.max(1, sceneCount);
-  const breathingTotal = safeScenes * 0.35;
-  const activeSpeechSec = Math.max(8, safeDur - breathingTotal);
-  const wordsPerSec = 2.55; // Natural documentary cadence (~153 wpm)
+  const netPaddingSec = safeScenes * 0.35 - Math.max(0, safeScenes - 1) * 0.25;
+  const activeSpeechSec = Math.max(8, safeDur * 0.96 - netPaddingSec);
+  const wordsPerSec = 2.34; // Measured ElevenLabs natural storytelling cadence (~140 wpm)
 
-  const targetTotalWords = Math.round(activeSpeechSec * wordsPerSec);
-  const minTotalWords = Math.round(targetTotalWords * 0.88);
-  const maxTotalWords = Math.round(targetTotalWords * 1.12);
+  const targetTotalWords = Math.round(activeSpeechSec * wordsPerSec); // ~132 words for 60s
+  const minTotalWords = Math.round(targetTotalWords * 0.945); // ~125 words for 60s
+  const maxTotalWords = Math.round(targetTotalWords * 1.06); // ~140 words for 60s
 
   return {
     targetTotalWords,
     minTotalWords,
     maxTotalWords,
     wordsPerScene: Math.max(8, Math.round(targetTotalWords / safeScenes)),
-    minDurationSec: Math.round(safeDur * 0.916), // 55s for 60s
-    maxDurationSec: Math.round(safeDur * 1.084), // 65s for 60s
+    minDurationSec: Math.round(safeDur * 0.9), // 54s for 60s
+    maxDurationSec: Math.round(safeDur), // 60s for 60s
   };
 }

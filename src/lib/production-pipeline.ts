@@ -46,6 +46,13 @@ import {
 } from './production-quality-gate.ts';
 import { createProjectVersionSnapshot } from './project-versions.ts';
 import { recordObservabilityEvent } from './observability.ts';
+import {
+  buildGlobalStyleBible,
+  detectVisualMetaphorRequirement,
+  extractCleanStockQuery,
+  repairOrRegenerateSceneNarration,
+  type GlobalStyleBible,
+} from './script-sanitizer-and-bible.ts';
 
 export interface ProductionRunInput {
   userUid: string;
@@ -1047,17 +1054,34 @@ function buildSceneDrafts(params: {
   const templateCount = Math.max(1, payload.scenes.length);
   const beatCount = Math.max(1, viralPlan.beats.length);
 
+  const globalStyle =
+    payload.global_style ||
+    buildGlobalStyleBible({
+      prompt: input.prompt,
+      title: input.title,
+      visualStyle: input.visualStyle,
+      aspectRatio: input.aspectRatio,
+    });
+
   return Array.from({ length: maxDbScenes }, (_, idx) => {
     const planSlot = plan.scenes[idx];
     const templateScene = payload.scenes[idx % templateCount];
     const viralBeat = viralPlan.beats[idx % beatCount];
     const showcaseSpec = isStoryFrameShowcase ? STORYFRAME_60S_SCENES[idx] : null;
     const durationSec = showcaseSpec ? showcaseSpec.durationSec : planSlot.durationSec;
-    const narrationText = showcaseSpec
+    const rawNarration = showcaseSpec
       ? showcaseSpec.narrationText
       : idx < payload.scenes.length
       ? templateScene.narrationText
       : `${viralBeat.open_question} ${viralBeat.purpose}`;
+    const narrationText = showcaseSpec
+      ? rawNarration
+      : repairOrRegenerateSceneNarration({
+          rawNarration,
+          sceneNumber: idx + 1,
+          totalScenes: maxDbScenes,
+          topicTitle: input.title,
+        }).narration;
     const roleBadge = viralBeat.role.toUpperCase();
     const toolLabel = viralBeat.rehook_tool
       ? ` [${viralBeat.rehook_tool}]`
@@ -1147,12 +1171,21 @@ async function handleCreativeBrief(ctx: StageContext): Promise<StageHandlerResul
   ctx.addCost(costForProvider(orchestration.providerUsed) + costForProvider(viralPlanResult.providerUsed));
 
   const existingBrief = asRecord(ctx.project.creativeBriefJson);
+  const globalStyle: GlobalStyleBible =
+    payload.global_style ||
+    buildGlobalStyleBible({
+      prompt: ctx.input.prompt,
+      title: ctx.input.title,
+      visualStyle: ctx.input.visualStyle,
+      aspectRatio: ctx.input.aspectRatio,
+    });
   await db
     .update(projects)
     .set({
       creativeBriefJson: {
         ...existingBrief,
         ...payload.creativeBrief,
+        globalStyle,
         viralPlan,
       },
       updatedAt: new Date(),
@@ -1442,16 +1475,40 @@ async function handleAssetGeneration(ctx: StageContext): Promise<StageHandlerRes
             };
           }
 
+          const briefRecord = asRecord(ctx.project.creativeBriefJson);
+          const globalStyle =
+            (briefRecord.globalStyle as GlobalStyleBible | undefined) ||
+            buildGlobalStyleBible({
+              prompt: ctx.input.prompt,
+              title: ctx.input.title,
+              visualStyle: ctx.input.visualStyle,
+              aspectRatio: ctx.input.aspectRatio,
+            });
           const styledPrompt = ctx.input.customAiStyle
             ? `${scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`}. Style direction: ${ctx.input.customAiStyle}`
             : scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`;
+          const requiresAiMetaphor = detectVisualMetaphorRequirement(
+            styledPrompt,
+            scene.narrationText
+          );
+          const stockQuery = extractCleanStockQuery(
+            scene.visualDescription || scene.title || ctx.input.title,
+            globalStyle
+          );
           const seed =
             ((ctx.projectId * 9973 + scene.sceneNumber * 7919 + Date.now()) % 2147483000) + 1;
           const imgRes = await generateSceneImageAsset({
             prompt: styledPrompt,
+            stockQuery,
+            globalStyle,
             aspectRatio: ctx.input.aspectRatio,
             fallbackIndex: scene.sceneNumber - 1,
-            preferFastStock: slot ? slot.preferFastStock : scene.sceneNumber > 3,
+            preferFastStock: requiresAiMetaphor
+              ? false
+              : slot
+              ? slot.preferFastStock
+              : scene.sceneNumber > 3,
+            forceAiGeneration: requiresAiMetaphor,
             seed,
             excludeUrls: excludeSnapshot,
           });
@@ -1828,11 +1885,30 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
             };
           }
 
+          const briefRecord = asRecord(ctx.project.creativeBriefJson);
+          const globalStyle =
+            (briefRecord.globalStyle as GlobalStyleBible | undefined) ||
+            buildGlobalStyleBible({
+              prompt: ctx.input.prompt,
+              title: ctx.input.title,
+              visualStyle: ctx.input.visualStyle,
+              aspectRatio: ctx.input.aspectRatio,
+            });
           const styledPrompt = ctx.input.customAiStyle
             ? `${scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`}. Style direction: ${ctx.input.customAiStyle}`
             : scene.imagePrompt || `${ctx.input.visualStyle} ${ctx.input.title}`;
+          const requiresAiMetaphor = detectVisualMetaphorRequirement(
+            styledPrompt,
+            scene.narrationText
+          );
+          const stockQuery = extractCleanStockQuery(
+            scene.visualDescription || scene.title || ctx.input.title,
+            globalStyle
+          );
           const vidRes = await generateSceneVideoClip({
             prompt: `${scene.title} ${scene.videoPrompt || styledPrompt}`,
+            stockQuery,
+            globalStyle,
             aspectRatio: ctx.input.aspectRatio,
             durationSec: scene.durationSec,
             sceneIndex: scene.sceneNumber - 1,
@@ -1840,7 +1916,12 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
             maxVideoGenPolls: 4,
             enableEverypixelVideo: slot ? slot.enableEverypixel : scene.sceneNumber <= 2,
             maxEverypixelPolls: 3,
-            preferredVideoProvider: slot ? slot.videoChoice : undefined,
+            preferredVideoProvider: requiresAiMetaphor
+              ? 'ffmpeg_motion'
+              : slot
+              ? slot.videoChoice
+              : undefined,
+            forceAiGeneration: requiresAiMetaphor,
             aiStyle: ctx.input.customAiStyle,
             visualPacing: ctx.input.visualPacing || 'MEDIUM',
             convertImagesToVideos: ctx.input.convertImagesToVideos !== false,

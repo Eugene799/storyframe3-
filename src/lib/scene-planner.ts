@@ -1,3 +1,5 @@
+import { splitTextIntoSubtitlePhrases } from './script-sanitizer-and-bible.ts';
+
 export interface ScenePlanAllocation {
   formatType: 'short_form' | 'long_form';
   targetDurationSec: number;
@@ -101,26 +103,30 @@ export function calculateScenePlan(params: {
 }
 
 /**
- * Generates deterministic word-level and phrase-level caption timing cues aligned to a scene's duration.
+ * Generates deterministic phrase-level caption timing cues aligned to punctuation and clause boundaries
+ * (proportional to phrase character length so speech sync stays tight).
  */
 export function buildCaptionCues(narrationText: string, sceneDurationSec: number): WordCaptionCue[] {
-  const words = narrationText
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (words.length === 0) return [];
+  const chunks = splitTextIntoSubtitlePhrases(narrationText, {
+    maxWordsPerLine: 5,
+    maxCharsPerLine: 30,
+  });
+  if (chunks.length === 0) return [];
 
-  const chunkSize = 5;
-  const chunks: string[] = [];
-  for (let i = 0; i < words.length; i += chunkSize) {
-    chunks.push(words.slice(i, i + chunkSize).join(' '));
-  }
+  const totalWeight = chunks.reduce((acc, chunk) => acc + Math.max(4, chunk.length), 0);
+  let cursor = 0;
 
-  const slotDuration = sceneDurationSec / chunks.length;
-  return chunks.map((text, idx) => ({
-    index: idx + 1,
-    text,
-    startSec: Number((idx * slotDuration).toFixed(2)),
-    endSec: Number(((idx + 1) * slotDuration).toFixed(2)),
-  }));
+  return chunks.map((text, idx) => {
+    const share = Math.max(4, text.length) / Math.max(1, totalWeight);
+    const dur = idx === chunks.length - 1 ? Math.max(0.2, sceneDurationSec - cursor) : share * sceneDurationSec;
+    const startSec = Number(cursor.toFixed(2));
+    const endSec = Number(Math.min(sceneDurationSec, cursor + dur).toFixed(2));
+    cursor += dur;
+    return {
+      index: idx + 1,
+      text,
+      startSec,
+      endSec: idx === chunks.length - 1 ? Number(sceneDurationSec.toFixed(2)) : endSec,
+    };
+  });
 }

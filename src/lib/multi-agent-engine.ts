@@ -34,6 +34,7 @@ import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
 import { persistSceneImageToR2 } from './crypto-and-storage.ts';
 import {
   buildGlobalStyleBible,
+  detectVisualMetaphorRequirement,
   extractCleanStockQuery,
   injectGlobalStyleIntoVisualPrompt,
   repairOrRegenerateSceneNarration,
@@ -239,7 +240,6 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       sceneNumber: idx + 1,
       totalScenes: maxDbScenes,
       topicTitle: input.title,
-      visualContext: templateScene.visualDescription || viralBeat.visual || globalStyle.setting_world,
     });
 
     const mustMatchLighting =
@@ -299,6 +299,9 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         ? showcaseSpec.transitionType
         : templateScene.transitionType || viralBeat.transition_out || 'Cross Dissolve',
       durationSec: rawDurationSec,
+      requiresAiVisualMetaphor:
+        Boolean(templateScene.requiresAiVisualMetaphor) ||
+        detectVisualMetaphorRequirement(rawImagePrompt, repairedNarration.narration),
       textOverlay: showcaseSpec
         ? showcaseSpec.textOverlay
         : templateScene.textOverlay ||
@@ -390,7 +393,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       batch.map(async (draft) => {
         if (input.generateLiveAssets === false) {
           const wordCount = draft.narrationText.split(/\s+/).filter(Boolean).length;
-          const offlineVoiceSec = Number(Math.max(2.0, Math.min(15, wordCount / 2.55)).toFixed(3));
+          const offlineVoiceSec = Number(Math.max(2.0, Math.min(15, wordCount / 2.34)).toFixed(3));
           const offlineSceneDur = Number((offlineVoiceSec + 0.35).toFixed(3));
           return {
             idx: draft.idx,
@@ -440,7 +443,12 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
             globalStyle,
             aspectRatio: input.aspectRatio,
             fallbackIndex: draft.idx,
-            preferFastStock: slot ? slot.preferFastStock : draft.idx >= 3,
+            preferFastStock: draft.requiresAiVisualMetaphor
+              ? false
+              : slot
+              ? slot.preferFastStock
+              : draft.idx >= 3,
+            forceAiGeneration: draft.requiresAiVisualMetaphor,
             seed: sceneSeed,
             excludeUrls: excludeSnapshot,
           }),
@@ -455,7 +463,12 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
             maxVideoGenPolls: 4,
             enableEverypixelVideo: slot ? slot.enableEverypixel : draft.idx < 2,
             maxEverypixelPolls: 3,
-            preferredVideoProvider: slot ? slot.videoChoice : undefined,
+            preferredVideoProvider: draft.requiresAiVisualMetaphor
+              ? 'ffmpeg_motion'
+              : slot
+              ? slot.videoChoice
+              : undefined,
+            forceAiGeneration: draft.requiresAiVisualMetaphor,
             aiStyle: input.customAiStyle,
             visualPacing: input.visualPacing || 'MEDIUM',
             convertImagesToVideos: input.convertImagesToVideos !== false,

@@ -30,11 +30,14 @@ import {
   type GlobalStyleBible,
   buildGlobalStyleBible,
   calculateTargetWordRange,
+  detectVisualMetaphorRequirement,
   evaluateStockMetadataRelevance,
   extractCleanStockQuery,
   injectGlobalStyleIntoVisualPrompt,
   repairOrRegenerateSceneNarration,
+  rewriteAndValidateNarrationNaturalness,
   sanitizeNarrationForTts,
+  splitTextIntoSubtitlePhrases,
   validateCompleteNarrationSentence,
 } from './script-sanitizer-and-bible.ts';
 import { inspectVisualAssetQuality } from './visual-qa-gate.ts';
@@ -91,6 +94,7 @@ export interface GeneratedStoryboardPayload {
     lightingNotes: string;
     transitionType: string;
     textOverlay: string;
+    requiresAiVisualMetaphor?: boolean;
   }>;
 }
 
@@ -178,15 +182,14 @@ export async function runOrchestrationReasoning(params: {
     const normalizedScenes: GeneratedStoryboardPayload['scenes'] = rawScenes.map((sc, idx) => {
       const sceneNum = Number(sc.sceneNumber || idx + 1);
       const rawSpoken = String(sc.narration ?? sc.narrationText ?? '').trim();
-      const preCheck = validateCompleteNarrationSentence(rawSpoken);
+      const preCheck = rewriteAndValidateNarrationNaturalness(rawSpoken);
       if (!preCheck.valid) invalidCount += 1;
 
       const repaired = repairOrRegenerateSceneNarration({
-        rawNarration: rawSpoken,
+        rawNarration: preCheck.text || rawSpoken,
         sceneNumber: sceneNum,
         totalScenes: Math.max(rawScenes.length, params.sceneCountToGenerate),
         topicTitle: String(sc.title || params.title),
-        visualContext: String(sc.visual_prompt ?? sc.visualDescription ?? params.prompt),
       });
 
       const audioCue =
@@ -211,6 +214,9 @@ export async function runOrchestrationReasoning(params: {
         globalStyle,
         mustMatchLighting
       );
+      const requiresAiVisualMetaphor =
+        Boolean(sc.requires_ai_visual || sc.requiresAiVisualMetaphor) ||
+        detectVisualMetaphorRequirement(rawVisualPrompt, repaired.narration);
 
       return {
         sceneNumber: sceneNum,
@@ -234,6 +240,7 @@ export async function runOrchestrationReasoning(params: {
           .slice(0, 4)
           .join(' ')
           .toUpperCase(),
+        requiresAiVisualMetaphor,
       };
     });
 
@@ -323,15 +330,16 @@ export async function runOrchestrationReasoning(params: {
         const angleCue = shotAngles[idx % shotAngles.length];
         const lightCue = baseGlobalStyle.palette;
         const narrationTemplates = [
-          `${shortSubject} begins when every distraction fades and only real execution remains.`,
-          `Most people rush past the fundamentals and miss what ${shortSubject.toLowerCase()} actually demands.`,
-          `One deliberate change in rhythm turns scattered effort into steady, visible progress.`,
-          `Instead of forcing speed, build a repeatable structure you can trust under pressure.`,
-          `That small shift removes friction before mistakes compound across your nightly routine.`,
-          `Every visual detail serves the core idea, keeping attention locked from start to finish.`,
-          `Once the cadence locks in, complex tasks feel calm and effortless to sustain.`,
-          `The real payoff arrives when steady consistency replaces guesswork and wasted hours.`,
-          `Carry this exact framework forward and let quiet discipline do the heavy lifting.`,
+          `${shortSubject} starts when every distraction fades, and your real work begins.`,
+          `Most people chase busy habits all week, yet miss what steady execution truly demands.`,
+          `One focused hour without noise beats a long, scattered afternoon of half-finished effort.`,
+          `Clear the clutter in front of you before small distractions derail the evening.`,
+          `A steady working rhythm turns intimidating problems into small, clear steps you can finish.`,
+          `Nobody sees the quiet preparation, yet every worthwhile result depends on those calm hours.`,
+          `Once outside noise drops away, stubborn challenges start making honest, practical sense to you.`,
+          `Calm persistence always outlasts loud bursts of urgency whenever the real pressure arrives.`,
+          `Carry that simple standard into tomorrow, and let honest craft guide your next step.`,
+          `Real progress belongs to the builders who stay patient long after everyone else quits.`,
         ];
         const rawNarration = narrationTemplates[idx % narrationTemplates.length];
         const repaired = repairOrRegenerateSceneNarration({
@@ -339,7 +347,6 @@ export async function runOrchestrationReasoning(params: {
           sceneNumber: num,
           totalScenes: params.sceneCountToGenerate,
           topicTitle: cleanSubject,
-          visualContext: `${angleCue} inside ${baseGlobalStyle.setting_world}`,
         });
 
         const concreteVisual = `${angleCue} showing ${cleanSubject} in ${baseGlobalStyle.setting_world}, beat ${num}, ${params.visualStyle}`;
@@ -379,6 +386,10 @@ export async function runOrchestrationReasoning(params: {
             num === 1
               ? cleanSubject.split(/\s+/).slice(0, 4).join(' ').toUpperCase()
               : `STEP ${String(num).padStart(2, '0')}`,
+          requiresAiVisualMetaphor: detectVisualMetaphorRequirement(
+            concreteVisual,
+            repaired.narration
+          ),
         };
       }
     );
@@ -444,14 +455,15 @@ export async function runOrchestrationReasoning(params: {
                     '- creativeBrief: {objective, targetAudience, toneAndPacing, visualMotif, colorGrading}\n' +
                     '- script: {hookText, fullNarration, callToAction, alternativeHooks: string[]}\n' +
                     '- storyboard: {styleGuide, continuityRules, characterBible: [{name, role, visualTraits}]}\n' +
-                    '- scenes: [{sceneNumber, chapterTitle, title, narration, audio_cue, visual_prompt, stock_query, must_match_lighting, video_prompt, cameraMovement, transitionType, textOverlay}]\n\n' +
+                    '- scenes: [{sceneNumber, chapterTitle, title, narration, audio_cue, visual_prompt, stock_query, must_match_lighting, video_prompt, cameraMovement, transitionType, textOverlay, requires_ai_visual}]\n\n' +
                     'STRICT RULES FOR EVERY SCENE:\n' +
-                    '1) "narration" MUST contain ONLY spoken words forming complete grammatical sentences ending in ., !, or ?. ZERO brackets [...], ZERO parentheses (...), ZERO ellipses-only lines, ZERO stage/music/SFX/camera directions (never put "soft wind", "lo-fi piano", "instrumental build", or "silence" inside narration).\n' +
-                    '2) Put background music and SFX mood strictly inside "audio_cue".\n' +
-                    '3) "stock_query" MUST be 3-5 concrete filmable keywords matching the lighting/time_of_day (never abstract concepts).\n' +
-                    '4) "must_match_lighting" MUST match global_style.time_of_day and global_style.palette.\n' +
-                    `5) Total spoken words across ALL scenes MUST be between ${wordBudget.minTotalWords} and ${wordBudget.maxTotalWords} words (~${wordBudget.wordsPerScene} words per scene) so voiceover lands cleanly within target duration without cutting sentences off.\n` +
-                    '6) Keep every textOverlay to max 4 uppercase words.',
+                    '1) "narration" MUST read like natural spoken human storytelling — NOT literal visual descriptions or padded filler. Keep short punchy lines short; NEVER end any sentence with forced filler adverbs ("deeply", "silently", "brightly", "softly", "still", "above", "tonight").\n' +
+                    '2) ZERO meta/camera/style words inside "narration": NEVER mention "the camera", "pulls away", "morphs into", "warm amber", "navy", "final loop", "frame", "scene", or "visual". Keep ALL camera, lighting, color-palette, and transition terms strictly inside visual_prompt and video_prompt.\n' +
+                    '3) ZERO brackets [...], ZERO parentheses (...), ZERO stage/music/SFX directions inside narration (put sound/music strictly in "audio_cue").\n' +
+                    '4) Ground "narration" in what real B-roll shows cleanly: NEVER promise unfilmable micro-actions ("the developer smiles", "pulses with hope", "rocket launches from tallest tower", "the empty street"). If a literal visual metaphor (e.g. code dissolving into a skyline) is required, set "requires_ai_visual": true.\n' +
+                    '5) "stock_query" MUST be 3-5 concrete filmable keywords matching time_of_day (never street signage, mall signs, storefront logos, or bright beige daytime offices for night scenes).\n' +
+                    `6) Total spoken words across ALL scenes MUST stay strictly between ${wordBudget.minTotalWords} and ${wordBudget.maxTotalWords} words (~${wordBudget.wordsPerScene} words/scene) so final duration lands tightly between ${wordBudget.minDurationSec}s and ${wordBudget.maxDurationSec}s.\n` +
+                    '7) Keep every textOverlay to max 4 uppercase words.',
                 },
                 {
                   role: 'user',
@@ -477,12 +489,16 @@ export async function runOrchestrationReasoning(params: {
           const parsed = JSON.parse(rawContent) as Record<string, unknown>;
           if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
             const normalized = normalizeAndRepairLlmPayload(parsed);
+            const totalWords = normalized.payload.scenes.reduce(
+              (sum, s) => sum + s.narration.split(/\s+/).filter(Boolean).length,
+              0
+            );
             if (
-              normalized.invalidCount > Math.ceil(normalized.payload.scenes.length * 0.35) &&
-              attempt === 0
+              attempt === 0 &&
+              (normalized.invalidCount > Math.ceil(normalized.payload.scenes.length * 0.25) ||
+                totalWords > wordBudget.maxTotalWords + 8)
             ) {
-              correctionHint =
-                ' REJECTED PREVIOUS DRAFT: Some narration fields contained stage/music cues or incomplete sentence fragments. Rewrite every scene narration as complete spoken sentences only.';
+              correctionHint = ` REJECTED PREVIOUS DRAFT: Keep total spoken narration strictly within ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords} words (got ${totalWords}), zero trailing filler adverbs (deeply/silently/brightly/softly/still/above/tonight), zero camera/palette meta words, and complete natural sentences.`;
               continue;
             }
             return { payload: normalized.payload, modelUsed: modelId };
@@ -623,7 +639,7 @@ async function tryPexelsImageCandidate(params: {
       Array.isArray(data?.photos) ? data.photos : [];
     if (photos.length === 0) continue;
 
-    for (let i = 0; i < Math.min(photos.length, 6); i++) {
+    for (let i = 0; i < Math.min(photos.length, 10); i++) {
       const candidate = photos[(params.sceneIdx + i) % photos.length];
       const url = candidate?.src?.large2x || candidate?.src?.large;
       if (!url || params.excludeSet.has(url)) continue;
@@ -719,6 +735,7 @@ export async function generateSceneImageAsset(params: {
   aspectRatio: string;
   fallbackIndex?: number;
   preferFastStock?: boolean;
+  forceAiGeneration?: boolean;
   seed?: number;
   excludeUrls?: string[];
   globalStyle?: GlobalStyleBible | null;
@@ -739,7 +756,7 @@ export async function generateSceneImageAsset(params: {
   const basePrompt = params.globalStyle
     ? injectGlobalStyleIntoVisualPrompt(params.prompt, params.globalStyle)
     : params.prompt;
-  const enrichedPrompt = `${basePrompt.slice(0, 820)}, ${framingCue}, aspect ratio ${validRatio}, distinct sharp visual frame`;
+  const enrichedPrompt = `${basePrompt.slice(0, 780)}, ${framingCue}, aspect ratio ${validRatio}, distinct clean single composition, no garbled text, no multi-monitor yellow collage, no foreign street signs or storefront logos`;
 
   const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
 
@@ -753,7 +770,8 @@ export async function generateSceneImageAsset(params: {
     {
       capability: 'image',
       aspectRatio: validRatio,
-      preferFast: params.preferFastStock,
+      preferFast: params.forceAiGeneration ? false : params.preferFastStock,
+      preferredProvider: params.forceAiGeneration ? 'cloudflare_workers_ai' : undefined,
     },
     async (ctx) => {
       if (ctx.provider.id === 'cloudflare_workers_ai') {
@@ -1332,6 +1350,7 @@ export async function generateSceneVideoClip(params: {
   enableVideoGen?: boolean;
   maxVideoGenPolls?: number;
   preferredVideoProvider?: string;
+  forceAiGeneration?: boolean;
   aiStyle?: string;
   visualPacing?: VideoGenVisualPacing;
   convertImagesToVideos?: boolean;
@@ -1358,7 +1377,7 @@ export async function generateSceneVideoClip(params: {
   let pendingEverypixelTaskId: string | null = null;
   let pendingVideoGenRunId: string | null = null;
 
-  // Explicit FFmpeg motion slot (used by Smart Budget Router for visual rhythm contrast)
+  // Explicit FFmpeg motion slot (used by Smart Budget Router or literal AI metaphor scenes to animate bespoke AI keyframes cleanly)
   if (params.preferredVideoProvider === 'ffmpeg_motion') {
     return {
       videoUrl: null,
@@ -1371,20 +1390,27 @@ export async function generateSceneVideoClip(params: {
 
   const shouldTryVideoGen =
     params.enableVideoGen === true ||
+    params.forceAiGeneration === true ||
     (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false);
   const excludeVideoProviders: string[] = [];
   if (!shouldTryVideoGen) excludeVideoProviders.push('videogen');
-  if (params.enableEverypixelVideo === false) excludeVideoProviders.push('everypixel_video');
+  if (params.enableEverypixelVideo === false && !params.forceAiGeneration) {
+    excludeVideoProviders.push('everypixel_video');
+  }
+  if (params.forceAiGeneration) {
+    // Do not fall back to unrelated B-roll when scene explicitly depicts a scripted visual metaphor
+    excludeVideoProviders.push('pexels_video');
+  }
 
   const tryPexelsVideo = async (queryText: string) => {
     if (!cfg.pexels.configured || !cfg.pexels.apiKey) return null;
     try {
       const orientation = validAspect === '9:16' ? 'portrait' : 'landscape';
       const res = await fetch(
-        `https://api.pexels.com/videos/search?query=${encodeURIComponent(queryText)}&orientation=${orientation}&per_page=10`,
+        `https://api.pexels.com/videos/search?query=${encodeURIComponent(queryText)}&orientation=${orientation}&per_page=15`,
         {
           headers: { Authorization: cfg.pexels.apiKey },
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(5500),
         }
       );
       if (res.status === 429 || res.status >= 500) {
@@ -1398,14 +1424,23 @@ export async function generateSceneVideoClip(params: {
         const data = await res.json();
         const videos: Array<{
           url?: string;
+          image?: string;
+          tags?: string[];
+          user?: { name?: string };
           width?: number;
           height?: number;
           video_files?: Array<{ file_type?: string; quality?: string; width?: number; height?: number; link?: string }>;
         }> = Array.isArray(data.videos) ? data.videos : [];
 
-        for (let i = 0; i < Math.min(videos.length, 5); i++) {
+        for (let i = 0; i < Math.min(videos.length, 10); i++) {
           const pickedVideo = videos[(sceneIdx + i) % Math.max(1, videos.length)];
-          const metaRelevance = evaluateStockMetadataRelevance(pickedVideo?.url || '', params.globalStyle);
+          const metaText = [
+            pickedVideo?.url || '',
+            pickedVideo?.image || '',
+            pickedVideo?.user?.name || '',
+            Array.isArray(pickedVideo?.tags) ? pickedVideo.tags.join(' ') : '',
+          ].join(' ');
+          const metaRelevance = evaluateStockMetadataRelevance(metaText, params.globalStyle);
           if (!metaRelevance.accepted) continue;
 
           const hdFile =
@@ -1744,16 +1779,16 @@ export async function generateVoiceoverNarration(params: {
   const start = Date.now();
   const cfg = getServerEnvConfig();
 
-  const sanitizedText = sanitizeNarrationForTts(params.text);
-  const sentenceCheck = validateCompleteNarrationSentence(sanitizedText);
-  if (!sanitizedText || sentenceCheck.wordCount === 0) {
+  const naturalPass = rewriteAndValidateNarrationNaturalness(params.text);
+  const sanitizedText = naturalPass.text;
+  if (!sanitizedText || naturalPass.wordCount === 0) {
     throw new Error(
       'TTS input rejected: narration contained only stage/music/SFX cues or empty text after sanitization.'
     );
   }
 
   const spokenWords = sanitizedText.split(/\s+/).filter(Boolean).length;
-  const wordDerivedSec = Number(Math.max(2.0, Math.min(18.0, spokenWords / 2.6)).toFixed(2));
+  const wordDerivedSec = Number(Math.max(2.0, Math.min(18.0, spokenWords / 2.34)).toFixed(2));
   const fallbackDurationSec =
     typeof params.durationSec === 'number' && params.durationSec > 1.5
       ? Number(Math.max(wordDerivedSec, params.durationSec - 0.35).toFixed(2))
@@ -1907,10 +1942,13 @@ export async function alignAudioWithDeepgramNova2(params: {
           const alt = data.results?.channels?.[0]?.alternatives?.[0];
           const words = Array.isArray(alt?.words) ? alt.words : [];
           if (words.length > 0) {
+            // Group aligned words on punctuation boundaries, acoustic pauses, and natural phrase boundaries
             const cues: AlignedCaptionCue[] = [];
-            const chunkSize = 4;
-            for (let i = 0; i < words.length; i += chunkSize) {
-              const slice = words.slice(i, i + chunkSize);
+            let group: typeof words = [];
+            const DANGLING = new Set(['a', 'an', 'the', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'and', 'or', 'but']);
+
+            const flushGroup = (slice: typeof words) => {
+              if (slice.length === 0) return;
               const first = slice[0];
               const last = slice[slice.length - 1];
               const phrase = slice
@@ -1924,6 +1962,36 @@ export async function alignAudioWithDeepgramNova2(params: {
                   text: phrase,
                 });
               }
+            };
+
+            for (let i = 0; i < words.length; i++) {
+              const cur = words[i];
+              const next = words[i + 1];
+              group.push(cur);
+
+              const curToken = (cur.punctuated_word || cur.word || '').trim();
+              const endsPunct = /[.!?,;:—–]$/.test(curToken);
+              const pauseGap = next && typeof next.start === 'number' && typeof cur.end === 'number'
+                ? next.start - cur.end
+                : 0;
+              const curCharLen = group.map((w) => (w.punctuated_word || w.word || '').trim()).join(' ').length;
+              const nextTokenLower = (next?.word || '').toLowerCase();
+              const curTokenLower = curToken.replace(/[^a-zA-Z']/g, '').toLowerCase();
+
+              const shouldBreakAtLimit =
+                (group.length >= 5 || curCharLen >= 28) && !DANGLING.has(curTokenLower);
+              const shouldBreakBeforeClauseWord =
+                group.length >= 3 &&
+                !DANGLING.has(curTokenLower) &&
+                /^(?:and|but|or|when|while|because|in|on|at|with|from|into)$/.test(nextTokenLower);
+
+              if (endsPunct || pauseGap > 0.24 || shouldBreakAtLimit || shouldBreakBeforeClauseWord) {
+                flushGroup(group);
+                group = [];
+              }
+            }
+            if (group.length > 0) {
+              flushGroup(group);
             }
             if (cues.length > 0) {
               return {
@@ -1940,19 +2008,28 @@ export async function alignAudioWithDeepgramNova2(params: {
       }
 
       const text = (params.fallbackText || '').trim();
+      const phrases = splitTextIntoSubtitlePhrases(text, {
+        maxWordsPerLine: 4,
+        maxCharsPerLine: 28,
+      });
       const tokens = text ? text.split(/\s+/).filter(Boolean) : [];
       const totalDur = Math.max(1, Number(params.fallbackDurationSec) || 5);
       const cues: AlignedCaptionCue[] = [];
-      if (tokens.length > 0) {
-        const chunkSize = 4;
-        const totalChunks = Math.ceil(tokens.length / chunkSize);
-        const step = totalDur / totalChunks;
-        for (let i = 0; i < totalChunks; i++) {
+      if (phrases.length > 0) {
+        const totalWeight = phrases.reduce((acc, p) => acc + Math.max(4, p.length), 0);
+        let cursor = 0;
+        for (let i = 0; i < phrases.length; i++) {
+          const share = Math.max(4, phrases[i].length) / Math.max(1, totalWeight);
+          const span = i === phrases.length - 1 ? Math.max(0.2, totalDur - cursor) : share * totalDur;
           cues.push({
-            startSec: Number((i * step).toFixed(2)),
-            endSec: Number(((i + 1) * step).toFixed(2)),
-            text: tokens.slice(i * chunkSize, (i + 1) * chunkSize).join(' '),
+            startSec: Number(cursor.toFixed(2)),
+            endSec:
+              i === phrases.length - 1
+                ? Number(totalDur.toFixed(2))
+                : Number(Math.min(totalDur, cursor + span).toFixed(2)),
+            text: phrases[i],
           });
+          cursor += span;
         }
       }
 

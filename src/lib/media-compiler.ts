@@ -6,6 +6,7 @@ import path from 'node:path';
 import { validateSafeExternalUrl } from './crypto-and-storage.ts';
 import {
   sanitizeNarrationForTts,
+  splitTextIntoSubtitlePhrases,
   type GlobalStyleBible,
 } from './script-sanitizer-and-bible.ts';
 import {
@@ -378,13 +379,12 @@ export function buildAssSubtitlesDocument(params: {
       continue;
     }
 
-    // Group words into punchy 3-4 word display lines proportional to word character lengths
-    const words = cleanText.split(/\s+/).filter(Boolean);
-    const lines: string[] = [];
-    const chunkSize = isVertical ? 4 : 5;
-    for (let i = 0; i < words.length; i += chunkSize) {
-      lines.push(words.slice(i, i + chunkSize).join(' '));
-    }
+    // Group words cleanly along natural punctuation and clause boundaries
+    const lines = splitTextIntoSubtitlePhrases(cleanText, {
+      maxWordsPerLine: isVertical ? 4 : 5,
+      maxCharsPerLine: isVertical ? 28 : 38,
+    });
+    if (lines.length === 0) continue;
 
     const totalWeight = lines.reduce((acc, l) => acc + Math.max(4, l.length), 0);
     let cursor = voiceStart;
@@ -642,8 +642,12 @@ export async function compileRealMp4MasterFromScenes(params: {
 
   const isDarkMood = Boolean(params.globalStyle?.is_dark_night_mood);
   const colorGradeFilter = isDarkMood
-    ? 'eq=contrast=1.06:saturation=1.06:brightness=-0.015,colorbalance=rs=-0.02:gs=-0.01:bs=0.025:rm=0.015:gm=0.005:bm=-0.01'
+    ? 'eq=contrast=1.06:saturation=0.98:brightness=-0.025,colorbalance=rs=-0.025:gs=-0.015:bs=0.03:rh=-0.03:gh=-0.02:bh=0.02'
     : 'eq=contrast=1.05:saturation=1.06:brightness=0.0';
+  // Indoor stock B-roll receives deeper highlight compression & warmth pull-down so bright typing clips match surrounding night scenes
+  const stockBrollColorGradeFilter = isDarkMood
+    ? "eq=contrast=1.08:saturation=0.88:brightness=-0.075:gamma=0.90,curves=all='0/0 0.5/0.43 1/0.84',colorbalance=rs=-0.03:gs=-0.02:bs=0.04:rh=-0.06:gh=-0.04:bh=0.04"
+    : colorGradeFilter;
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-mp4-'));
   let hasRealAudioTracks = false;
@@ -780,7 +784,7 @@ export async function compileRealMp4MasterFromScenes(params: {
 
       const preCrop = autoCropFilter ? `${autoCropFilter},` : '';
       const videoFilter = videoFilePath
-        ? `${preCrop}scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},${colorGradeFilter},format=yuv420p,setsar=1`
+        ? `${preCrop}scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${fps},${stockBrollColorGradeFilter},format=yuv420p,setsar=1`
         : buildCameraMotionFilter({
             cameraMovement: sc.cameraMovement,
             width,
