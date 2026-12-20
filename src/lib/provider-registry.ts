@@ -38,6 +38,21 @@ import {
   validateCompleteNarrationSentence,
 } from './script-sanitizer-and-bible.ts';
 import { inspectVisualAssetQuality } from './visual-qa-gate.ts';
+import {
+  unifiedProviderRegistry,
+  ProviderInvocationError,
+} from './unified-provider-registry.ts';
+
+function parseRetryAfterMs(headerVal: string | null): number | undefined {
+  if (!headerVal) return undefined;
+  const sec = Number(headerVal.trim());
+  if (Number.isFinite(sec) && sec > 0) return Math.round(sec * 1000);
+  const targetMs = Date.parse(headerVal);
+  if (Number.isFinite(targetMs) && targetMs > Date.now()) return targetMs - Date.now();
+  return undefined;
+}
+
+export { unifiedProviderRegistry };
 
 export interface GeneratedStoryboardPayload {
   global_style: GlobalStyleBible;
@@ -275,172 +290,100 @@ export async function runOrchestrationReasoning(params: {
     };
   };
 
-  // Primary: Ollama Cloud (OLLAMA_API_KEY) with up to 1 strict-validation correction retry
-  if (!params.skipLiveApis && cfg.ollama.configured && cfg.ollama.apiKey) {
-    let correctionHint = '';
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const modelId = cfg.ollama.defaultModel;
-        const res = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${cfg.ollama.apiKey}`,
-          },
-          signal: AbortSignal.timeout(24000),
-          body: JSON.stringify({
-            model: modelId,
-            response_format: { type: 'json_object' },
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'You are StoryFrame AI Multi-Agent Orchestrator. Output ONLY strict valid JSON with keys:\n' +
-                  '- global_style: {time_of_day, palette, setting_world, camera_style, negative_rules}\n' +
-                  '- creativeBrief: {objective, targetAudience, toneAndPacing, visualMotif, colorGrading}\n' +
-                  '- script: {hookText, fullNarration, callToAction, alternativeHooks: string[]}\n' +
-                  '- storyboard: {styleGuide, continuityRules, characterBible: [{name, role, visualTraits}]}\n' +
-                  '- scenes: [{sceneNumber, chapterTitle, title, narration, audio_cue, visual_prompt, stock_query, must_match_lighting, video_prompt, cameraMovement, transitionType, textOverlay}]\n\n' +
-                  'STRICT RULES FOR EVERY SCENE:\n' +
-                  '1) "narration" MUST contain ONLY spoken words forming complete grammatical sentences ending in ., !, or ?. ZERO brackets [...], ZERO parentheses (...), ZERO ellipses-only lines, ZERO stage/music/SFX/camera directions (never put "soft wind", "lo-fi piano", "instrumental build", or "silence" inside narration).\n' +
-                  '2) Put background music and SFX mood strictly inside "audio_cue".\n' +
-                  '3) "stock_query" MUST be 3-5 concrete filmable keywords matching the lighting/time_of_day (never abstract concepts).\n' +
-                  '4) "must_match_lighting" MUST match global_style.time_of_day and global_style.palette.\n' +
-                  `5) Total spoken words across ALL scenes MUST be between ${wordBudget.minTotalWords} and ${wordBudget.maxTotalWords} words (~${wordBudget.wordsPerScene} words per scene) so voiceover lands cleanly within target duration without cutting sentences off.\n` +
-                  '6) Keep every textOverlay to max 4 uppercase words.',
-              },
-              {
-                role: 'user',
-                content: `Create a ${params.targetDurationSec}s ${params.formatType} (${params.aspectRatio}) video production plan for "${params.title}" targeting ${params.targetPlatform} in ${params.visualStyle} style. Brief: ${params.prompt}. Recommended baseline visual bible: ${JSON.stringify(baseGlobalStyle)}. Generate exactly ${params.sceneCountToGenerate} distinct scenes.${correctionHint}`,
-              },
-            ],
-          }),
+  const deterministicBuild = (): GeneratedStoryboardPayload => {
+    const cleanSubject = sanitizeNarrationForTts(params.title) || 'This craft';
+    const shortSubject = cleanSubject.split(/\s+/).slice(0, 4).join(' ');
+    const shotAngles = [
+      'close-up perspective over workspace',
+      'medium three-quarter subject shot',
+      'wide room framing showing environment',
+      'detail macro shot of hands and tools',
+      'low-angle atmospheric framing',
+      'over-the-shoulder view of focused work',
+    ];
+    const cameras = [
+      'Slow Dolly In',
+      'Orbital Tracking Shot',
+      'Crane Ascending',
+      'Low-Angle Gimbal Push',
+      'Macro Rack Focus',
+    ];
+    const transitions = ['Cross Dissolve', 'Match Cut', 'Dip to Black'];
+    const audioCues = [
+      'soft lo-fi piano, quiet room tone',
+      'warm ambient synth pad, subtle texture',
+      'minimal muted acoustic pulse, soft room air',
+      'gentle lo-fi keys, light instrumental swell',
+    ];
+
+    const scenes: GeneratedStoryboardPayload['scenes'] = Array.from(
+      { length: params.sceneCountToGenerate },
+      (_, idx) => {
+        const num = idx + 1;
+        const angleCue = shotAngles[idx % shotAngles.length];
+        const lightCue = baseGlobalStyle.palette;
+        const narrationTemplates = [
+          `${shortSubject} begins when every distraction fades and only real execution remains.`,
+          `Most people rush past the fundamentals and miss what ${shortSubject.toLowerCase()} actually demands.`,
+          `One deliberate change in rhythm turns scattered effort into steady, visible progress.`,
+          `Instead of forcing speed, build a repeatable structure you can trust under pressure.`,
+          `That small shift removes friction before mistakes compound across your nightly routine.`,
+          `Every visual detail serves the core idea, keeping attention locked from start to finish.`,
+          `Once the cadence locks in, complex tasks feel calm and effortless to sustain.`,
+          `The real payoff arrives when steady consistency replaces guesswork and wasted hours.`,
+          `Carry this exact framework forward and let quiet discipline do the heavy lifting.`,
+        ];
+        const rawNarration = narrationTemplates[idx % narrationTemplates.length];
+        const repaired = repairOrRegenerateSceneNarration({
+          rawNarration,
+          sceneNumber: num,
+          totalScenes: params.sceneCountToGenerate,
+          topicTitle: cleanSubject,
+          visualContext: `${angleCue} inside ${baseGlobalStyle.setting_world}`,
         });
-        if (res.ok) {
-          const data = await res.json();
-          const rawContent = String(data.choices?.[0]?.message?.content || '{}')
-            .replace(/^```(?:json)?\s*/i, '')
-            .replace(/\s*```$/i, '')
-            .trim();
-          const parsed = JSON.parse(rawContent) as Record<string, unknown>;
-          if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
-            const normalized = normalizeAndRepairLlmPayload(parsed);
-            if (normalized.invalidCount > Math.ceil(normalized.payload.scenes.length * 0.35) && attempt === 0) {
-              correctionHint =
-                ' REJECTED PREVIOUS DRAFT: Some narration fields contained stage/music cues or incomplete sentence fragments. Rewrite every scene narration as complete spoken sentences only.';
-              continue;
-            }
-            return {
-              payload: normalized.payload,
-              providerUsed: 'ollama_cloud',
-              modelUsed: modelId,
-              latencyMs: Date.now() - start,
-            };
-          }
-        }
-      } catch {
-        // Fallback to deterministic orchestrator cleanly
+
+        const concreteVisual = `${angleCue} showing ${cleanSubject} in ${baseGlobalStyle.setting_world}, beat ${num}, ${params.visualStyle}`;
+        const lockedVisual = injectGlobalStyleIntoVisualPrompt(
+          concreteVisual,
+          baseGlobalStyle,
+          `${baseGlobalStyle.time_of_day}, ${lightCue}`
+        );
+        const videoPrompt = injectGlobalStyleIntoVisualPrompt(
+          `${cameras[idx % cameras.length]} across ${angleCue} in ${baseGlobalStyle.setting_world}`,
+          baseGlobalStyle,
+          `${baseGlobalStyle.time_of_day}, ${lightCue}`
+        );
+        const stockQuery = extractCleanStockQuery(
+          `${cleanSubject} ${angleCue} ${baseGlobalStyle.setting_world}`,
+          baseGlobalStyle
+        );
+
+        return {
+          sceneNumber: num,
+          chapterTitle:
+            params.formatType === 'long_form' ? `Chapter ${Math.ceil(num / 3)}: Sequence` : 'Main Sequence',
+          title: `Scene ${String(num).padStart(2, '0')} — ${cleanSubject}`,
+          narration: repaired.narration,
+          narrationText: repaired.narration,
+          audio_cue: audioCues[idx % audioCues.length],
+          visual_prompt: lockedVisual,
+          stock_query: stockQuery,
+          must_match_lighting: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
+          visualDescription: `${concreteVisual} (${baseGlobalStyle.time_of_day})`,
+          imagePrompt: lockedVisual,
+          videoPrompt,
+          cameraMovement: cameras[idx % cameras.length],
+          lightingNotes: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
+          transitionType: transitions[idx % transitions.length],
+          textOverlay:
+            num === 1
+              ? cleanSubject.split(/\s+/).slice(0, 4).join(' ').toUpperCase()
+              : `STEP ${String(num).padStart(2, '0')}`,
+        };
       }
-      break;
-    }
-  }
+    );
 
-  // Deterministic production synthesizer fallback with calibrated word budget, strict spoken-only sentences,
-  // separated audio cues, concrete stock queries, and locked global_style inheritance.
-  const cleanSubject = sanitizeNarrationForTts(params.title) || 'This craft';
-  const shortSubject = cleanSubject.split(/\s+/).slice(0, 4).join(' ');
-  const shotAngles = [
-    'close-up perspective over workspace',
-    'medium three-quarter subject shot',
-    'wide room framing showing environment',
-    'detail macro shot of hands and tools',
-    'low-angle atmospheric framing',
-    'over-the-shoulder view of focused work',
-  ];
-  const cameras = [
-    'Slow Dolly In',
-    'Orbital Tracking Shot',
-    'Crane Ascending',
-    'Low-Angle Gimbal Push',
-    'Macro Rack Focus',
-  ];
-  const transitions = ['Cross Dissolve', 'Match Cut', 'Dip to Black'];
-  const audioCues = [
-    'soft lo-fi piano, quiet room tone',
-    'warm ambient synth pad, subtle texture',
-    'minimal muted acoustic pulse, soft room air',
-    'gentle lo-fi keys, light instrumental swell',
-  ];
-
-  const scenes: GeneratedStoryboardPayload['scenes'] = Array.from(
-    { length: params.sceneCountToGenerate },
-    (_, idx) => {
-      const num = idx + 1;
-      const angleCue = shotAngles[idx % shotAngles.length];
-      const lightCue = baseGlobalStyle.palette;
-      const narrationTemplates = [
-        `${shortSubject} begins when every distraction fades and only real execution remains.`,
-        `Most people rush past the fundamentals and miss what ${shortSubject.toLowerCase()} actually demands.`,
-        `One deliberate change in rhythm turns scattered effort into steady, visible progress.`,
-        `Instead of forcing speed, build a repeatable structure you can trust under pressure.`,
-        `That small shift removes friction before mistakes compound across your nightly routine.`,
-        `Every visual detail serves the core idea, keeping attention locked from start to finish.`,
-        `Once the cadence locks in, complex tasks feel calm and effortless to sustain.`,
-        `The real payoff arrives when steady consistency replaces guesswork and wasted hours.`,
-        `Carry this exact framework forward and let quiet discipline do the heavy lifting.`,
-      ];
-      const rawNarration = narrationTemplates[idx % narrationTemplates.length];
-      const repaired = repairOrRegenerateSceneNarration({
-        rawNarration,
-        sceneNumber: num,
-        totalScenes: params.sceneCountToGenerate,
-        topicTitle: cleanSubject,
-        visualContext: `${angleCue} inside ${baseGlobalStyle.setting_world}`,
-      });
-
-      const concreteVisual = `${angleCue} showing ${cleanSubject} in ${baseGlobalStyle.setting_world}, beat ${num}, ${params.visualStyle}`;
-      const lockedVisual = injectGlobalStyleIntoVisualPrompt(
-        concreteVisual,
-        baseGlobalStyle,
-        `${baseGlobalStyle.time_of_day}, ${lightCue}`
-      );
-      const videoPrompt = injectGlobalStyleIntoVisualPrompt(
-        `${cameras[idx % cameras.length]} across ${angleCue} in ${baseGlobalStyle.setting_world}`,
-        baseGlobalStyle,
-        `${baseGlobalStyle.time_of_day}, ${lightCue}`
-      );
-      const stockQuery = extractCleanStockQuery(
-        `${cleanSubject} ${angleCue} ${baseGlobalStyle.setting_world}`,
-        baseGlobalStyle
-      );
-
-      return {
-        sceneNumber: num,
-        chapterTitle:
-          params.formatType === 'long_form' ? `Chapter ${Math.ceil(num / 3)}: Sequence` : 'Main Sequence',
-        title: `Scene ${String(num).padStart(2, '0')} — ${cleanSubject}`,
-        narration: repaired.narration,
-        narrationText: repaired.narration,
-        audio_cue: audioCues[idx % audioCues.length],
-        visual_prompt: lockedVisual,
-        stock_query: stockQuery,
-        must_match_lighting: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
-        visualDescription: `${concreteVisual} (${baseGlobalStyle.time_of_day})`,
-        imagePrompt: lockedVisual,
-        videoPrompt,
-        cameraMovement: cameras[idx % cameras.length],
-        lightingNotes: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
-        transitionType: transitions[idx % transitions.length],
-        textOverlay:
-          num === 1
-            ? cleanSubject.split(/\s+/).slice(0, 4).join(' ').toUpperCase()
-            : `STEP ${String(num).padStart(2, '0')}`,
-      };
-    }
-  );
-
-  return {
-    payload: {
+    return {
       global_style: baseGlobalStyle,
       creativeBrief: {
         objective: `Produce an audio-driven ${params.targetDurationSec}s ${params.formatType.replace('_', '-')} production for ${params.targetPlatform}.`,
@@ -464,9 +407,102 @@ export async function runOrchestrationReasoning(params: {
         characterBible: [],
       },
       scenes,
+    };
+  };
+
+  const failoverRun = await unifiedProviderRegistry.executeWithFailover<{
+    payload: GeneratedStoryboardPayload;
+    modelUsed: string;
+  }>(
+    {
+      capability: 'text',
+      skipLiveApis: params.skipLiveApis,
+      aspectRatio: params.aspectRatio,
     },
-    providerUsed: 'storyframe_orchestrator',
-    modelUsed: 'deterministic-storyboard-v3',
+    async (ctx) => {
+      if (ctx.provider.id === 'ollama_cloud') {
+        if (!cfg.ollama.configured || !cfg.ollama.apiKey) return null;
+        let correctionHint = '';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const modelId = ctx.modelId || cfg.ollama.defaultModel;
+          const res = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${cfg.ollama.apiKey}`,
+            },
+            signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 24000)),
+            body: JSON.stringify({
+              model: modelId,
+              response_format: { type: 'json_object' },
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You are StoryFrame AI Multi-Agent Orchestrator. Output ONLY strict valid JSON with keys:\n' +
+                    '- global_style: {time_of_day, palette, setting_world, camera_style, negative_rules}\n' +
+                    '- creativeBrief: {objective, targetAudience, toneAndPacing, visualMotif, colorGrading}\n' +
+                    '- script: {hookText, fullNarration, callToAction, alternativeHooks: string[]}\n' +
+                    '- storyboard: {styleGuide, continuityRules, characterBible: [{name, role, visualTraits}]}\n' +
+                    '- scenes: [{sceneNumber, chapterTitle, title, narration, audio_cue, visual_prompt, stock_query, must_match_lighting, video_prompt, cameraMovement, transitionType, textOverlay}]\n\n' +
+                    'STRICT RULES FOR EVERY SCENE:\n' +
+                    '1) "narration" MUST contain ONLY spoken words forming complete grammatical sentences ending in ., !, or ?. ZERO brackets [...], ZERO parentheses (...), ZERO ellipses-only lines, ZERO stage/music/SFX/camera directions (never put "soft wind", "lo-fi piano", "instrumental build", or "silence" inside narration).\n' +
+                    '2) Put background music and SFX mood strictly inside "audio_cue".\n' +
+                    '3) "stock_query" MUST be 3-5 concrete filmable keywords matching the lighting/time_of_day (never abstract concepts).\n' +
+                    '4) "must_match_lighting" MUST match global_style.time_of_day and global_style.palette.\n' +
+                    `5) Total spoken words across ALL scenes MUST be between ${wordBudget.minTotalWords} and ${wordBudget.maxTotalWords} words (~${wordBudget.wordsPerScene} words per scene) so voiceover lands cleanly within target duration without cutting sentences off.\n` +
+                    '6) Keep every textOverlay to max 4 uppercase words.',
+                },
+                {
+                  role: 'user',
+                  content: `Create a ${params.targetDurationSec}s ${params.formatType} (${params.aspectRatio}) video production plan for "${params.title}" targeting ${params.targetPlatform} in ${params.visualStyle} style. Brief: ${params.prompt}. Recommended baseline visual bible: ${JSON.stringify(baseGlobalStyle)}. Generate exactly ${params.sceneCountToGenerate} distinct scenes.${correctionHint}`,
+                },
+              ],
+            }),
+          });
+          if (res.status === 429 || res.status >= 500) {
+            throw new ProviderInvocationError(`Ollama Cloud HTTP ${res.status}`, {
+              statusCode: res.status,
+              retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after')),
+              retryable: true,
+            });
+          }
+          if (!res.ok) return null;
+
+          const data = await res.json();
+          const rawContent = String(data.choices?.[0]?.message?.content || '{}')
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\s*```$/i, '')
+            .trim();
+          const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+          if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+            const normalized = normalizeAndRepairLlmPayload(parsed);
+            if (
+              normalized.invalidCount > Math.ceil(normalized.payload.scenes.length * 0.35) &&
+              attempt === 0
+            ) {
+              correctionHint =
+                ' REJECTED PREVIOUS DRAFT: Some narration fields contained stage/music cues or incomplete sentence fragments. Rewrite every scene narration as complete spoken sentences only.';
+              continue;
+            }
+            return { payload: normalized.payload, modelUsed: modelId };
+          }
+          break;
+        }
+        return null;
+      }
+
+      return {
+        payload: deterministicBuild(),
+        modelUsed: 'deterministic-storyboard-v3',
+      };
+    }
+  );
+
+  return {
+    payload: failoverRun.result.payload,
+    providerUsed: failoverRun.providerUsed,
+    modelUsed: failoverRun.result.modelUsed,
     latencyMs: Date.now() - start,
   };
 }
@@ -705,48 +741,115 @@ export async function generateSceneImageAsset(params: {
     : params.prompt;
   const enrichedPrompt = `${basePrompt.slice(0, 820)}, ${framingCue}, aspect ratio ${validRatio}, distinct sharp visual frame`;
 
-  // 1. FREE AI Image Generation via Cloudflare Workers AI (with Visual QA Gate & retry)
-  if (cfg.cloudflare.workersAiConfigured && cfg.cloudflare.apiToken && cfg.cloudflare.accountId) {
-    const accountId = cfg.cloudflare.accountId.trim();
-    const apiToken = cfg.cloudflare.apiToken.trim();
-    const primaryModel = cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
+  const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const cfRes = await fetch(
-          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${primaryModel}`,
+  const imageRun = await unifiedProviderRegistry.executeWithFailover<{
+    imageUrl: string;
+    providerUsed: string;
+    modelUsed: string;
+    isFallback?: boolean;
+    qaNotes?: string;
+  }>(
+    {
+      capability: 'image',
+      aspectRatio: validRatio,
+      preferFast: params.preferFastStock,
+    },
+    async (ctx) => {
+      if (ctx.provider.id === 'cloudflare_workers_ai') {
+        if (!cfg.cloudflare.workersAiConfigured || !cfg.cloudflare.apiToken || !cfg.cloudflare.accountId) {
+          return null;
+        }
+        const accountId = cfg.cloudflare.accountId.trim();
+        const apiToken = cfg.cloudflare.apiToken.trim();
+        const primaryModel = ctx.modelId || cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const cfRes = await fetch(
+            `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${primaryModel}`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${apiToken}`,
+                'Content-Type': 'application/json',
+              },
+              signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
+              body: JSON.stringify({
+                prompt: enrichedPrompt,
+                steps: 4,
+                seed: randomSeed + attempt * 17,
+              }),
+            }
+          );
+
+          if (cfRes.ok) {
+            const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
+            let candidateUri: string | null = null;
+            if (contentType.includes('application/json')) {
+              const cfData = await cfRes.json();
+              const b64Image = cfData?.result?.image;
+              if (typeof b64Image === 'string' && b64Image.length > 64) {
+                candidateUri = `data:image/jpeg;base64,${b64Image}`;
+              }
+            } else if (contentType.includes('image/')) {
+              const arrBuf = await cfRes.arrayBuffer();
+              if (arrBuf.byteLength > 256) {
+                const mime = contentType.split(';')[0].trim() || 'image/png';
+                candidateUri = `data:${mime};base64,${Buffer.from(arrBuf).toString('base64')}`;
+              }
+            }
+            if (candidateUri) {
+              const qa = await runQaGateOnRemoteOrDataVisual({
+                sourceUrl: candidateUri,
+                targetAspectRatio: validRatio,
+                globalStyle: params.globalStyle,
+              });
+              if (qa.passed) {
+                return {
+                  imageUrl: candidateUri,
+                  providerUsed: 'cloudflare_workers_ai',
+                  modelUsed: primaryModel,
+                  qaNotes: 'Passed visual QA gate (sharpness, lighting, aspect).',
+                };
+              }
+              if (attempt === 0) continue;
+            }
+          } else if (cfRes.status === 429 || cfRes.status >= 500) {
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 850));
+              continue;
+            }
+            throw new ProviderInvocationError(`Cloudflare Workers AI HTTP ${cfRes.status}`, {
+              statusCode: cfRes.status,
+              retryAfterMs: parseRetryAfterMs(cfRes.headers.get('retry-after')),
+              retryable: true,
+            });
+          }
+          break;
+        }
+
+        // Secondary free Cloudflare Workers AI model: SDXL
+        const sdxlModel = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
+        const sdxlRes = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${sdxlModel}`,
           {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${apiToken}`,
               'Content-Type': 'application/json',
             },
-            signal: AbortSignal.timeout(25000),
+            signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
             body: JSON.stringify({
               prompt: enrichedPrompt,
-              steps: 4,
-              seed: randomSeed + attempt * 17,
+              num_steps: 16,
+              seed: randomSeed + 31,
             }),
           }
         );
-
-        if (cfRes.ok) {
-          const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
-          let candidateUri: string | null = null;
-          if (contentType.includes('application/json')) {
-            const cfData = await cfRes.json();
-            const b64Image = cfData?.result?.image;
-            if (typeof b64Image === 'string' && b64Image.length > 64) {
-              candidateUri = `data:image/jpeg;base64,${b64Image}`;
-            }
-          } else if (contentType.includes('image/')) {
-            const arrBuf = await cfRes.arrayBuffer();
-            if (arrBuf.byteLength > 256) {
-              const mime = contentType.split(';')[0].trim() || 'image/png';
-              candidateUri = `data:${mime};base64,${Buffer.from(arrBuf).toString('base64')}`;
-            }
-          }
-          if (candidateUri) {
+        if (sdxlRes.ok) {
+          const arrBuf = await sdxlRes.arrayBuffer();
+          if (arrBuf.byteLength > 256) {
+            const candidateUri = `data:image/png;base64,${Buffer.from(arrBuf).toString('base64')}`;
             const qa = await runQaGateOnRemoteOrDataVisual({
               sourceUrl: candidateUri,
               targetAspectRatio: validRatio,
@@ -756,172 +859,76 @@ export async function generateSceneImageAsset(params: {
               return {
                 imageUrl: candidateUri,
                 providerUsed: 'cloudflare_workers_ai',
-                modelUsed: primaryModel,
-                latencyMs: Date.now() - start,
-                qaNotes: 'Passed visual QA gate (sharpness, lighting, aspect).',
+                modelUsed: sdxlModel,
+                qaNotes: 'Passed visual QA gate (SDXL fallback).',
               };
             }
-            if (attempt === 0) continue; // Retry once with new seed if failed QA
           }
-        } else if ((cfRes.status === 429 || cfRes.status >= 500) && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 850));
-          continue;
-        }
-        break;
-      } catch {
-        if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 600));
-          continue;
-        }
-      }
-    }
-
-    // 1b. Secondary free Cloudflare Workers AI model: SDXL
-    try {
-      const sdxlModel = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
-      const sdxlRes = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${sdxlModel}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiToken}`,
-            'Content-Type': 'application/json',
-          },
-          signal: AbortSignal.timeout(25000),
-          body: JSON.stringify({
-            prompt: enrichedPrompt,
-            num_steps: 16,
-            seed: randomSeed + 31,
-          }),
-        }
-      );
-      if (sdxlRes.ok) {
-        const arrBuf = await sdxlRes.arrayBuffer();
-        if (arrBuf.byteLength > 256) {
-          const candidateUri = `data:image/png;base64,${Buffer.from(arrBuf).toString('base64')}`;
-          const qa = await runQaGateOnRemoteOrDataVisual({
-            sourceUrl: candidateUri,
-            targetAspectRatio: validRatio,
-            globalStyle: params.globalStyle,
+        } else if (sdxlRes.status === 429 || sdxlRes.status >= 500) {
+          throw new ProviderInvocationError(`Cloudflare SDXL HTTP ${sdxlRes.status}`, {
+            statusCode: sdxlRes.status,
+            retryAfterMs: parseRetryAfterMs(sdxlRes.headers.get('retry-after')),
+            retryable: true,
           });
-          if (qa.passed) {
-            return {
-              imageUrl: candidateUri,
-              providerUsed: 'cloudflare_workers_ai',
-              modelUsed: sdxlModel,
-              latencyMs: Date.now() - start,
-              qaNotes: 'Passed visual QA gate (SDXL fallback).',
-            };
-          }
         }
+        return null;
       }
-    } catch {
-      // Fall through to Pexels / Leonardo AI
-    }
-  }
 
-  const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
-
-  // 2. When preferFastStock is set, try Pexels first then Leonardo; otherwise Leonardo first then Pexels
-  if (params.preferFastStock) {
-    if (cfg.pexels.configured && cfg.pexels.apiKey) {
-      const photoUrl = await tryPexelsImageCandidate({
-        apiKey: cfg.pexels.apiKey,
-        query: cleanQuery,
-        aspectRatio: validRatio,
-        sceneIdx,
-        excludeSet,
-        globalStyle: params.globalStyle,
-      });
-      if (photoUrl) {
+      if (ctx.provider.id === 'pexels_photo') {
+        if (!cfg.pexels.configured || !cfg.pexels.apiKey) return null;
+        const photoUrl = await tryPexelsImageCandidate({
+          apiKey: cfg.pexels.apiKey,
+          query: cleanQuery,
+          aspectRatio: validRatio,
+          sceneIdx,
+          excludeSet,
+          globalStyle: params.globalStyle,
+        });
+        if (!photoUrl) return null;
         return {
           imageUrl: photoUrl,
           providerUsed: 'pexels',
           modelUsed: 'pexels-v1-editorial',
-          latencyMs: Date.now() - start,
           qaNotes: `Matched stock photo for "${cleanQuery}" passing visual QA gate.`,
         };
       }
-    }
 
-    if (cfg.leonardo.configured && cfg.leonardo.apiKey) {
-      const leoUrl = await tryLeonardoImageCandidate({
-        apiKey: cfg.leonardo.apiKey,
-        prompt: enrichedPrompt,
-        aspectRatio: validRatio,
-        excludeSet,
-      });
-      if (leoUrl) {
+      if (ctx.provider.id === 'leonardo_ai') {
+        if (!cfg.leonardo.configured || !cfg.leonardo.apiKey) return null;
+        const leoUrl = await tryLeonardoImageCandidate({
+          apiKey: cfg.leonardo.apiKey,
+          prompt: enrichedPrompt,
+          aspectRatio: validRatio,
+          excludeSet,
+        });
+        if (!leoUrl) return null;
         const qa = await runQaGateOnRemoteOrDataVisual({
           sourceUrl: leoUrl,
           targetAspectRatio: validRatio,
           globalStyle: params.globalStyle,
         });
-        if (qa.passed) {
-          return {
-            imageUrl: leoUrl,
-            providerUsed: 'leonardo_ai',
-            modelUsed: 'leonardo-rest-v1',
-            latencyMs: Date.now() - start,
-            qaNotes: 'Passed visual QA gate.',
-          };
-        }
-      }
-    }
-  } else {
-    if (cfg.leonardo.configured && cfg.leonardo.apiKey) {
-      const leoUrl = await tryLeonardoImageCandidate({
-        apiKey: cfg.leonardo.apiKey,
-        prompt: enrichedPrompt,
-        aspectRatio: validRatio,
-        excludeSet,
-      });
-      if (leoUrl) {
-        const qa = await runQaGateOnRemoteOrDataVisual({
-          sourceUrl: leoUrl,
-          targetAspectRatio: validRatio,
-          globalStyle: params.globalStyle,
-        });
-        if (qa.passed) {
-          return {
-            imageUrl: leoUrl,
-            providerUsed: 'leonardo_ai',
-            modelUsed: 'leonardo-rest-v1',
-            latencyMs: Date.now() - start,
-            qaNotes: 'Passed visual QA gate.',
-          };
-        }
-      }
-    }
-
-    if (cfg.pexels.configured && cfg.pexels.apiKey) {
-      const photoUrl = await tryPexelsImageCandidate({
-        apiKey: cfg.pexels.apiKey,
-        query: cleanQuery,
-        aspectRatio: validRatio,
-        sceneIdx,
-        excludeSet,
-        globalStyle: params.globalStyle,
-      });
-      if (photoUrl) {
+        if (!qa.passed) return null;
         return {
-          imageUrl: photoUrl,
-          providerUsed: 'pexels',
-          modelUsed: 'pexels-v1-editorial',
-          latencyMs: Date.now() - start,
-          qaNotes: `Matched stock photo for "${cleanQuery}" passing visual QA gate.`,
+          imageUrl: leoUrl,
+          providerUsed: 'leonardo_ai',
+          modelUsed: 'leonardo-rest-v1',
+          qaNotes: 'Passed visual QA gate.',
         };
       }
+
+      return {
+        imageUrl: getStudioReferenceImage(sceneIdx, validRatio),
+        providerUsed: 'studio_vault_fallback',
+        modelUsed: 'curated-reference-frame',
+        isFallback: true,
+        qaNotes: 'Curated studio vault still selected for clean Ken Burns motion.',
+      };
     }
-  }
+  );
 
   return {
-    imageUrl: getStudioReferenceImage(sceneIdx, validRatio),
-    providerUsed: 'studio_vault_fallback',
-    modelUsed: 'curated-reference-frame',
+    ...imageRun.result,
     latencyMs: Date.now() - start,
-    isFallback: true,
-    qaNotes: 'Curated studio vault still selected for clean Ken Burns motion.',
   };
 }
 
@@ -1362,182 +1369,12 @@ export async function generateSceneVideoClip(params: {
     };
   }
 
-  // 1. Live VideoGen Standalone Clip Tool (`POST /v1/tools/generate-video-clip` + `GET /v1/tools/executions/{id}`)
   const shouldTryVideoGen =
     params.enableVideoGen === true ||
     (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false);
-  if (shouldTryVideoGen && cfg.videogen.configured && cfg.videogen.apiKey) {
-    try {
-      const clipRes = await fetch(`${cfg.videogen.baseUrl}/v1/tools/generate-video-clip`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(12000),
-        body: JSON.stringify({
-          prompt: params.aiStyle
-            ? `${lockedPrompt.slice(0, 480)}. Style: ${params.aiStyle.slice(0, 260)}`
-            : lockedPrompt.slice(0, 740),
-          durationSeconds: clampedSec,
-          aspectRatio: toVideoGenAspectRatio(validAspect),
-          quality: 'HIGH',
-          generateAudio: false,
-          suppressBackgroundMusic: true,
-          isOutputTemporary: true,
-        }),
-      });
-
-      if (clipRes.ok) {
-        const clipData = await clipRes.json().catch(() => ({}));
-        const toolExecutionId = clipData?.toolExecutionId ? String(clipData.toolExecutionId) : null;
-        if (toolExecutionId) {
-          pendingVideoGenRunId = toolExecutionId;
-          const maxPolls = Math.max(1, Math.min(12, params.maxVideoGenPolls ?? 4));
-          for (let i = 0; i < maxPolls; i++) {
-            await new Promise((r) => setTimeout(r, 3000));
-            const pollRes = await fetch(
-              `${cfg.videogen.baseUrl}/v1/tools/executions/${encodeURIComponent(toolExecutionId)}`,
-              {
-                headers: {
-                  Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
-                  Accept: 'application/json',
-                },
-                signal: AbortSignal.timeout(6000),
-              }
-            ).catch(() => null);
-            if (!pollRes?.ok) continue;
-            const pollData = await pollRes.json().catch(() => ({}));
-            const dlUrl = pollData?.results?.[0]?.downloadUrl || null;
-            if (pollData?.status === 'succeeded' && typeof dlUrl === 'string' && validateSafeExternalUrl(dlUrl).valid) {
-              const qa = await runQaGateOnRemoteOrDataVisual({
-                sourceUrl: dlUrl,
-                targetAspectRatio: validAspect,
-                globalStyle: params.globalStyle,
-              });
-              if (qa.passed) {
-                return {
-                  videoUrl: dlUrl,
-                  providerUsed: 'videogen',
-                  modelUsed: 'videogen-generate-video-clip',
-                  latencyMs: Date.now() - start,
-                  note: 'Generated standalone AI motion scene clip via VideoGen generate-video-clip (QA passed).',
-                  videoGenRunId: toolExecutionId,
-                };
-              }
-              break;
-            }
-            if (pollData?.status === 'failed' || pollData?.status === 'cancelled') {
-              break;
-            }
-          }
-        }
-      }
-    } catch {
-      // Fall through cleanly to Everypixel / Pexels rotation
-    }
-  }
-
-  // 2. Live AI Video Generation: Everypixel Labs API (`EVERYPIXEL_API_KEY`)
-  if (params.enableEverypixelVideo !== false && cfg.everypixel.configured) {
-    const authHeaders = buildEverypixelAuthHeaders(cfg);
-    const videoModel = cfg.everypixel.videoModel || 'kling-3';
-    const maxPolls = Math.max(1, Math.min(8, params.maxEverypixelPolls ?? 4));
-    const publicRefImg =
-      params.referenceImageUrl && params.referenceImageUrl.startsWith('https://')
-        ? params.referenceImageUrl
-        : undefined;
-
-    for (const authHeader of authHeaders) {
-      try {
-        const submitRes = await fetch('https://api.everypixel.com/v1/video_generate', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            Authorization: authHeader,
-          },
-          signal: AbortSignal.timeout(10000),
-          body: JSON.stringify({
-            model: videoModel,
-            prompt: lockedPrompt.slice(0, 680),
-            aspect_ratio: validAspect === '1:1' ? '16:9' : validAspect,
-            resolution: '720p',
-            duration: clampedSec,
-            ...(publicRefImg ? { image_url: publicRefImg } : {}),
-          }),
-        });
-
-        if (submitRes.status === 401 || submitRes.status === 403) {
-          continue; // Try alternate auth header format
-        }
-
-        if (submitRes.ok) {
-          const submitData = await submitRes.json();
-          const immediateUrl =
-            submitData.video_url ||
-            submitData.result?.video_url ||
-            submitData.output?.video_url ||
-            null;
-          if (immediateUrl) {
-            const qa = await runQaGateOnRemoteOrDataVisual({
-              sourceUrl: String(immediateUrl),
-              targetAspectRatio: validAspect,
-              globalStyle: params.globalStyle,
-            });
-            if (qa.passed) {
-              return {
-                videoUrl: String(immediateUrl),
-                providerUsed: 'everypixel_video',
-                modelUsed: videoModel,
-                latencyMs: Date.now() - start,
-                note: `Generated live AI video clip via Everypixel Labs (${videoModel}).`,
-                everypixelTaskId: submitData.task_id ? String(submitData.task_id) : null,
-                videoGenRunId: pendingVideoGenRunId,
-              };
-            }
-          }
-
-          const taskId = submitData.task_id || submitData.id;
-          if (taskId) {
-            pendingEverypixelTaskId = String(taskId);
-            // Bounded interactive poll so API stays responsive
-            for (let attempt = 0; attempt < maxPolls; attempt++) {
-              await new Promise((r) => setTimeout(r, 2500));
-              const poll = await pollEverypixelVideoStatus(pendingEverypixelTaskId);
-              if (poll.status === 'succeeded' && poll.videoUrl) {
-                const qa = await runQaGateOnRemoteOrDataVisual({
-                  sourceUrl: poll.videoUrl,
-                  targetAspectRatio: validAspect,
-                  globalStyle: params.globalStyle,
-                });
-                if (qa.passed) {
-                  return {
-                    videoUrl: poll.videoUrl,
-                    providerUsed: 'everypixel_video',
-                    modelUsed: videoModel,
-                    latencyMs: Date.now() - start,
-                    note: `Generated live AI video clip via Everypixel Labs (${videoModel}).`,
-                    everypixelTaskId: pendingEverypixelTaskId,
-                    videoGenRunId: pendingVideoGenRunId,
-                  };
-                }
-                break;
-              }
-              if (poll.status === 'failed') {
-                pendingEverypixelTaskId = null;
-                break;
-              }
-            }
-          }
-          break; // Auth succeeded; if still rendering, fall back to QA-verified Pexels or Ken Burns still
-        }
-      } catch {
-        // Fall through cleanly to Pexels Video API
-      }
-    }
-  }
+  const excludeVideoProviders: string[] = [];
+  if (!shouldTryVideoGen) excludeVideoProviders.push('videogen');
+  if (params.enableEverypixelVideo === false) excludeVideoProviders.push('everypixel_video');
 
   const tryPexelsVideo = async (queryText: string) => {
     if (!cfg.pexels.configured || !cfg.pexels.apiKey) return null;
@@ -1550,6 +1387,13 @@ export async function generateSceneVideoClip(params: {
           signal: AbortSignal.timeout(5000),
         }
       );
+      if (res.status === 429 || res.status >= 500) {
+        throw new ProviderInvocationError(`Pexels Video HTTP ${res.status}`, {
+          statusCode: res.status,
+          retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after')),
+          retryable: true,
+        });
+      }
       if (res.ok) {
         const data = await res.json();
         const videos: Array<{
@@ -1589,7 +1433,6 @@ export async function generateSceneVideoClip(params: {
               ? 'everypixel_queued + pexels_video'
               : 'pexels_video',
             modelUsed: 'pexels-hd-mp4',
-            latencyMs: Date.now() - start,
             note: pendingVideoGenRunId
               ? `VideoGen run queued (${pendingVideoGenRunId}); attached QA-verified Pexels HD MP4.`
               : pendingEverypixelTaskId
@@ -1600,40 +1443,242 @@ export async function generateSceneVideoClip(params: {
           };
         }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof ProviderInvocationError) throw err;
       return null;
     }
     return null;
   };
 
-  // 3. Pexels HD MP4 B-Roll (try primary query then simplified fallback query if QA rejected initial matches)
-  const pexelsRes = await tryPexelsVideo(cleanQuery);
-  if (pexelsRes) return pexelsRes;
+  const videoRun = await unifiedProviderRegistry.executeWithFailover<{
+    videoUrl: string | null;
+    providerUsed: string;
+    modelUsed: string;
+    note: string;
+    everypixelTaskId?: string | null;
+    videoGenRunId?: string | null;
+  }>(
+    {
+      capability: 'video',
+      aspectRatio: validAspect,
+      durationSec: clampedSec,
+      preferredProvider:
+        params.preferredVideoProvider && params.preferredVideoProvider !== 'ffmpeg_motion'
+          ? params.preferredVideoProvider
+          : undefined,
+      excludeProviders: excludeVideoProviders,
+    },
+    async (ctx) => {
+      if (ctx.provider.id === 'videogen') {
+        if (!cfg.videogen.configured || !cfg.videogen.apiKey) return null;
+        const clipRes = await fetch(`${cfg.videogen.baseUrl}/v1/tools/generate-video-clip`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            prompt: params.aiStyle
+              ? `${lockedPrompt.slice(0, 480)}. Style: ${params.aiStyle.slice(0, 260)}`
+              : lockedPrompt.slice(0, 740),
+            durationSeconds: clampedSec,
+            aspectRatio: toVideoGenAspectRatio(validAspect),
+            quality: 'HIGH',
+            generateAudio: false,
+            suppressBackgroundMusic: true,
+            isOutputTemporary: true,
+          }),
+        });
 
-  const fallbackQuery = params.globalStyle?.is_dark_night_mood
-    ? 'dark room minimal desk lamp night'
-    : 'minimal studio work portrait';
-  if (fallbackQuery !== cleanQuery) {
-    const fallbackPexels = await tryPexelsVideo(fallbackQuery);
-    if (fallbackPexels) return fallbackPexels;
-  }
+        if (clipRes.status === 429 || clipRes.status >= 500) {
+          throw new ProviderInvocationError(`VideoGen HTTP ${clipRes.status}`, {
+            statusCode: clipRes.status,
+            retryAfterMs: parseRetryAfterMs(clipRes.headers.get('retry-after')),
+            retryable: true,
+          });
+        }
+        if (clipRes.ok) {
+          const clipData = await clipRes.json().catch(() => ({}));
+          const toolExecutionId = clipData?.toolExecutionId ? String(clipData.toolExecutionId) : null;
+          if (toolExecutionId) {
+            pendingVideoGenRunId = toolExecutionId;
+            const maxPolls = Math.max(1, Math.min(12, params.maxVideoGenPolls ?? 4));
+            for (let i = 0; i < maxPolls; i++) {
+              await new Promise((r) => setTimeout(r, 3000));
+              const pollRes = await fetch(
+                `${cfg.videogen.baseUrl}/v1/tools/executions/${encodeURIComponent(toolExecutionId)}`,
+                {
+                  headers: {
+                    Authorization: `Bearer ${cfg.videogen.apiKey.trim()}`,
+                    Accept: 'application/json',
+                  },
+                  signal: AbortSignal.timeout(6000),
+                }
+              ).catch(() => null);
+              if (!pollRes?.ok) continue;
+              const pollData = await pollRes.json().catch(() => ({}));
+              const dlUrl = pollData?.results?.[0]?.downloadUrl || null;
+              if (pollData?.status === 'succeeded' && typeof dlUrl === 'string' && validateSafeExternalUrl(dlUrl).valid) {
+                const qa = await runQaGateOnRemoteOrDataVisual({
+                  sourceUrl: dlUrl,
+                  targetAspectRatio: validAspect,
+                  globalStyle: params.globalStyle,
+                });
+                if (qa.passed) {
+                  return {
+                    videoUrl: dlUrl,
+                    providerUsed: 'videogen',
+                    modelUsed: 'videogen-generate-video-clip',
+                    note: 'Generated standalone AI motion scene clip via VideoGen generate-video-clip (QA passed).',
+                    videoGenRunId: toolExecutionId,
+                  };
+                }
+                break;
+              }
+              if (pollData?.status === 'failed' || pollData?.status === 'cancelled') {
+                break;
+              }
+            }
+          }
+        }
+        return null;
+      }
+
+      if (ctx.provider.id === 'everypixel_video') {
+        if (!cfg.everypixel.configured) return null;
+        const authHeaders = buildEverypixelAuthHeaders(cfg);
+        const videoModel = ctx.modelId || cfg.everypixel.videoModel || 'kling-3';
+        const maxPolls = Math.max(1, Math.min(8, params.maxEverypixelPolls ?? 4));
+        const publicRefImg =
+          params.referenceImageUrl && params.referenceImageUrl.startsWith('https://')
+            ? params.referenceImageUrl
+            : undefined;
+
+        for (const authHeader of authHeaders) {
+          const submitRes = await fetch('https://api.everypixel.com/v1/video_generate', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: authHeader,
+            },
+            signal: AbortSignal.timeout(10000),
+            body: JSON.stringify({
+              model: videoModel,
+              prompt: lockedPrompt.slice(0, 680),
+              aspect_ratio: validAspect === '1:1' ? '16:9' : validAspect,
+              resolution: '720p',
+              duration: clampedSec,
+              ...(publicRefImg ? { image_url: publicRefImg } : {}),
+            }),
+          });
+
+          if (submitRes.status === 401 || submitRes.status === 403) continue;
+          if (submitRes.status === 429 || submitRes.status >= 500) {
+            throw new ProviderInvocationError(`Everypixel HTTP ${submitRes.status}`, {
+              statusCode: submitRes.status,
+              retryAfterMs: parseRetryAfterMs(submitRes.headers.get('retry-after')),
+              retryable: true,
+            });
+          }
+
+          if (submitRes.ok) {
+            const submitData = await submitRes.json();
+            const immediateUrl =
+              submitData.video_url ||
+              submitData.result?.video_url ||
+              submitData.output?.video_url ||
+              null;
+            if (immediateUrl) {
+              const qa = await runQaGateOnRemoteOrDataVisual({
+                sourceUrl: String(immediateUrl),
+                targetAspectRatio: validAspect,
+                globalStyle: params.globalStyle,
+              });
+              if (qa.passed) {
+                return {
+                  videoUrl: String(immediateUrl),
+                  providerUsed: 'everypixel_video',
+                  modelUsed: videoModel,
+                  note: `Generated live AI video clip via Everypixel Labs (${videoModel}).`,
+                  everypixelTaskId: submitData.task_id ? String(submitData.task_id) : null,
+                  videoGenRunId: pendingVideoGenRunId,
+                };
+              }
+            }
+
+            const taskId = submitData.task_id || submitData.id;
+            if (taskId) {
+              pendingEverypixelTaskId = String(taskId);
+              for (let attempt = 0; attempt < maxPolls; attempt++) {
+                await new Promise((r) => setTimeout(r, 2500));
+                const poll = await pollEverypixelVideoStatus(pendingEverypixelTaskId);
+                if (poll.status === 'succeeded' && poll.videoUrl) {
+                  const qa = await runQaGateOnRemoteOrDataVisual({
+                    sourceUrl: poll.videoUrl,
+                    targetAspectRatio: validAspect,
+                    globalStyle: params.globalStyle,
+                  });
+                  if (qa.passed) {
+                    return {
+                      videoUrl: poll.videoUrl,
+                      providerUsed: 'everypixel_video',
+                      modelUsed: videoModel,
+                      note: `Generated live AI video clip via Everypixel Labs (${videoModel}).`,
+                      everypixelTaskId: pendingEverypixelTaskId,
+                      videoGenRunId: pendingVideoGenRunId,
+                    };
+                  }
+                  break;
+                }
+                if (poll.status === 'failed') {
+                  pendingEverypixelTaskId = null;
+                  break;
+                }
+              }
+            }
+            break;
+          }
+        }
+        return null;
+      }
+
+      if (ctx.provider.id === 'pexels_video') {
+        const primary = await tryPexelsVideo(cleanQuery);
+        if (primary) return primary;
+        const fallbackQuery = params.globalStyle?.is_dark_night_mood
+          ? 'dark room minimal desk lamp night'
+          : 'minimal studio work portrait';
+        if (fallbackQuery !== cleanQuery) {
+          return tryPexelsVideo(fallbackQuery);
+        }
+        return null;
+      }
+
+      return {
+        videoUrl: null,
+        providerUsed: pendingVideoGenRunId
+          ? 'videogen_queued + ffmpeg_motion'
+          : pendingEverypixelTaskId
+          ? 'everypixel_queued + ffmpeg_motion'
+          : 'ffmpeg_motion_compiler',
+        modelUsed: 'h264-zoompan-motion',
+        note: pendingVideoGenRunId
+          ? `VideoGen workflow queued (${pendingVideoGenRunId}); Ken Burns motion active on locked AI keyframe.`
+          : pendingEverypixelTaskId
+          ? `Everypixel AI video queued (task ${pendingEverypixelTaskId}); Ken Burns motion active on locked AI keyframe.`
+          : 'Scene renders with smooth server-side FFmpeg Ken Burns motion on QA-verified AI keyframe.',
+        everypixelTaskId: pendingEverypixelTaskId,
+        videoGenRunId: pendingVideoGenRunId,
+      };
+    }
+  );
 
   return {
-    videoUrl: null,
-    providerUsed: pendingVideoGenRunId
-      ? 'videogen_queued + ffmpeg_motion'
-      : pendingEverypixelTaskId
-      ? 'everypixel_queued + ffmpeg_motion'
-      : 'ffmpeg_motion_compiler',
-    modelUsed: 'h264-zoompan-motion',
+    ...videoRun.result,
     latencyMs: Date.now() - start,
-    note: pendingVideoGenRunId
-      ? `VideoGen workflow queued (${pendingVideoGenRunId}); Ken Burns motion active on locked AI keyframe.`
-      : pendingEverypixelTaskId
-      ? `Everypixel AI video queued (task ${pendingEverypixelTaskId}); Ken Burns motion active on locked AI keyframe.`
-      : 'Scene renders with smooth server-side FFmpeg Ken Burns motion on QA-verified AI keyframe.',
-    everypixelTaskId: pendingEverypixelTaskId,
-    videoGenRunId: pendingVideoGenRunId,
   };
 }
 
@@ -1714,58 +1759,78 @@ export async function generateVoiceoverNarration(params: {
       ? Number(Math.max(wordDerivedSec, params.durationSec - 0.35).toFixed(2))
       : wordDerivedSec;
 
-  // Primary: ElevenLabs Multilingual v2 (ELEVENLABS_API_KEY)
-  if (cfg.elevenlabs.configured && cfg.elevenlabs.apiKey) {
-    try {
-      const voiceId =
-        params.elevenLabsVoiceId && /^[a-zA-Z0-9_-]{8,64}$/.test(params.elevenLabsVoiceId)
-          ? params.elevenLabsVoiceId
-          : (params.voiceName && ELEVENLABS_VOICE_MAP[params.voiceName]) ||
-            '21m00Tcm4TlvDq8ikWAM'; // Rachel default
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'xi-api-key': cfg.elevenlabs.apiKey,
-          },
-          signal: AbortSignal.timeout(12000),
-          body: JSON.stringify({
-            text: sanitizedText,
-            model_id: 'eleven_multilingual_v2',
-          }),
-        });
-        if (res.ok) {
-          const arrBuf = await res.arrayBuffer();
-          const b64 = Buffer.from(arrBuf).toString('base64');
-          return {
-            audioDataUrl: `data:audio/mpeg;base64,${b64}`,
-            sanitizedText,
-            estimatedSpokenDurationSec: fallbackDurationSec,
-            providerUsed: 'elevenlabs',
-            modelUsed: 'eleven_multilingual_v2',
-            latencyMs: Date.now() - start,
-          };
+  const voiceRun = await unifiedProviderRegistry.executeWithFailover<{
+    audioDataUrl: string;
+    sanitizedText: string;
+    estimatedSpokenDurationSec: number;
+    modelUsed: string;
+    isSyntheticFallback?: boolean;
+  }>(
+    {
+      capability: 'voice',
+      inputChars: sanitizedText.length,
+    },
+    async (ctx) => {
+      if (ctx.provider.id === 'elevenlabs') {
+        if (!cfg.elevenlabs.configured || !cfg.elevenlabs.apiKey) return null;
+        const voiceId =
+          params.elevenLabsVoiceId && /^[a-zA-Z0-9_-]{8,64}$/.test(params.elevenLabsVoiceId)
+            ? params.elevenLabsVoiceId
+            : (params.voiceName && ELEVENLABS_VOICE_MAP[params.voiceName]) ||
+              '21m00Tcm4TlvDq8ikWAM';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'xi-api-key': cfg.elevenlabs.apiKey,
+            },
+            signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 12000)),
+            body: JSON.stringify({
+              text: sanitizedText,
+              model_id: 'eleven_multilingual_v2',
+            }),
+          });
+          if (res.ok) {
+            const arrBuf = await res.arrayBuffer();
+            const b64 = Buffer.from(arrBuf).toString('base64');
+            return {
+              audioDataUrl: `data:audio/mpeg;base64,${b64}`,
+              sanitizedText,
+              estimatedSpokenDurationSec: fallbackDurationSec,
+              modelUsed: 'eleven_multilingual_v2',
+            };
+          }
+          if (res.status === 429 || res.status >= 500) {
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 900));
+              continue;
+            }
+            throw new ProviderInvocationError(`ElevenLabs HTTP ${res.status}`, {
+              statusCode: res.status,
+              retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after')),
+              retryable: true,
+            });
+          }
+          break;
         }
-        if ((res.status === 429 || res.status >= 500) && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 900));
-          continue;
-        }
-        break;
+        return null;
       }
-    } catch {
-      // Fallback cleanly to deterministic harmonic WAV
+
+      return {
+        audioDataUrl: synthesizeHarmonicVoiceWavDataUrl(fallbackDurationSec),
+        sanitizedText,
+        estimatedSpokenDurationSec: fallbackDurationSec,
+        modelUsed: 'synthetic-harmonic-wav',
+        isSyntheticFallback: true,
+      };
     }
-  }
+  );
 
   return {
-    audioDataUrl: synthesizeHarmonicVoiceWavDataUrl(fallbackDurationSec),
-    sanitizedText,
-    estimatedSpokenDurationSec: fallbackDurationSec,
-    providerUsed: 'storyframe_dsp_fallback',
-    modelUsed: 'synthetic-harmonic-wav',
+    ...voiceRun.result,
+    providerUsed: voiceRun.providerUsed,
     latencyMs: Date.now() - start,
-    isSyntheticFallback: true,
   };
 }
 
@@ -1795,95 +1860,115 @@ export async function alignAudioWithDeepgramNova2(params: {
   const start = Date.now();
   const cfg = getServerEnvConfig();
 
-  if (cfg.deepgram.configured && cfg.deepgram.apiKey && params.audioBuffer.byteLength > 256) {
-    try {
-      const res = await fetch(
-        'https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&punctuate=true&utterances=true',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Token ${cfg.deepgram.apiKey.trim()}`,
-            'Content-Type': params.contentType || 'audio/mpeg',
-          },
-          signal: AbortSignal.timeout(12000),
-          body: new Uint8Array(params.audioBuffer),
+  const alignRun = await unifiedProviderRegistry.executeWithFailover<{
+    cues: AlignedCaptionCue[];
+    transcript: string;
+    providerUsed: 'deepgram' | 'deterministic_aligner';
+    modelUsed: string;
+    wordCount: number;
+  }>(
+    { capability: 'transcription' },
+    async (ctx) => {
+      if (ctx.provider.id === 'deepgram') {
+        if (!cfg.deepgram.configured || !cfg.deepgram.apiKey || params.audioBuffer.byteLength <= 256) {
+          return null;
         }
-      );
+        const res = await fetch(
+          'https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&punctuate=true&utterances=true',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Token ${cfg.deepgram.apiKey.trim()}`,
+              'Content-Type': params.contentType || 'audio/mpeg',
+            },
+            signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 12000)),
+            body: new Uint8Array(params.audioBuffer),
+          }
+        );
 
-      if (res.ok) {
-        const data = (await res.json().catch(() => ({}))) as {
-          results?: {
-            channels?: Array<{
-              alternatives?: Array<{
-                transcript?: string;
-                words?: Array<{ word?: string; punctuated_word?: string; start?: number; end?: number }>;
+        if (res.status === 429 || res.status >= 500) {
+          throw new ProviderInvocationError(`Deepgram HTTP ${res.status}`, {
+            statusCode: res.status,
+            retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after')),
+            retryable: true,
+          });
+        }
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            results?: {
+              channels?: Array<{
+                alternatives?: Array<{
+                  transcript?: string;
+                  words?: Array<{ word?: string; punctuated_word?: string; start?: number; end?: number }>;
+                }>;
               }>;
-            }>;
+            };
           };
-        };
-        const alt = data.results?.channels?.[0]?.alternatives?.[0];
-        const words = Array.isArray(alt?.words) ? alt.words : [];
-        if (words.length > 0) {
-          const cues: AlignedCaptionCue[] = [];
-          const chunkSize = 4;
-          for (let i = 0; i < words.length; i += chunkSize) {
-            const slice = words.slice(i, i + chunkSize);
-            const first = slice[0];
-            const last = slice[slice.length - 1];
-            const phrase = slice
-              .map((w) => (w.punctuated_word || w.word || '').trim())
-              .filter(Boolean)
-              .join(' ');
-            if (phrase) {
-              cues.push({
-                startSec: Number((first.start ?? 0).toFixed(2)),
-                endSec: Number((last.end ?? (first.start ?? 0) + 0.5).toFixed(2)),
-                text: phrase,
-              });
+          const alt = data.results?.channels?.[0]?.alternatives?.[0];
+          const words = Array.isArray(alt?.words) ? alt.words : [];
+          if (words.length > 0) {
+            const cues: AlignedCaptionCue[] = [];
+            const chunkSize = 4;
+            for (let i = 0; i < words.length; i += chunkSize) {
+              const slice = words.slice(i, i + chunkSize);
+              const first = slice[0];
+              const last = slice[slice.length - 1];
+              const phrase = slice
+                .map((w) => (w.punctuated_word || w.word || '').trim())
+                .filter(Boolean)
+                .join(' ');
+              if (phrase) {
+                cues.push({
+                  startSec: Number((first.start ?? 0).toFixed(2)),
+                  endSec: Number((last.end ?? (first.start ?? 0) + 0.5).toFixed(2)),
+                  text: phrase,
+                });
+              }
+            }
+            if (cues.length > 0) {
+              return {
+                cues,
+                transcript: String(alt?.transcript || params.fallbackText || '').trim(),
+                providerUsed: 'deepgram',
+                modelUsed: 'nova-2-general',
+                wordCount: words.length,
+              };
             }
           }
-          if (cues.length > 0) {
-            return {
-              cues,
-              transcript: String(alt?.transcript || params.fallbackText || '').trim(),
-              providerUsed: 'deepgram',
-              modelUsed: 'nova-2-general',
-              latencyMs: Date.now() - start,
-              wordCount: words.length,
-            };
-          }
+        }
+        return null;
+      }
+
+      const text = (params.fallbackText || '').trim();
+      const tokens = text ? text.split(/\s+/).filter(Boolean) : [];
+      const totalDur = Math.max(1, Number(params.fallbackDurationSec) || 5);
+      const cues: AlignedCaptionCue[] = [];
+      if (tokens.length > 0) {
+        const chunkSize = 4;
+        const totalChunks = Math.ceil(tokens.length / chunkSize);
+        const step = totalDur / totalChunks;
+        for (let i = 0; i < totalChunks; i++) {
+          cues.push({
+            startSec: Number((i * step).toFixed(2)),
+            endSec: Number(((i + 1) * step).toFixed(2)),
+            text: tokens.slice(i * chunkSize, (i + 1) * chunkSize).join(' '),
+          });
         }
       }
-    } catch {
-      // Fall through cleanly to deterministic word-timing alignment
-    }
-  }
 
-  // Deterministic fallback alignment if Deepgram is unavailable
-  const text = (params.fallbackText || '').trim();
-  const tokens = text ? text.split(/\s+/).filter(Boolean) : [];
-  const totalDur = Math.max(1, Number(params.fallbackDurationSec) || 5);
-  const cues: AlignedCaptionCue[] = [];
-  if (tokens.length > 0) {
-    const chunkSize = 4;
-    const totalChunks = Math.ceil(tokens.length / chunkSize);
-    const step = totalDur / totalChunks;
-    for (let i = 0; i < totalChunks; i++) {
-      cues.push({
-        startSec: Number((i * step).toFixed(2)),
-        endSec: Number(((i + 1) * step).toFixed(2)),
-        text: tokens.slice(i * chunkSize, (i + 1) * chunkSize).join(' '),
-      });
+      return {
+        cues,
+        transcript: text,
+        providerUsed: 'deterministic_aligner',
+        modelUsed: 'storyframe-srt-aligner-v1',
+        wordCount: tokens.length,
+      };
     }
-  }
+  );
 
   return {
-    cues,
-    transcript: text,
-    providerUsed: 'deterministic_aligner',
-    modelUsed: 'storyframe-srt-aligner-v1',
+    ...alignRun.result,
     latencyMs: Date.now() - start,
-    wordCount: tokens.length,
   };
 }
 

@@ -19,6 +19,17 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ['lucide-react'],
     devtoolSegmentExplorer: false,
+    webpackMemoryOptimizations: true,
+  },
+  outputFileTracingExcludes: {
+    '*': [
+      'node_modules/@electric-sql/**',
+      'node_modules/firebase-tools/**',
+      'node_modules/typescript/**',
+      'node_modules/eslint/**',
+      'node_modules/@next/swc-*/**',
+      'node_modules/playwright*/**',
+    ],
   },
   eslint: {
     ignoreDuringBuilds: true,
@@ -106,6 +117,9 @@ const nextConfig: NextConfig = {
     if (dev) {
       // Avoid 11MB+ eval-source-map bundles that stall preview iframe loading over proxy
       config.devtool = false;
+      // Dev startup clears .next and HMR is disabled; disable persistent pack-file disk caching
+      // so asynchronous PackFileCacheStrategy writes cannot fail with ENOENT on 0.pack.gz.
+      config.cache = false;
     }
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modify—file watching is disabled to prevent flickering during agent edits.

@@ -7,13 +7,77 @@ import {
 } from '@/src/lib/firebase-admin.ts';
 import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
 import {
+  r2Storage,
   generateSignedMediaUrl,
   verifyLocalSignedUrl,
   readObjectFromR2OrLocalVault,
-  writeLocalVaultObject,
+  headObjectFromR2OrLocalVault,
+  deleteObjectFromR2AndLocalVault,
+  uploadMediaBufferToR2,
+  clampSignedUrlTtl,
+  inferMimeTypeFromKey,
+  normalizeAndValidateObjectKey,
 } from '@/src/lib/crypto-and-storage.ts';
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+
+async function assertAuthorizedStorageNamespace(rawKey: string, userUid: string): Promise<string> {
+  let cleanKey: string;
+  try {
+    cleanKey = normalizeAndValidateObjectKey(rawKey);
+  } catch (error) {
+    throw new ForbiddenError(
+      error instanceof Error ? error.message : 'Invalid storage object key.'
+    );
+  }
+  const isUserVaultKey =
+    cleanKey.startsWith(`vault/${userUid}/`) || cleanKey.startsWith(`renders/${userUid}/`);
+  const projectMatch = cleanKey.match(/^projects\/(\d+)\//);
+  let isOwnedProjectKey = false;
+  if (projectMatch) {
+    isOwnedProjectKey = await verifyProjectOwnership(Number(projectMatch[1]), userUid);
+  }
+  if (!isUserVaultKey && !isOwnedProjectKey) {
+    throw new ForbiddenError(
+      'You can only access or sign storage keys inside your own vault or owned projects.'
+    );
+  }
+  return cleanKey;
+}
+
+export async function HEAD(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  const key = (searchParams.get('key') || '').trim();
+  const op = (searchParams.get('op') || 'get').trim();
+  const exp = (searchParams.get('exp') || '').trim();
+  const sig = (searchParams.get('sig') || '').trim();
+
+  if (!key || !exp || !sig || op !== 'get') {
+    return new NextResponse(null, { status: 403 });
+  }
+  if (key.includes('..') || key.startsWith('/') || key.includes('\\')) {
+    return new NextResponse(null, { status: 403 });
+  }
+  if (!verifyLocalSignedUrl(key, 'get', exp, sig)) {
+    return new NextResponse(null, { status: 403 });
+  }
+
+  const head = await headObjectFromR2OrLocalVault(key);
+  if (!head.exists) {
+    return new NextResponse(null, { status: 404 });
+  }
+
+  return new NextResponse(null, {
+    status: 200,
+    headers: {
+      'Content-Type': head.contentType || inferMimeTypeFromKey(key),
+      ...(typeof head.sizeBytes === 'number' ? { 'Content-Length': String(head.sizeBytes) } : {}),
+      ...(head.etag ? { ETag: head.etag } : {}),
+      'X-Storage-Source': head.source || 'local_vault',
+      'Cache-Control': 'private, max-age=3600',
+    },
+  });
+}
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -61,6 +125,7 @@ export async function GET(req: NextRequest) {
       'Content-Length': String(stored.buffer.byteLength),
       'Content-Disposition': disposition,
       'Accept-Ranges': 'bytes',
+      'X-Storage-Source': stored.source,
       'Cache-Control': 'private, max-age=3600',
     },
   });
@@ -99,11 +164,23 @@ export async function PUT(req: NextRequest) {
     );
   }
 
-  await writeLocalVaultObject(key, Buffer.from(arrBuf));
+  const contentType =
+    req.headers.get('content-type')?.split(';')[0]?.trim() || inferMimeTypeFromKey(key);
+  const stored = await uploadMediaBufferToR2({
+    objectKey: key,
+    body: Buffer.from(arrBuf),
+    contentType,
+  });
+
   return NextResponse.json({
     uploaded: true,
-    objectKey: key,
-    sizeBytes: arrBuf.byteLength,
+    uploadedToR2: stored.uploadedToR2,
+    storageProvider: stored.storageProvider,
+    bucketName: stored.bucketName,
+    objectKey: stored.objectKey,
+    signedDownloadUrl: stored.signedUrl,
+    publicUrl: stored.publicUrl,
+    sizeBytes: stored.sizeBytes,
   });
 }
 
@@ -114,34 +191,42 @@ export async function POST(req: NextRequest) {
     const rawKey = String(body.objectKey || `vault/${decoded.uid}/asset_${Date.now()}.mp4`).trim();
     const operation = body.operation === 'put' ? 'put' : 'get';
 
-    // Reject path traversal sequences
-    if (rawKey.includes('..') || rawKey.startsWith('/') || rawKey.includes('\\')) {
-      throw new ForbiddenError('Invalid media object key path.');
-    }
+    const cleanKey = await assertAuthorizedStorageNamespace(rawKey, decoded.uid);
 
-    // Confine object keys strictly to the authenticated user's namespace or an owned project
-    const isUserVaultKey =
-      rawKey.startsWith(`vault/${decoded.uid}/`) ||
-      rawKey.startsWith(`renders/${decoded.uid}/`);
-    const projectMatch = rawKey.match(/^projects\/(\d+)\//);
-    let isOwnedProjectKey = false;
-    if (projectMatch) {
-      isOwnedProjectKey = await verifyProjectOwnership(Number(projectMatch[1]), decoded.uid);
-    }
-
-    if (!isUserVaultKey && !isOwnedProjectKey) {
-      throw new ForbiddenError('You can only sign storage keys inside your own vault or owned projects.');
-    }
+    const requestedTtl =
+      typeof body.expiresInSec === 'number' ? body.expiresInSec : Number(body.expiresInSec);
+    const expiresInSec = clampSignedUrlTtl(Number.isFinite(requestedTtl) ? requestedTtl : 3600);
 
     const signed = await generateSignedMediaUrl({
-      objectKey: rawKey,
+      objectKey: cleanKey,
       operation,
-      contentType: body.contentType || 'video/mp4',
-      expiresInSec: 3600,
+      contentType: body.contentType || inferMimeTypeFromKey(cleanKey),
+      expiresInSec,
+      forceLocalSigned: body.forceLocalSigned === true,
+      responseContentDisposition:
+        typeof body.responseContentDisposition === 'string'
+          ? body.responseContentDisposition.slice(0, 180)
+          : undefined,
     });
 
-    return NextResponse.json(signed);
+    return NextResponse.json({
+      ...signed,
+      adapterDiagnostics: r2Storage.getDiagnostics(),
+    });
   } catch (error: unknown) {
     return toApiErrorResponse(error, 'Failed to sign media URL');
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const decoded = await verifyBearerToken(req.headers.get('authorization'));
+    const { searchParams } = new URL(req.url);
+    const rawKey = (searchParams.get('key') || '').trim();
+    const cleanKey = await assertAuthorizedStorageNamespace(rawKey, decoded.uid);
+    const deleted = await deleteObjectFromR2AndLocalVault(cleanKey);
+    return NextResponse.json({ deleted: deleted.deletedLocal || deleted.deletedR2, ...deleted });
+  } catch (error: unknown) {
+    return toApiErrorResponse(error, 'Failed to delete storage object');
   }
 }

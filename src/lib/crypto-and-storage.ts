@@ -1,13 +1,39 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { getServerEnvConfig } from './env-config.ts';
+import {
+  r2Storage,
+  CloudflareR2StorageAdapter,
+  R2StorageError,
+  clampSignedUrlTtl,
+  inferMimeTypeFromKey,
+  normalizeAndValidateObjectKey,
+  pruneExpiredLocalVaultObjects,
+  verifyLocalSignedUrl,
+  writeLocalVaultObject,
+  type R2SignedUrlResult,
+  type R2PutObjectResult,
+  type R2GetObjectResult,
+  type R2HeadObjectResult,
+  type R2ListedObject,
+} from './r2-storage.ts';
+
+export {
+  r2Storage,
+  CloudflareR2StorageAdapter,
+  R2StorageError,
+  clampSignedUrlTtl,
+  inferMimeTypeFromKey,
+  normalizeAndValidateObjectKey,
+  pruneExpiredLocalVaultObjects,
+  verifyLocalSignedUrl,
+  writeLocalVaultObject,
+  type R2SignedUrlResult,
+  type R2PutObjectResult,
+  type R2GetObjectResult,
+  type R2HeadObjectResult,
+  type R2ListedObject,
+};
 
 const ALGORITHM = 'aes-256-gcm';
-const LOCAL_VAULT_ROOT = path.resolve(os.tmpdir(), 'storyframe-media-vault');
 
 function getDerivedEncryptionKey(): Buffer {
   const rawKey = process.env.YOUTUBE_TOKEN_ENCRYPTION_KEY;
@@ -85,162 +111,37 @@ export function validateSafeExternalUrl(rawUrl: string): { valid: boolean; reaso
   }
 }
 
-/**
- * Resolves an objectKey safely inside the confined local media vault directory.
- */
-function resolveConfinedVaultPath(objectKey: string): string {
-  const normalizedKey = objectKey.replace(/^\/+/, '');
-  if (!normalizedKey || normalizedKey.includes('..') || normalizedKey.includes('\\')) {
-    throw new Error('Invalid storage object key.');
-  }
-  const resolved = path.resolve(LOCAL_VAULT_ROOT, normalizedKey);
-  if (!resolved.startsWith(LOCAL_VAULT_ROOT + path.sep)) {
-    throw new Error('Storage path escapes confined vault directory.');
-  }
-  return resolved;
-}
-
-export function inferMimeTypeFromKey(objectKey: string): string {
-  const lower = objectKey.toLowerCase();
-  if (lower.endsWith('.mp4')) return 'video/mp4';
-  if (lower.endsWith('.webm')) return 'video/webm';
-  if (lower.endsWith('.mp3')) return 'audio/mpeg';
-  if (lower.endsWith('.wav')) return 'audio/wav';
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.srt')) return 'text/plain; charset=utf-8';
-  if (lower.endsWith('.json')) return 'application/json';
-  return 'application/octet-stream';
-}
-
-let lastVaultPruneAt = 0;
-
-/**
- * Recursively removes expired objects from the confined temporary media vault
- * to prevent ephemeral disk exhaustion under heavy rendering loads.
- */
-export async function pruneExpiredLocalVaultObjects(
-  maxAgeMs: number = 6 * 60 * 60 * 1000,
-  rootDir: string = LOCAL_VAULT_ROOT
-): Promise<{ prunedFiles: number; reclaimedBytes: number }> {
-  const cutoffMs = Date.now() - Math.max(0, maxAgeMs);
-  let prunedFiles = 0;
-  let reclaimedBytes = 0;
-
-  async function walk(dir: string): Promise<void> {
-    let entries;
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(fullPath);
-        try {
-          const remaining = await fs.readdir(fullPath);
-          if (remaining.length === 0 && fullPath !== rootDir) {
-            await fs.rmdir(fullPath);
-          }
-        } catch {
-          // Directory may no longer exist or be non-empty
-        }
-      } else if (entry.isFile()) {
-        try {
-          const stat = await fs.stat(fullPath);
-          if (stat.mtimeMs < cutoffMs) {
-            await fs.unlink(fullPath);
-            prunedFiles += 1;
-            reclaimedBytes += stat.size;
-          }
-        } catch {
-          // File may already have been deleted concurrently
-        }
-      }
-    }
-  }
-
-  await walk(rootDir);
-  return { prunedFiles, reclaimedBytes };
-}
-
-export async function writeLocalVaultObject(
-  objectKey: string,
-  body: Buffer | string
-): Promise<string> {
-  const targetPath = resolveConfinedVaultPath(objectKey);
-  await fs.mkdir(path.dirname(targetPath), { recursive: true });
-  const buf = typeof body === 'string' ? Buffer.from(body, 'utf8') : body;
-  await fs.writeFile(targetPath, buf);
-
-  // Opportunistically prune expired temp media at most once every 10 minutes
-  const now = Date.now();
-  if (now - lastVaultPruneAt > 10 * 60 * 1000) {
-    lastVaultPruneAt = now;
-    void pruneExpiredLocalVaultObjects().catch(() => {});
-  }
-
-  return targetPath;
-}
-
 export async function readObjectFromR2OrLocalVault(objectKey: string): Promise<{
   buffer: Buffer;
   contentType: string;
   source: 'cloudflare_r2' | 'local_vault';
 } | null> {
-  const cfg = getServerEnvConfig();
+  const result = await r2Storage.getObject(objectKey);
+  if (!result) return null;
+  return {
+    buffer: result.buffer,
+    contentType: result.contentType,
+    source: result.source,
+  };
+}
 
-  // 1. Try confined local vault first if object was written locally
-  try {
-    const localPath = resolveConfinedVaultPath(objectKey);
-    const buf = await fs.readFile(localPath);
-    return {
-      buffer: buf,
-      contentType: inferMimeTypeFromKey(objectKey),
-      source: 'local_vault',
-    };
-  } catch {
-    // Not in local vault; try Cloudflare R2 if configured
-  }
+export async function headObjectFromR2OrLocalVault(objectKey: string): Promise<R2HeadObjectResult> {
+  return r2Storage.headObject(objectKey);
+}
 
-  if (
-    cfg.cloudflare.r2Configured &&
-    cfg.cloudflare.r2Endpoint &&
-    cfg.cloudflare.r2AccessKeyId &&
-    cfg.cloudflare.r2SecretAccessKey
-  ) {
-    try {
-      const s3 = new S3Client({
-        region: 'auto',
-        endpoint: cfg.cloudflare.r2Endpoint,
-        credentials: {
-          accessKeyId: cfg.cloudflare.r2AccessKeyId,
-          secretAccessKey: cfg.cloudflare.r2SecretAccessKey,
-        },
-      });
-      const res = await s3.send(
-        new GetObjectCommand({
-          Bucket: cfg.cloudflare.r2BucketName,
-          Key: objectKey,
-        })
-      );
-      if (res.Body) {
-        const bytes = await res.Body.transformToByteArray();
-        return {
-          buffer: Buffer.from(bytes),
-          contentType: res.ContentType || inferMimeTypeFromKey(objectKey),
-          source: 'cloudflare_r2',
-        };
-      }
-    } catch {
-      return null;
-    }
-  }
+export async function deleteObjectFromR2AndLocalVault(objectKey: string) {
+  return r2Storage.deleteObject(objectKey);
+}
 
-  return null;
+export async function listObjectsFromR2OrLocalVault(params?: {
+  prefix?: string;
+  maxKeys?: number;
+}) {
+  return r2Storage.listObjects(params);
+}
+
+export function getR2PublicUrl(objectKey: string): string | null {
+  return r2Storage.getPublicUrl(objectKey);
 }
 
 /**
@@ -252,71 +153,9 @@ export async function generateSignedMediaUrl(params: {
   contentType?: string;
   expiresInSec?: number;
   forceLocalSigned?: boolean;
-}): Promise<{ signedUrl: string; storageProvider: 'cloudflare_r2' | 'local_signed'; expiresAt: string }> {
-  const cfg = getServerEnvConfig();
-  const expiresIn = params.expiresInSec ?? 3600;
-  const expiresAtTs = Date.now() + expiresIn * 1000;
-
-  if (
-    !params.forceLocalSigned &&
-    cfg.cloudflare.r2Configured &&
-    cfg.cloudflare.r2Endpoint &&
-    cfg.cloudflare.r2AccessKeyId &&
-    cfg.cloudflare.r2SecretAccessKey
-  ) {
-    const s3 = new S3Client({
-      region: 'auto',
-      endpoint: cfg.cloudflare.r2Endpoint,
-      credentials: {
-        accessKeyId: cfg.cloudflare.r2AccessKeyId,
-        secretAccessKey: cfg.cloudflare.r2SecretAccessKey,
-      },
-    });
-
-    const command =
-      params.operation === 'put'
-        ? new PutObjectCommand({
-            Bucket: cfg.cloudflare.r2BucketName,
-            Key: params.objectKey,
-            ContentType: params.contentType || 'application/octet-stream',
-          })
-        : new GetObjectCommand({
-            Bucket: cfg.cloudflare.r2BucketName,
-            Key: params.objectKey,
-          });
-
-    const signedUrl = await getSignedUrl(s3, command, { expiresIn });
-    return {
-      signedUrl,
-      storageProvider: 'cloudflare_r2',
-      expiresAt: new Date(expiresAtTs).toISOString(),
-    };
-  }
-
-  // Fallback HMAC-signed URL served directly by /api/storage/signed
-  const key = getDerivedEncryptionKey();
-  const payload = `${params.operation}:${params.objectKey}:${expiresAtTs}`;
-  const signature = crypto.createHmac('sha256', key).update(payload).digest('hex');
-  const signedUrl = `/api/storage/signed?key=${encodeURIComponent(params.objectKey)}&op=${params.operation}&exp=${expiresAtTs}&sig=${signature}`;
-
-  return {
-    signedUrl,
-    storageProvider: 'local_signed',
-    expiresAt: new Date(expiresAtTs).toISOString(),
-  };
-}
-
-export function verifyLocalSignedUrl(objectKey: string, operation: string, exp: string, signature: string): boolean {
-  const expNum = Number(exp);
-  if (!expNum || Date.now() > expNum) return false;
-  const key = getDerivedEncryptionKey();
-  const payload = `${operation}:${objectKey}:${expNum}`;
-  const expected = crypto.createHmac('sha256', key).update(payload).digest('hex');
-  try {
-    return crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expected, 'hex'));
-  } catch {
-    return false;
-  }
+  responseContentDisposition?: string;
+}): Promise<R2SignedUrlResult> {
+  return r2Storage.generateSignedUrl(params);
 }
 
 /**
@@ -328,69 +167,9 @@ export async function uploadMediaBufferToR2(params: {
   body: Buffer | string;
   contentType: string;
   expiresInSec?: number;
-}): Promise<{
-  uploadedToR2: boolean;
-  bucketName: string;
-  objectKey: string;
-  signedUrl: string;
-  storageProvider: 'cloudflare_r2' | 'local_signed';
-  sizeBytes: number;
-}> {
-  const cfg = getServerEnvConfig();
-  const bucketName = cfg.cloudflare.r2BucketName || 'storyframe1';
-  const bufferBody = typeof params.body === 'string' ? Buffer.from(params.body, 'utf8') : params.body;
-  let uploadedToR2 = false;
-
-  if (
-    cfg.cloudflare.r2Configured &&
-    cfg.cloudflare.r2Endpoint &&
-    cfg.cloudflare.r2AccessKeyId &&
-    cfg.cloudflare.r2SecretAccessKey
-  ) {
-    try {
-      const s3 = new S3Client({
-        region: 'auto',
-        endpoint: cfg.cloudflare.r2Endpoint,
-        credentials: {
-          accessKeyId: cfg.cloudflare.r2AccessKeyId,
-          secretAccessKey: cfg.cloudflare.r2SecretAccessKey,
-        },
-      });
-      await s3.send(
-        new PutObjectCommand({
-          Bucket: bucketName,
-          Key: params.objectKey,
-          Body: bufferBody,
-          ContentType: params.contentType,
-        })
-      );
-      uploadedToR2 = true;
-    } catch (err) {
-      console.warn('Cloudflare R2 PutObject warning (falling back to confined local vault):', err);
-    }
-  }
-
-  // Always mirror locally when R2 upload did not succeed so signed downloads serve real binary bytes
-  if (!uploadedToR2) {
-    await writeLocalVaultObject(params.objectKey, bufferBody);
-  }
-
-  const signed = await generateSignedMediaUrl({
-    objectKey: params.objectKey,
-    operation: 'get',
-    contentType: params.contentType,
-    expiresInSec: params.expiresInSec ?? 3600,
-    forceLocalSigned: !uploadedToR2,
-  });
-
-  return {
-    uploadedToR2,
-    bucketName,
-    objectKey: params.objectKey,
-    signedUrl: signed.signedUrl,
-    storageProvider: uploadedToR2 ? 'cloudflare_r2' : 'local_signed',
-    sizeBytes: bufferBody.byteLength,
-  };
+  metadata?: Record<string, string>;
+}): Promise<R2PutObjectResult> {
+  return r2Storage.putObject(params);
 }
 
 export function decodeDataUriImage(

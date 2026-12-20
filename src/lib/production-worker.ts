@@ -39,6 +39,43 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function isTransientDbConnectionError(error: unknown): boolean {
+  const err = error as {
+    message?: string;
+    code?: string;
+    cause?: { message?: string; code?: string };
+  } | null;
+  const msg = `${err?.message || ''} ${err?.cause?.message || ''}`.toLowerCase();
+  const code = `${err?.code || ''} ${err?.cause?.code || ''}`.toUpperCase();
+  return (
+    msg.includes('connection terminated') ||
+    msg.includes('query read timeout') ||
+    msg.includes('timeout expired') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === '57P01' ||
+    code === '57014'
+  );
+}
+
+async function withTransientWorkerRetry<T>(
+  fn: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (!isTransientDbConnectionError(error) || signal?.aborted) {
+      throw error;
+    }
+    await sleep(300, signal);
+    if (signal?.aborted) throw error;
+    return fn();
+  }
+}
+
 export async function runProductionWorker(
   options: ProductionWorkerOptions = {}
 ): Promise<ProductionWorkerSummary> {
@@ -49,10 +86,15 @@ export async function runProductionWorker(
       : 1500;
   const log = options.onLog || ((event) => console.log(`[production-worker] ${event.message}`));
   let processedStages = 0;
+  let consecutiveTransientFailures = 0;
 
   while (!options.signal?.aborted) {
     try {
-      const result = await runProductionWorkerOnce();
+      const result = await withTransientWorkerRetry(
+        () => runProductionWorkerOnce(),
+        options.signal
+      );
+      consecutiveTransientFailures = 0;
       if (result.recoveredLeaseCount > 0) {
         log({
           message: `Recovered ${result.recoveredLeaseCount} expired stage lease(s).`,
@@ -81,7 +123,10 @@ export async function runProductionWorker(
       }
 
       // Dispatch due scheduled posts even while the production pipeline is busy.
-      const publishing = await dispatchAllDueScheduledPublishingJobs();
+      const publishing = await withTransientWorkerRetry(
+        () => dispatchAllDueScheduledPublishingJobs(),
+        options.signal
+      );
       if (
         publishing.dispatchedCount > 0 ||
         publishing.failedCount > 0 ||
@@ -102,6 +147,15 @@ export async function runProductionWorker(
       if (result.processed) continue;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (isTransientDbConnectionError(error)) {
+        consecutiveTransientFailures += 1;
+        const backoffMs = Math.min(15_000, pollIntervalMs * Math.min(4, consecutiveTransientFailures));
+        console.warn(
+          `[production-worker] Transient SQL connection reset; retrying in ${backoffMs}ms (${message}).`
+        );
+        await sleep(backoffMs, options.signal);
+        continue;
+      }
       log({ message: `Worker iteration failed: ${message}` });
       await recordObservabilityEvent({
         level: 'error',

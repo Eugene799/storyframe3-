@@ -15,16 +15,26 @@ export const createPool = () => {
       password: process.env.SQL_PASSWORD,
       database: process.env.SQL_DB_NAME,
       max: 15,
-      idleTimeoutMillis: 15000,
+      idleTimeoutMillis: 10000,
       connectionTimeoutMillis: 12000,
       statement_timeout: 30000,
       query_timeout: 35000,
       keepAlive: true,
+      keepAliveInitialDelayMillis: 5000,
       allowExitOnIdle: process.env.SQL_POOL_ALLOW_EXIT_ON_IDLE === 'true',
     });
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes('Connection terminated unexpectedly') ||
+        msg.includes('ECONNRESET') ||
+        msg.includes('ETIMEDOUT')
+      ) {
+        console.warn('[db] Recycled idle SQL pool connection after proxy disconnect:', msg);
+        return;
+      }
+      console.error('Unexpected error on idle SQL pool client:', msg);
     });
   }
   return global._postgresPool;

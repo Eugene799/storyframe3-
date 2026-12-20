@@ -1,0 +1,186 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { getServerEnvConfig } from './env-config.ts';
+import {
+  FailoverExhaustedError,
+  ProviderInvocationError,
+  UNIFIED_PROVIDER_SPECS,
+  UnifiedProviderRegistry,
+} from './unified-provider-registry.ts';
+
+function buildConfiguredEnvMock() {
+  const base = getServerEnvConfig();
+  return {
+    ...base,
+    ollama: { ...base.ollama, apiKey: 'test-ollama-key', configured: true },
+    cloudflare: {
+      ...base.cloudflare,
+      apiToken: 'test-cf-token',
+      accountId: 'test-cf-account',
+      workersAiConfigured: true,
+      r2Configured: true,
+    },
+    leonardo: { ...base.leonardo, apiKey: 'test-leo-key', configured: true },
+    pexels: { ...base.pexels, apiKey: 'test-pexels-key', configured: true },
+    videogen: { ...base.videogen, apiKey: 'test-vg-key', configured: true },
+    everypixel: { ...base.everypixel, apiKey: 'test-ep-key', configured: true },
+    elevenlabs: { ...base.elevenlabs, apiKey: 'test-11-key', configured: true },
+    deepgram: { ...base.deepgram, apiKey: 'test-dg-key', configured: true },
+  };
+}
+
+test('UnifiedProviderRegistry resolves capability chains by quality tier, budget cap, and speed preference', () => {
+  const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
+    envConfigFn: buildConfiguredEnvMock,
+  });
+
+  // High quality prefers Leonardo (qualityRank 95) before Cloudflare Workers AI (84)
+  const hqChain = registry.resolveFailoverChain({
+    capability: 'image',
+    aspectRatio: '9:16',
+    qualityTier: 'high_quality',
+  });
+  assert.equal(hqChain.ordered[0].spec.id, 'leonardo_ai');
+  assert.equal(hqChain.ordered[hqChain.ordered.length - 1].spec.id, 'studio_vault_fallback');
+
+  // Tight budget excludes expensive Leonardo ($0.025) and keeps Cloudflare ($0.002) + zero-cost fallbacks
+  const tightBudget = registry.resolveFailoverChain({
+    capability: 'image',
+    aspectRatio: '9:16',
+    budgetRemainingUsd: 0.005,
+  });
+  assert.ok(!tightBudget.ordered.some((c) => c.spec.id === 'leonardo_ai'));
+  assert.ok(tightBudget.excluded.some((e) => e.providerId === 'leonardo_ai'));
+  assert.equal(tightBudget.ordered[0].spec.id, 'cloudflare_workers_ai');
+
+  // Duration > 10s excludes VideoGen & Everypixel (maxDurationSec=10) and routes directly to Pexels Video
+  const longClip = registry.resolveFailoverChain({
+    capability: 'video',
+    aspectRatio: '16:9',
+    durationSec: 25,
+  });
+  assert.ok(!longClip.ordered.some((c) => c.spec.id === 'videogen'));
+  assert.ok(!longClip.ordered.some((c) => c.spec.id === 'everypixel_video'));
+  assert.equal(longClip.ordered[0].spec.id, 'pexels_video');
+});
+
+test('UnifiedProviderRegistry enforces concurrency limits, RPM limits, and 429 Retry-After cooldowns', () => {
+  let fakeNow = 1_700_000_000_000;
+  const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
+    nowFn: () => fakeNow,
+    envConfigFn: buildConfiguredEnvMock,
+  });
+
+  // Leonardo maxConcurrency = 2
+  assert.equal(registry.tryAcquireSlot('leonardo_ai').acquired, true);
+  assert.equal(registry.tryAcquireSlot('leonardo_ai').acquired, true);
+  const third = registry.tryAcquireSlot('leonardo_ai');
+  assert.equal(third.acquired, false);
+  assert.match(third.reason || '', /Concurrency limit/);
+
+  // Release both slots cleanly
+  registry.recordSuccess('leonardo_ai', 120);
+  registry.recordSuccess('leonardo_ai', 140);
+  assert.equal(registry.getRuntimeMetrics('leonardo_ai').inFlight, 0);
+
+  // Trigger a 429 rate-limit failure with Retry-After 12s
+  assert.equal(registry.tryAcquireSlot('elevenlabs').acquired, true);
+  registry.recordFailure('elevenlabs', {
+    statusCode: 429,
+    retryAfterMs: 12000,
+    error: 'Too many requests Bearer secret-token-123',
+  });
+  const blocked = registry.checkAvailability('elevenlabs');
+  assert.equal(blocked.available, false);
+  assert.match(blocked.reason || '', /cooldown/i);
+  assert.equal(
+    registry.getRuntimeMetrics('elevenlabs').lastError?.includes('secret-token-123'),
+    false,
+    'Bearer secrets should be redacted from stored lastError'
+  );
+
+  // Advance clock past cooldown
+  fakeNow += 12001;
+  assert.equal(registry.checkAvailability('elevenlabs').available, true);
+});
+
+test('UnifiedProviderRegistry opens circuit breaker on repeated failures, fails over automatically, and recovers via half-open probe', async () => {
+  let fakeNow = 1_700_000_100_000;
+  const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
+    nowFn: () => fakeNow,
+    envConfigFn: buildConfiguredEnvMock,
+  });
+
+  // VideoGen has circuitFailureThreshold = 2 and circuitCooldownMs = 60000
+  // Failover #1: VideoGen throws 503 -> automatic failover to Everypixel
+  const run1 = await registry.executeWithFailover(
+    { capability: 'video', aspectRatio: '9:16', durationSec: 5 },
+    async (ctx) => {
+      if (ctx.provider.id === 'videogen') {
+        throw new ProviderInvocationError('VideoGen upstream 503', { statusCode: 503, retryable: true });
+      }
+      return { ok: true, id: ctx.provider.id };
+    }
+  );
+  assert.equal(run1.providerUsed, 'everypixel_video');
+  assert.equal(run1.fallbackUsed, true);
+  assert.equal(run1.attempts.length, 2);
+  assert.equal(registry.getRuntimeMetrics('videogen').circuitState, 'closed');
+
+  // Failover #2: VideoGen fails again -> trips circuit breaker to OPEN
+  const run2 = await registry.executeWithFailover(
+    { capability: 'video', aspectRatio: '9:16', durationSec: 5 },
+    async (ctx) => {
+      if (ctx.provider.id === 'videogen') {
+        throw new ProviderInvocationError('VideoGen upstream 500', { statusCode: 500, retryable: true });
+      }
+      return { ok: true, id: ctx.provider.id };
+    }
+  );
+  assert.equal(run2.providerUsed, 'everypixel_video');
+  assert.equal(registry.getRuntimeMetrics('videogen').circuitState, 'open');
+
+  // While OPEN, videogen is skipped entirely from resolveFailoverChain
+  const duringOpen = registry.resolveFailoverChain({
+    capability: 'video',
+    aspectRatio: '9:16',
+    durationSec: 5,
+  });
+  assert.equal(duringOpen.ordered[0].spec.id, 'everypixel_video');
+  assert.ok(duringOpen.excluded.some((e) => e.providerId === 'videogen' && /OPEN/.test(e.reason)));
+
+  // Advance clock past circuitCooldownMs -> half_open -> probe succeeds -> closes circuit
+  fakeNow += 60001;
+  assert.equal(registry.getRuntimeMetrics('videogen').circuitState, 'half_open');
+  const recovered = await registry.executeWithFailover(
+    { capability: 'video', aspectRatio: '9:16', durationSec: 5 },
+    async (ctx) => ({ ok: true, id: ctx.provider.id })
+  );
+  assert.equal(recovered.providerUsed, 'videogen');
+  assert.equal(recovered.fallbackUsed, false);
+  assert.equal(registry.getRuntimeMetrics('videogen').circuitState, 'closed');
+});
+
+test('UnifiedProviderRegistry throws FailoverExhaustedError when all candidates fail', async () => {
+  const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
+    envConfigFn: buildConfiguredEnvMock,
+  });
+
+  await assert.rejects(
+    registry.executeWithFailover({ capability: 'text', skipLiveApis: true }, async () => null),
+    (err: unknown) =>
+      err instanceof FailoverExhaustedError &&
+      err.capability === 'text' &&
+      err.attempts.length === 1 &&
+      err.attempts[0].providerId === 'storyframe_orchestrator'
+  );
+});
+
+test('UnifiedProviderRegistry snapshot reports capabilities, limits, and failover chains safely', () => {
+  const registry = new UnifiedProviderRegistry();
+  const snap = registry.getRegistrySnapshot();
+  assert.ok(snap.summary.totalProviders >= 14);
+  assert.ok(snap.failoverChains.image.orderedIds.includes('studio_vault_fallback'));
+  assert.ok(snap.failoverChains.storage.orderedIds.includes('local_signed_vault'));
+  assert.ok(snap.providers.every((p) => p.limits.rpmLimit > 0 && p.limits.maxConcurrency > 0));
+});

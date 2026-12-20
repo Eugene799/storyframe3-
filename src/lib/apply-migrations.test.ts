@@ -134,3 +134,38 @@ test('apply-migrations baselines a legacy database and applies only new migratio
     assert.equal(table.rows[0]?.table_name, 'oauth_state_nonces');
   });
 });
+
+test('apply-migrations skips DDL gracefully when allowReadOnlyRole is true and role lacks CREATE', async () => {
+  await withMigrationDatabase(
+    'REVOKE CREATE ON SCHEMA public FROM PUBLIC;',
+    async ({ env }) => {
+      const { runMigrations } = await import(migrationScript);
+      const prevEnv = {
+        SQL_HOST: process.env.SQL_HOST,
+        SQL_PORT: process.env.SQL_PORT,
+        SQL_DB_NAME: process.env.SQL_DB_NAME,
+        SQL_ADMIN_USER: process.env.SQL_ADMIN_USER,
+        SQL_ADMIN_PASSWORD: process.env.SQL_ADMIN_PASSWORD,
+        SQL_USER: process.env.SQL_USER,
+        SQL_PASSWORD: process.env.SQL_PASSWORD,
+      };
+      try {
+        process.env.SQL_HOST = env.SQL_HOST;
+        process.env.SQL_PORT = env.SQL_PORT;
+        process.env.SQL_DB_NAME = env.SQL_DB_NAME;
+        delete process.env.SQL_ADMIN_USER;
+        delete process.env.SQL_ADMIN_PASSWORD;
+        process.env.SQL_USER = 'app_user';
+        process.env.SQL_PASSWORD = 'app_user';
+
+        await runMigrations({ allowReadOnlyRole: true });
+      } finally {
+        for (const [key, value] of Object.entries(prevEnv)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    }
+  );
+});
+

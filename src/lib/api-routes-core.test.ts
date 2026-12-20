@@ -27,6 +27,7 @@ let viralPlannerRoute: typeof import('../../app/api/viral-planner/route.ts');
 let generateImageRoute: typeof import('../../app/api/generate/image/route.ts');
 let generateVoiceRoute: typeof import('../../app/api/generate/voice/route.ts');
 let generateVideoRoute: typeof import('../../app/api/generate/video/route.ts');
+let providersRoute: typeof import('../../app/api/providers/route.ts');
 let providersTestRoute: typeof import('../../app/api/providers/test/route.ts');
 let storageSignedRoute: typeof import('../../app/api/storage/signed/route.ts');
 let composioRoute: typeof import('../../app/api/composio/route.ts');
@@ -75,6 +76,7 @@ before(async () => {
   generateImageRoute = await import('../../app/api/generate/image/route.ts');
   generateVoiceRoute = await import('../../app/api/generate/voice/route.ts');
   generateVideoRoute = await import('../../app/api/generate/video/route.ts');
+  providersRoute = await import('../../app/api/providers/route.ts');
   providersTestRoute = await import('../../app/api/providers/test/route.ts');
   storageSignedRoute = await import('../../app/api/storage/signed/route.ts');
   composioRoute = await import('../../app/api/composio/route.ts');
@@ -652,6 +654,19 @@ test('YouTube OAuth URL API accepts the configured custom domain and callback us
   }
 });
 
+test('YouTube OAuth URL API preserves *.ai.studio origin even when APP_URL is internal *.run.app', async () => {
+  setEnv('GOOGLE_OAUTH_CLIENT_ID', 'test-client-id');
+  setEnv('APP_URL', 'https://ais-pre-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app');
+
+  const res = await authYoutubeUrlRoute.GET(
+    request('/api/auth/youtube/url?origin=https%3A%2F%2Funtitled-369.ai.studio', { token })
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.redirectUri, 'https://untitled-369.ai.studio/auth/youtube/callback');
+  assert.equal(body.publishedCallbackUrl, 'https://untitled-369.ai.studio/auth/youtube/callback');
+});
+
 test('viral planner API requires auth and returns a deterministic plan', async () => {
   assert.equal(
     (await viralPlannerRoute.POST(request('/api/viral-planner', { method: 'POST', body: {} })))
@@ -822,6 +837,15 @@ test('provider diagnostics API requires auth and Studio Admin access', async () 
     ).status,
     403
   );
+
+  // Unified Provider Registry endpoint (GET /api/providers)
+  assert.equal((await providersRoute.GET(request('/api/providers'))).status, 401);
+  const provRes = await providersRoute.GET(request('/api/providers?capability=image', { token }));
+  assert.equal(provRes.status, 200);
+  const provJson = await provRes.json();
+  assert.ok(Array.isArray(provJson.providers) && provJson.providers.length >= 12);
+  assert.ok(provJson.registry.providers.every((p: { capability: string }) => p.capability === 'image'));
+  assert.ok(typeof provJson.storage.bucketName === 'string');
 });
 
 test('signed storage API validates signatures, paths, and ownership namespaces', async () => {
@@ -914,14 +938,50 @@ test('signed storage API validates signatures, paths, and ownership namespaces',
   assert.equal(ownVault.status, 200);
   assert.ok((await ownVault.json()).signedUrl);
 
-  const ownProjectKey = await storageSignedRoute.POST(
+  const ownProjectPut = await storageSignedRoute.POST(
     request('/api/storage/signed', {
       method: 'POST',
       token,
-      body: { objectKey: `projects/${projectId}/exports/master.mp4`, operation: 'put' },
+      body: { objectKey: `projects/${projectId}/exports/master.mp4`, operation: 'put', forceLocalSigned: true },
     })
   );
-  assert.equal(ownProjectKey.status, 200);
+  assert.equal(ownProjectPut.status, 200);
+  const putSignedUrl = (await ownProjectPut.json()).signedUrl;
+
+  const putUploadRes = await storageSignedRoute.PUT(
+    request(putSignedUrl, {
+      method: 'PUT',
+      headers: { 'content-type': 'video/mp4' },
+      body: 'ftyp-mock-mp4-data',
+    })
+  );
+  assert.equal(putUploadRes.status, 200);
+  const putUploadData = await putUploadRes.json();
+  assert.equal(putUploadData.uploaded, true);
+
+  const headRes = await storageSignedRoute.HEAD(request(putUploadData.signedDownloadUrl, { method: 'HEAD' }));
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers.get('content-length'), '18');
+
+  const delUnauthorized = await storageSignedRoute.DELETE(
+    request(`/api/storage/signed?key=${encodeURIComponent(`projects/${otherProjectId}/exports/master.mp4`)}`, {
+      method: 'DELETE',
+      token,
+    })
+  );
+  assert.equal(delUnauthorized.status, 403);
+
+  const delOwn = await storageSignedRoute.DELETE(
+    request(`/api/storage/signed?key=${encodeURIComponent(`projects/${projectId}/exports/master.mp4`)}`, {
+      method: 'DELETE',
+      token,
+    })
+  );
+  assert.equal(delOwn.status, 200);
+  assert.equal((await delOwn.json()).deleted, true);
+
+  const headAfterDel = await storageSignedRoute.HEAD(request(putUploadData.signedDownloadUrl, { method: 'HEAD' }));
+  assert.equal(headAfterDel.status, 404);
 });
 
 test('composio API and callback enforce auth, allowlists, ownership, and signed state', async () => {

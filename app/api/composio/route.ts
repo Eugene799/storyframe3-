@@ -24,7 +24,8 @@ function resolveSafeCallbackOrigin(rawOrigin: string | undefined): string {
   try {
     const parsed = new URL(rawOrigin);
     if (
-      (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) ||
+      (parsed.protocol === 'https:' &&
+        (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.ai.studio'))) ||
       parsed.hostname === 'localhost' ||
       parsed.hostname === '127.0.0.1'
     ) {

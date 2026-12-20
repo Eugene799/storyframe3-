@@ -39,7 +39,10 @@ const LEGACY_MIGRATION_MARKERS = {
   '0002_oauth_state_nonces.sql': ['oauth_state_nonces'],
 };
 
-export async function runMigrations({ rootDir = defaultRoot } = {}) {
+export async function runMigrations({
+  rootDir = defaultRoot,
+  allowReadOnlyRole = false,
+} = {}) {
   const migrationDir = path.join(rootDir, 'drizzle');
   const host = process.env.SQL_HOST;
   const port = Number(process.env.SQL_PORT || 5432);
@@ -51,6 +54,10 @@ export async function runMigrations({ rootDir = defaultRoot } = {}) {
   const appUser = (process.env.SQL_USER || '').trim();
 
   if (!host || !database || !adminUser || !adminPassword) {
+    if (allowReadOnlyRole) {
+      console.warn('[migrate] Database migration env vars not present; skipping runtime migration.');
+      return;
+    }
     throw new Error(
       'SQL_HOST, SQL_DB_NAME, SQL_ADMIN_USER/SQL_USER, and SQL_ADMIN_PASSWORD/SQL_PASSWORD are required.'
     );
@@ -67,6 +74,18 @@ export async function runMigrations({ rootDir = defaultRoot } = {}) {
   const lockKey = 728194635;
 
   try {
+    if (allowReadOnlyRole) {
+      const { rows: privRows } = await client.query(
+        `SELECT has_schema_privilege(current_user, 'public', 'CREATE') AS can_create`
+      );
+      if (!privRows[0]?.can_create) {
+        console.warn(
+          `[migrate] Role "${adminUser}" lacks CREATE privilege on public schema; skipping runtime DDL.`
+        );
+        return;
+      }
+    }
+
     // Serialize concurrent cold-start migrations across instances.
     await client.query('SELECT pg_advisory_lock($1)', [lockKey]);
     await client.query(`
@@ -113,7 +132,7 @@ export async function runMigrations({ rootDir = defaultRoot } = {}) {
       console.log(`[migrate] Applied: ${migration.name}`);
     }
 
-    if (appUser) {
+    if (appUser && appUser !== adminUser) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(appUser)) {
         throw new Error('SQL_USER must be a valid PostgreSQL role name.');
       }

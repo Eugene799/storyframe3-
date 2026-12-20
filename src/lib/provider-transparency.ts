@@ -7,6 +7,7 @@ import {
 } from '../db/schema.ts';
 import { getProviderAuditReport } from './env-config.ts';
 import { PIPELINE_STAGE_ORDER, type PipelineStageName } from './production-pipeline.ts';
+import { unifiedProviderRegistry } from './unified-provider-registry.ts';
 
 export class ProviderTransparencyError extends Error {
   public readonly statusCode: number;
@@ -25,92 +26,37 @@ interface ProviderProfile {
   tradeoff: string;
 }
 
-const PROVIDER_PROFILES: Record<string, ProviderProfile> = {
-  ollama_cloud: {
-    category: 'text',
-    quality: 'High reasoning quality',
-    estimatedCostPerUnitUsd: 0.001,
-    tradeoff: 'Low cost cloud LLM; depends on external availability.',
-  },
-  storyframe_orchestrator: {
-    category: 'text',
-    quality: 'Deterministic fallback',
-    estimatedCostPerUnitUsd: 0,
-    tradeoff: 'Zero cost and always available; less flexible language than a hosted LLM.',
-  },
-  cloudflare_workers_ai: {
-    category: 'image',
-    quality: 'Fast preview quality',
-    estimatedCostPerUnitUsd: 0.002,
-    tradeoff: 'Very low cost and fast; less photorealistic than premium image models.',
-  },
-  leonardo_ai: {
-    category: 'image',
-    quality: 'Premium cinematic quality',
-    estimatedCostPerUnitUsd: 0.025,
-    tradeoff: 'Higher fidelity and character reference control at a higher per-image cost.',
-  },
-  pexels_photo: {
-    category: 'image',
-    quality: 'Licensed stock photography',
-    estimatedCostPerUnitUsd: 0,
-    tradeoff: 'Zero cost real photography; less custom to the exact script.',
-  },
-  studio_vault: {
-    category: 'image',
-    quality: 'Curated fallback library',
-    estimatedCostPerUnitUsd: 0,
-    tradeoff: 'Zero cost and reliable; limited variation.',
-  },
-  videogen: {
-    category: 'video',
-    quality: 'AI motion video',
-    estimatedCostPerUnitUsd: 0.14,
-    tradeoff: 'Generated motion clips at premium cost.',
-  },
-  everypixel_video: {
-    category: 'video',
-    quality: 'AI motion video',
-    estimatedCostPerUnitUsd: 0.09,
-    tradeoff: 'Mid-cost AI motion clips.',
-  },
-  pexels_video: {
-    category: 'video',
-    quality: 'Licensed stock video',
-    estimatedCostPerUnitUsd: 0,
-    tradeoff: 'Zero cost real footage; less script-specific.',
-  },
-  ffmpeg_motion: {
-    category: 'video',
-    quality: 'Camera motion over still frame',
-    estimatedCostPerUnitUsd: 0,
-    tradeoff: 'Zero cost reliable motion; no generated movement inside the frame.',
-  },
-  elevenlabs: {
-    category: 'voice',
-    quality: 'Neural voiceover',
-    estimatedCostPerUnitUsd: 0.012,
-    tradeoff: 'Natural multilingual voice at a per-scene cost.',
-  },
-  storyframe_dsp_fallback: {
-    category: 'voice',
-    quality: 'Local synthetic fallback',
-    estimatedCostPerUnitUsd: 0,
-    tradeoff: 'Zero cost fallback; clearly synthetic voice.',
-  },
-  json2video: {
-    category: 'rendering',
-    quality: 'Cloud render farm',
-    estimatedCostPerUnitUsd: 0,
-    tradeoff: 'Managed cloud render; depends on external service.',
-  },
-  ffmpeg_h264_master_compiler: {
-    category: 'rendering',
-    quality: 'Local H.264 master',
-    estimatedCostPerUnitUsd: 0,
-    tradeoff: 'Zero cost local render; uses server CPU during render.',
-  },
-};
+function buildUnifiedProviderProfiles(): Record<string, ProviderProfile> {
+  const map: Record<string, ProviderProfile> = {};
+  for (const spec of unifiedProviderRegistry.listSpecs()) {
+    map[spec.id] = {
+      category: spec.capability,
+      quality: spec.qualityLabel,
+      estimatedCostPerUnitUsd: spec.estimatedCostPerUnitUsd,
+      tradeoff: spec.tradeoffNote,
+    };
+  }
+  const aliases: Array<[string, string]> = [
+    ['pexels_photo', 'pexels_photo'],
+    ['pexels', 'pexels_photo'],
+    ['studio_vault', 'studio_vault_fallback'],
+    ['ffmpeg_motion', 'ffmpeg_motion_compiler'],
+  ];
+  for (const [aliasKey, canonicalId] of aliases) {
+    const profile = unifiedProviderRegistry.getProviderProfile(canonicalId);
+    if (profile) {
+      map[aliasKey] = {
+        category: profile.category,
+        quality: profile.quality,
+        estimatedCostPerUnitUsd: profile.estimatedCostPerUnitUsd,
+        tradeoff: profile.tradeoff,
+      };
+    }
+  }
+  return map;
+}
+
+const PROVIDER_PROFILES: Record<string, ProviderProfile> = buildUnifiedProviderProfiles();
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
