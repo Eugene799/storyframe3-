@@ -3,6 +3,9 @@ name: Full test suite
 on:
   push:
   workflow_dispatch:
+  schedule:
+    # Run every Monday at 04:17 UTC so the version checks run without a new push.
+    - cron: '17 4 * * 1'
 
 jobs:
   test:
