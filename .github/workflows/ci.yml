@@ -156,6 +156,79 @@ jobs:
             fi
           done
 
+  ffmpeg-latest-tests:
+    name: FFmpeg unit tests (latest release)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.20.2'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install newest FFmpeg release
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core xz-utils
+          # Find the newest release on ffmpeg.org (for example 9.1 from ffmpeg-9.1.tar.xz).
+          releases=$(curl -fsSL --retry 3 https://ffmpeg.org/releases/)
+          newest=$(printf '%s\n' "$releases" \
+            | grep -oE 'ffmpeg-[0-9]+\.[0-9]+(\.[0-9]+)?\.tar\.xz' \
+            | sed -E 's/^ffmpeg-//; s/\.tar\.xz$//' \
+            | sort -uV | tail -1)
+          if [ -z "$newest" ]; then
+            echo "Error: could not find the newest FFmpeg release on ffmpeg.org" >&2
+            exit 1
+          fi
+          series=$(printf '%s\n' "$newest" | grep -oE '^[0-9]+\.[0-9]+')
+          echo "FFMPEG_RELEASE=$newest" >> "$GITHUB_ENV"
+          echo "FFMPEG_SERIES=$series" >> "$GITHUB_ENV"
+          asset="ffmpeg-n${series}-latest-linux64-gpl-${series}.tar.xz"
+          echo "Downloading $asset (newest release: $newest)"
+          curl -fsSL --retry 3 -o /tmp/ffmpeg-latest.tar.xz \
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/${asset}"
+          mkdir -p /tmp/ffmpeg-latest
+          tar -xJf /tmp/ffmpeg-latest.tar.xz -C /tmp/ffmpeg-latest --strip-components=1
+          echo "/tmp/ffmpeg-latest/bin" >> "$GITHUB_PATH"
+
+      - name: Verify newest FFmpeg release
+        run: |
+          set -euo pipefail
+          ffmpeg -version | sed -n '1p'
+          ffprobe -version | sed -n '1p'
+          ffmpeg -version | grep -F "version n${FFMPEG_SERIES}" > /dev/null
+          ffprobe -version | grep -F "version n${FFMPEG_SERIES}" > /dev/null
+          echo "Newest FFmpeg release: ${FFMPEG_RELEASE}"
+
+      - name: Run FFmpeg unit tests
+        env:
+          SQL_POOL_ALLOW_EXIT_ON_IDLE: 'true'
+        run: |
+          set -o pipefail
+          node node_modules/tsx/dist/cli.mjs --test --test-concurrency=1 \
+            --test-reporter=tap \
+            --test-name-pattern='End-to-End 60s|Real Media Engine' \
+            src/lib/pipeline-upgrade-qa.test.ts src/lib/scene-planner.test.ts \
+            2>&1 | tee /tmp/ffmpeg-unit-tests.tap
+          for expected in 'End-to-End 60s' 'Real Media Engine'; do
+            if ! grep -Eq "^[[:space:]]*ok [0-9]+ - .*${expected}" /tmp/ffmpeg-unit-tests.tap; then
+              echo "Error: FFmpeg unit tests matched no test for: ${expected}" >&2
+              exit 1
+            fi
+          done
+
   browser-editor-blockers:
     name: Browser test - editor quality gate blockers
     runs-on: ubuntu-26.04
