@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Keep actions used in .github/workflows up to date, such as actions/checkout.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  # Keep the CI service images up to date, such as postgres in docker-compose.yml.
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
