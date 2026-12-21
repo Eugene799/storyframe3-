@@ -81,12 +81,23 @@ jobs:
 
   ffmpeg-unit-tests:
     name: FFmpeg unit tests (${{ matrix.ffmpeg }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        ffmpeg: ['6.1.1', '7.0.2']
+        include:
+          # Ubuntu 24.04 ships FFmpeg 6.1.1; Ubuntu 26.04 ships FFmpeg 8.0.1.
+          # FFmpeg 7.0.2 comes from a static build.
+          - ffmpeg: '6.1.1'
+            runner: ubuntu-24.04
+            source: apt
+          - ffmpeg: '7.0.2'
+            runner: ubuntu-24.04
+            source: static
+          - ffmpeg: '8.0.1'
+            runner: ubuntu-26.04
+            source: apt
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -104,15 +115,14 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      # Ubuntu 24.04 ships FFmpeg 6.1.1; FFmpeg 7.0.2 comes from a static build.
-      - name: Install FFmpeg 6.1.1
-        if: matrix.ffmpeg == '6.1.1'
+      - name: Install FFmpeg ${{ matrix.ffmpeg }} from apt
+        if: matrix.source == 'apt'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Install FFmpeg 7.0.2
-        if: matrix.ffmpeg == '7.0.2'
+        if: matrix.source == 'static'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core xz-utils
