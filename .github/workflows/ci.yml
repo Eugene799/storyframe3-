@@ -139,6 +139,23 @@ jobs:
           ffmpeg -version | grep -F "version ${{ matrix.ffmpeg }}"
           ffprobe -version | grep -F "version ${{ matrix.ffmpeg }}"
 
+      - name: Check apt FFmpeg version matches the matrix entry
+        if: matrix.source == 'apt'
+        run: |
+          set -euo pipefail
+          pkg_version=$(dpkg-query -W -f='${Version}' ffmpeg)
+          upstream=${pkg_version#*:}
+          upstream=${upstream%%-*}
+          bin_version=$(ffmpeg -version | sed -n '1s/^ffmpeg version \([^ ]*\).*/\1/p')
+          echo "Installed apt package: ffmpeg $pkg_version"
+          echo "ffmpeg -version reports: $bin_version"
+          echo "Matrix entry: ${{ matrix.ffmpeg }}"
+          if [ "$upstream" != "${{ matrix.ffmpeg }}" ] || [ "${bin_version%-*}" != "${{ matrix.ffmpeg }}" ]; then
+            echo "Error: Ubuntu ships FFmpeg $upstream (binary $bin_version), but this matrix entry names ${{ matrix.ffmpeg }}." >&2
+            echo "Update the matrix entry, or the job will not test the FFmpeg version it claims." >&2
+            exit 1
+          fi
+
       - name: Run FFmpeg unit tests
         env:
           SQL_POOL_ALLOW_EXIT_ON_IDLE: 'true'
