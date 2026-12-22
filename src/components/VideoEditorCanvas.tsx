@@ -20,6 +20,17 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import type { QualityGateReport } from '@/src/lib/production-quality-gate.ts';
+import {
+  AUDIO_BED_OPTIONS,
+  CAPTION_STYLE_OPTIONS,
+  KEN_BURNS_CAMERA_OPTIONS,
+  normalizeAudioBedPreset,
+  normalizeCaptionStylePreset,
+  normalizeSceneAudioControl,
+  type AudioBedPreset,
+  type CaptionStylePreset,
+  type VoiceEnergyLevel,
+} from '@/src/lib/production-presets.ts';
 
 export interface SceneItem {
   id: number;
@@ -51,6 +62,18 @@ export interface SceneItem {
   providerUsed?: string;
 }
 
+export interface SceneRegenerateOptions {
+  regenerateMode?: 'image_only' | 'voice_only' | 'both';
+  imagePrompt?: string;
+  narrationText?: string;
+  cameraMovement?: string;
+}
+
+export interface EditorExportRenderOptions {
+  captionStyle: CaptionStylePreset;
+  audioBedPreset: AudioBedPreset;
+}
+
 function formatBlockerMessage(message: string, sceneNumber: number | null): string {
   if (sceneNumber == null) return message;
   const prefix = `Scene #${sceneNumber}:`;
@@ -65,13 +88,21 @@ interface VideoEditorProps {
     targetDurationSec: number;
     formatType: string;
     visualStyle: string;
+    timelineStateJson?: {
+      renderPreferences?: {
+        captionStyle?: string;
+        audioBedPreset?: string;
+        sceneMotionMode?: string;
+      };
+      sceneAudioControls?: Record<string, unknown>;
+    } | null;
   };
   scenes: SceneItem[];
   onUpdateScene: (sceneId: number, updates: Record<string, unknown>) => Promise<void>;
   onSplitScene: (sceneId: number) => Promise<void>;
-  onRegenerateScene: (sceneId: number) => Promise<void>;
+  onRegenerateScene: (sceneId: number, options?: SceneRegenerateOptions) => Promise<void>;
   onReorderScenes: (orderedIds: number[]) => Promise<void>;
-  onExportRender: () => Promise<void>;
+  onExportRender: (options?: EditorExportRenderOptions) => Promise<void>;
   qualityGate: QualityGateReport | null;
   isLoadingQualityGate?: boolean;
   qualityGateError?: string | null;
@@ -110,6 +141,18 @@ export default function VideoEditorCanvas({
 
   // Local editable inspector fields
   const selectedScene = sortedScenes.find((s) => s.id === selectedSceneId) || sortedScenes[0];
+  const savedRenderPrefs = project.timelineStateJson?.renderPreferences;
+  const savedAudioMap = project.timelineStateJson?.sceneAudioControls;
+  const initialAudioCtrl = normalizeSceneAudioControl(
+    selectedScene && savedAudioMap ? savedAudioMap[String(selectedScene.id)] : undefined
+  );
+
+  const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>(() =>
+    normalizeCaptionStylePreset(savedRenderPrefs?.captionStyle)
+  );
+  const [audioBedPreset, setAudioBedPreset] = useState<AudioBedPreset>(() =>
+    normalizeAudioBedPreset(savedRenderPrefs?.audioBedPreset)
+  );
   const [editTitle, setEditTitle] = useState(selectedScene?.title || '');
   const [editVisualDescription, setEditVisualDescription] = useState(selectedScene?.visualDescription || '');
   const [editOverlay, setEditOverlay] = useState(selectedScene?.textOverlay || '');
@@ -118,6 +161,9 @@ export default function VideoEditorCanvas({
   const [editTransition, setEditTransition] = useState(selectedScene?.transitionType || 'Cross Dissolve');
   const [editCamera, setEditCamera] = useState(selectedScene?.cameraMovement || 'Slow Dolly In');
   const [editVoice, setEditVoice] = useState(selectedScene?.voiceName || 'Kore');
+  const [editVoicePace, setEditVoicePace] = useState<number>(initialAudioCtrl.voicePace);
+  const [editPauseAfterSec, setEditPauseAfterSec] = useState<number>(initialAudioCtrl.pauseAfterSec);
+  const [editVoiceEnergy, setEditVoiceEnergy] = useState<VoiceEnergyLevel>(initialAudioCtrl.voiceEnergy);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
@@ -125,6 +171,9 @@ export default function VideoEditorCanvas({
 
   useEffect(() => {
     if (!selectedScene) return;
+    const ctrl = normalizeSceneAudioControl(
+      savedAudioMap ? savedAudioMap[String(selectedScene.id)] : undefined
+    );
     const timer = window.setTimeout(() => {
       setEditTitle(selectedScene.title);
       setEditVisualDescription(selectedScene.visualDescription);
@@ -134,9 +183,12 @@ export default function VideoEditorCanvas({
       setEditTransition(selectedScene.transitionType);
       setEditCamera(selectedScene.cameraMovement);
       setEditVoice(selectedScene.voiceName);
+      setEditVoicePace(ctrl.voicePace);
+      setEditPauseAfterSec(ctrl.pauseAfterSec);
+      setEditVoiceEnergy(ctrl.voiceEnergy);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [selectedScene]);
+  }, [selectedScene, savedAudioMap]);
 
   // Preload images into cache for smooth 60fps canvas rendering and trigger redraw on load
   useEffect(() => {
@@ -171,12 +223,13 @@ export default function VideoEditorCanvas({
     sortedScenes.reduce((acc, s) => acc + s.durationSec, 0)
   );
 
-  // Sync audio element gain and speech synthesis fallback with timeline preview
+  // Sync audio element gain, playback pace, and speech synthesis fallback with timeline preview
   useEffect(() => {
     const audioEl = audioRef.current;
     const gain = Math.min(1, Math.max(0, narrationVolume / 100));
     if (audioEl && selectedScene?.audioClipUrl) {
       audioEl.volume = gain;
+      audioEl.playbackRate = editVoicePace;
       if (isPlaying) {
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
           window.speechSynthesis.cancel();
@@ -195,7 +248,7 @@ export default function VideoEditorCanvas({
       if (isPlaying && selectedScene?.narrationText && gain > 0) {
         const utterance = new SpeechSynthesisUtterance(selectedScene.narrationText);
         utterance.volume = gain;
-        utterance.rate = 1.04;
+        utterance.rate = Math.max(0.85, Math.min(1.25, editVoicePace));
         window.speechSynthesis.speak(utterance);
       }
     }
@@ -204,7 +257,14 @@ export default function VideoEditorCanvas({
         window.speechSynthesis.cancel();
       }
     };
-  }, [isPlaying, narrationVolume, selectedSceneId, selectedScene?.audioClipUrl, selectedScene?.narrationText]);
+  }, [
+    isPlaying,
+    narrationVolume,
+    editVoicePace,
+    selectedSceneId,
+    selectedScene?.audioClipUrl,
+    selectedScene?.narrationText,
+  ]);
 
   // Continuous 60fps requestAnimationFrame playback & cinema motion render loop
   const playheadRef = useRef<number>(playheadSec);
@@ -568,10 +628,13 @@ export default function VideoEditorCanvas({
     setBusySceneId(selectedScene.id);
     await onUpdateScene(selectedScene.id, {
       ...nextSnapshot,
+      voicePace: editVoicePace,
+      pauseAfterSec: editPauseAfterSec,
+      voiceEnergy: editVoiceEnergy,
       saveVersionSnapshot: true,
     });
     setBusySceneId(null);
-    setStatusMessage(`Saved Scene ${selectedScene.sceneNumber} updates & committed version snapshot.`);
+    setStatusMessage(`Saved Scene ${selectedScene.sceneNumber} updates, voice pacing & version snapshot.`);
   };
 
   const handleUndo = async () => {
@@ -620,7 +683,10 @@ export default function VideoEditorCanvas({
     setStatusMessage('Rendering & encoding WebM master video stream from timeline...');
 
     try {
-      await onExportRender();
+      await onExportRender({
+        captionStyle,
+        audioBedPreset,
+      });
       if (typeof canvas.captureStream === 'function' && typeof MediaRecorder !== 'undefined') {
         const stream = canvas.captureStream(30);
         const recorder = new MediaRecorder(stream, {
@@ -667,63 +733,98 @@ export default function VideoEditorCanvas({
 
   return (
     <div className="space-y-6">
-      {/* Top Editor Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border border-slate-800 bg-slate-900/90 p-4 rounded-lg">
-        <div>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <span>{project.formatType === 'long_form' ? 'Long-Form Master' : 'Short-Form Reel'}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{project.aspectRatio}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{totalTimelineDuration}s Total Timeline</span>
-            <span aria-hidden="true">·</span>
-            <span>{sortedScenes.length} Scenes</span>
+      {/* Top Editor Action Bar + Master Finishing Presets */}
+      <div className="border border-slate-800 bg-slate-900/90 p-4 rounded-lg space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>{project.formatType === 'long_form' ? 'Long-Form Master' : 'Short-Form Reel'}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{project.aspectRatio}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{totalTimelineDuration}s Total Timeline</span>
+              <span aria-hidden="true">·</span>
+              <span>{sortedScenes.length} Scenes</span>
+            </div>
+            <h2 className="text-lg font-semibold text-white mt-0.5">{project.title}</h2>
           </div>
-          <h2 className="text-lg font-semibold text-white mt-0.5">{project.title}</h2>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={historyStack.length === 0}
+              aria-label="Undo Timeline Edit"
+              className="px-3 py-2 text-xs font-medium border border-slate-700 bg-slate-800 text-slate-200 rounded-md hover:bg-slate-700 disabled:opacity-40 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              aria-label="Redo Timeline Edit"
+              className="px-3 py-2 text-xs font-medium border border-slate-700 bg-slate-800 text-slate-200 rounded-md hover:bg-slate-700 disabled:opacity-40 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              Redo
+            </button>
+
+            {exportedWebmUrl && (
+              <a
+                href={exportedWebmUrl}
+                download={`${project.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_master.webm`}
+                className="px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-500 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Compiled WebM
+              </a>
+            )}
+
+            <button
+              type="button"
+              onClick={handleRecordAndDownloadWebm}
+              disabled={isRecordingWebm}
+              className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 disabled:opacity-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Film className="w-3.5 h-3.5" />
+              {isRecordingWebm ? 'Encoding Timeline...' : 'Render & Export Master'}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={historyStack.length === 0}
-            aria-label="Undo Timeline Edit"
-            className="px-3 py-2 text-xs font-medium border border-slate-700 bg-slate-800 text-slate-200 rounded-md hover:bg-slate-700 disabled:opacity-40 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            Undo
-          </button>
-          <button
-            type="button"
-            onClick={handleRedo}
-            disabled={redoStack.length === 0}
-            aria-label="Redo Timeline Edit"
-            className="px-3 py-2 text-xs font-medium border border-slate-700 bg-slate-800 text-slate-200 rounded-md hover:bg-slate-700 disabled:opacity-40 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-            Redo
-          </button>
-
-          {exportedWebmUrl && (
-            <a
-              href={exportedWebmUrl}
-              download={`${project.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_master.webm`}
-              className="px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-500 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+        {/* Master Finishing Presets: Caption Style + Music/SFX Bed */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-800/80">
+          <label className="flex items-center justify-between gap-3 text-xs text-slate-300 bg-slate-950/70 px-3 py-2 rounded border border-slate-800">
+            <span className="whitespace-nowrap text-slate-400">Burned Caption Style</span>
+            <select
+              value={captionStyle}
+              onChange={(e) => setCaptionStyle(e.target.value as CaptionStylePreset)}
+              className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-white max-w-[240px]"
             >
-              <Download className="w-3.5 h-3.5" />
-              Download Compiled WebM
-            </a>
-          )}
+              {CAPTION_STYLE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
 
-          <button
-            type="button"
-            onClick={handleRecordAndDownloadWebm}
-            disabled={isRecordingWebm}
-            className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 disabled:opacity-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Film className="w-3.5 h-3.5" />
-            {isRecordingWebm ? 'Encoding Timeline...' : 'Render & Export Master'}
-          </button>
+          <label className="flex items-center justify-between gap-3 text-xs text-slate-300 bg-slate-950/70 px-3 py-2 rounded border border-slate-800">
+            <span className="whitespace-nowrap text-slate-400">Music Bed &amp; Cut SFX</span>
+            <select
+              value={audioBedPreset}
+              onChange={(e) => setAudioBedPreset(e.target.value as AudioBedPreset)}
+              className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-white max-w-[240px]"
+            >
+              {AUDIO_BED_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       </div>
 
@@ -958,7 +1059,7 @@ export default function VideoEditorCanvas({
                     </h3>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={async () => {
@@ -968,17 +1069,57 @@ export default function VideoEditorCanvas({
                         setStatusMessage(`Split Scene ${selectedScene.sceneNumber} into two consecutive clips.`);
                       }}
                       disabled={busySceneId === selectedScene.id}
-                      className="px-2.5 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded flex items-center gap-1 whitespace-nowrap shrink-0"
+                      className="px-2 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <Scissors className="w-3.5 h-3.5" />
-                      Split Clip
+                      Split
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setBusySceneId(selectedScene.id);
+                        setStatusMessage(`Regenerating Scene ${selectedScene.sceneNumber} frame only...`);
+                        await onRegenerateScene(selectedScene.id, {
+                          regenerateMode: 'image_only',
+                          cameraMovement: editCamera,
+                        });
+                        setBusySceneId(null);
+                        setStatusMessage(`Scene ${selectedScene.sceneNumber} frame regenerated (voice kept intact).`);
+                      }}
+                      disabled={busySceneId === selectedScene.id}
+                      className="px-2 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <RefreshCw className={`w-3 h-3 text-amber-400 ${busySceneId === selectedScene.id ? 'animate-spin' : ''}`} />
+                      Fix Frame
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setBusySceneId(selectedScene.id);
+                        setStatusMessage(`Regenerating Scene ${selectedScene.sceneNumber} voice only...`);
+                        await onRegenerateScene(selectedScene.id, {
+                          regenerateMode: 'voice_only',
+                          narrationText: editNarration,
+                        });
+                        setBusySceneId(null);
+                        setStatusMessage(`Scene ${selectedScene.sceneNumber} voiceover regenerated (frame kept intact).`);
+                      }}
+                      disabled={busySceneId === selectedScene.id}
+                      className="px-2 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Volume2 className="w-3 h-3 text-sky-400" />
+                      Re-Voice
                     </button>
                     <button
                       type="button"
                       onClick={async () => {
                         setBusySceneId(selectedScene.id);
                         setStatusMessage(`Agent 11 regenerating Scene ${selectedScene.sceneNumber} assets...`);
-                        await onRegenerateScene(selectedScene.id);
+                        await onRegenerateScene(selectedScene.id, {
+                          regenerateMode: 'both',
+                          narrationText: editNarration,
+                          cameraMovement: editCamera,
+                        });
                         setBusySceneId(null);
                         setStatusMessage(`Scene ${selectedScene.sceneNumber} regenerated via Agent 11 Recovery.`);
                       }}
@@ -1035,17 +1176,17 @@ export default function VideoEditorCanvas({
                     />
                   </label>
                   <label className="block text-xs text-slate-300">
-                    Camera Motion
+                    Ken Burns Motion
                     <select
                       value={editCamera}
                       onChange={(e) => setEditCamera(e.target.value)}
                       className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100 text-xs"
                     >
-                      <option value="Slow Dolly In">Slow Dolly In</option>
-                      <option value="Slow Dolly Out">Slow Dolly Out</option>
-                      <option value="Orbital Tracking Shot">Orbital Tracking Shot</option>
-                      <option value="Crane Ascending">Crane Ascending</option>
-                      <option value="Macro Rack Focus">Macro Rack Focus</option>
+                      {KEN_BURNS_CAMERA_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
                     </select>
                   </label>
                   <label className="block text-xs text-slate-300">
@@ -1064,8 +1205,48 @@ export default function VideoEditorCanvas({
                   </label>
                 </div>
 
+                {/* Per-Scene Voice Pacing, Pause & Energy Controls */}
+                <div className="grid grid-cols-3 gap-3 bg-slate-950/60 p-2.5 rounded border border-slate-800/80">
+                  <label className="block text-[11px] text-slate-300">
+                    Voice Pace ({editVoicePace.toFixed(2)}x)
+                    <input
+                      type="range"
+                      min={0.85}
+                      max={1.15}
+                      step={0.05}
+                      value={editVoicePace}
+                      onChange={(e) => setEditVoicePace(Number(e.target.value))}
+                      className="mt-1.5 w-full accent-amber-500 cursor-pointer"
+                    />
+                  </label>
+                  <label className="block text-[11px] text-slate-300">
+                    Pause After ({editPauseAfterSec.toFixed(2)}s)
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={1.2}
+                      step={0.05}
+                      value={editPauseAfterSec}
+                      onChange={(e) => setEditPauseAfterSec(Number(e.target.value))}
+                      className="mt-1.5 w-full accent-amber-500 cursor-pointer"
+                    />
+                  </label>
+                  <label className="block text-[11px] text-slate-300">
+                    Voice Energy
+                    <select
+                      value={editVoiceEnergy}
+                      onChange={(e) => setEditVoiceEnergy(e.target.value as VoiceEnergyLevel)}
+                      className="mt-1 w-full px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-100 text-xs"
+                    >
+                      <option value="calm">Calm</option>
+                      <option value="balanced">Balanced</option>
+                      <option value="energetic">Energetic</option>
+                    </select>
+                  </label>
+                </div>
+
                 <label className="block text-xs text-slate-300">
-                  Narration & Subtitle Script (Voice: {editVoice})
+                  Narration &amp; Subtitle Script (Voice: {editVoice})
                   <textarea
                     rows={3}
                     value={editNarration}

@@ -82,6 +82,10 @@ const VALID_ROUTING_MODES: readonly VideoRoutingMode[] = [
   'smart_mix',
   'videogen_first',
   'everypixel_first',
+  'leonardo_first',
+  'cloudflare_flux_first',
+  'pexels_first',
+  'json2video_first',
   'stock_and_ai_stretch',
 ];
 

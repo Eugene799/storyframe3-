@@ -13,6 +13,13 @@ import {
   inspectVisualAssetQuality,
   probeMediaDurationSec,
 } from './visual-qa-gate.ts';
+import {
+  type AudioBedPreset,
+  type CaptionStylePreset,
+  type VoiceEnergyLevel,
+  normalizeAudioBedPreset,
+  normalizeCaptionStylePreset,
+} from './production-presets.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -38,6 +45,9 @@ export interface CompilerSceneInput {
   imageUrl?: string | null;
   videoClipUrl?: string | null;
   audioClipUrl?: string | null;
+  voicePace?: number;
+  pauseAfterSec?: number;
+  voiceEnergy?: VoiceEnergyLevel;
 }
 
 export interface PostRenderQaReport {
@@ -184,39 +194,89 @@ async function writeDataUriToFile(
 }
 
 /**
- * Builds an animated FFmpeg Ken Burns zoompan/scale + subtle color-grade filter string.
+ * Builds a smooth, anti-jitter 2x-supersampled FFmpeg Ken Burns zoompan + Lanczos downscale
+ * + subtle color-grade filter string so static image scenes never sit frozen or shimmer.
  */
-function buildCameraMotionFilter(params: {
+export function buildCameraMotionFilter(params: {
   cameraMovement: string;
   width: number;
   height: number;
   fps: number;
   durationSec: number;
+  sceneIndex?: number;
   preCropFilter?: string;
   colorGradeFilter: string;
   hasTransitions: boolean;
 }): string {
   const totalFrames = Math.max(24, Math.round(params.durationSec * params.fps));
+  const denom = Math.max(1, totalFrames - 1);
   const lower = (params.cameraMovement || '').toLowerCase();
-  const baseW = Math.round(params.width * 1.18);
-  const baseH = Math.round(params.height * 1.18);
-  const preCrop = params.preCropFilter ? `${params.preCropFilter},` : '';
-  const scaleBase = `${preCrop}scale=${baseW}:${baseH}:force_original_aspect_ratio=increase,crop=${baseW}:${baseH}`;
+  const idx = Math.max(0, params.sceneIndex ?? 0);
 
-  let zoomExpr = `min(zoom+0.0009,1.14)`;
+  // Supersample source image to 2x target resolution before zoompan, then downscale via Lanczos
+  // to eliminate subpixel jitter/shimmer during slow pans and gentle zooms.
+  const workW = Math.round(params.width * 2);
+  const workH = Math.round(params.height * 2);
+  const preCrop = params.preCropFilter ? `${params.preCropFilter},` : '';
+  const scaleBase = `${preCrop}scale=${workW}:${workH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${workW}:${workH}`;
+
+  const progress = `min(1,on/${denom})`;
+  let zoomExpr = `1.00+0.06*${progress}`;
   let xExpr = `iw/2-(iw/zoom/2)`;
   let yExpr = `ih/2-(ih/zoom/2)`;
 
-  if (lower.includes('out')) {
-    zoomExpr = `if(lte(on,1),1.14,max(1.00,zoom-0.0009))`;
-  } else if (lower.includes('orbital') || lower.includes('pan')) {
-    zoomExpr = `1.10`;
-    xExpr = `(iw-iw/zoom)*on/${totalFrames}`;
-  } else if (lower.includes('crane') || lower.includes('ascend')) {
-    zoomExpr = `1.10`;
-    yExpr = `(ih-ih/zoom)*(1-on/${totalFrames})`;
-  } else if (lower.includes('macro') || lower.includes('rack')) {
-    zoomExpr = `min(zoom+0.0014,1.18)`;
+  if (lower.includes('static') || lower.includes('hold')) {
+    // Explicit Static Hold: crisp locked frame with zero zoom/pan drift
+    zoomExpr = `1.00`;
+  } else if (lower.includes('pan left to right') || lower.includes('l->r')) {
+    zoomExpr = `1.06`;
+    xExpr = `(iw-iw/zoom)*(0.15+0.70*${progress})`;
+  } else if (lower.includes('pan right to left') || lower.includes('r->l')) {
+    zoomExpr = `1.06`;
+    xExpr = `(iw-iw/zoom)*(0.85-0.70*${progress})`;
+  } else if (lower.includes('tilt down')) {
+    zoomExpr = `1.06`;
+    yExpr = `(ih-ih/zoom)*(0.22+0.56*${progress})`;
+  } else if (lower.includes('tilt up')) {
+    zoomExpr = `1.06`;
+    yExpr = `(ih-ih/zoom)*(0.78-0.56*${progress})`;
+  } else if (lower.includes('zoom in')) {
+    zoomExpr = `1.00+0.06*${progress}`;
+  } else if (lower.includes('out') || lower.includes('pull')) {
+    // Smooth slow zoom-out: 1.06 -> 1.00
+    zoomExpr = `1.06-0.06*${progress}`;
+  } else if (lower.includes('orbital') || lower.includes('pan') || lower.includes('track')) {
+    // Subtle horizontal pan at gentle 1.06 crop (alternates L->R / R->L by sceneIndex)
+    zoomExpr = `1.06`;
+    xExpr =
+      idx % 2 === 0
+        ? `(iw-iw/zoom)*(0.15+0.70*${progress})`
+        : `(iw-iw/zoom)*(0.85-0.70*${progress})`;
+  } else if (lower.includes('crane') || lower.includes('ascend') || lower.includes('tilt')) {
+    // Subtle vertical pan at gentle 1.06 crop
+    zoomExpr = `1.06`;
+    yExpr =
+      idx % 2 === 0
+        ? `(ih-ih/zoom)*(0.78-0.56*${progress})`
+        : `(ih-ih/zoom)*(0.22+0.56*${progress})`;
+  } else {
+    // Alternate motion patterns across scenes so consecutive stills never feel repetitive
+    const pattern = idx % 4;
+    if (pattern === 0) {
+      // Slow zoom-in: 1.00 -> 1.06
+      zoomExpr = `1.00+0.06*${progress}`;
+    } else if (pattern === 1) {
+      // Slow zoom-out: 1.06 -> 1.00
+      zoomExpr = `1.06-0.06*${progress}`;
+    } else if (pattern === 2) {
+      // Subtle horizontal pan L -> R
+      zoomExpr = `1.06`;
+      xExpr = `(iw-iw/zoom)*(0.15+0.70*${progress})`;
+    } else {
+      // Subtle vertical pan bottom -> top
+      zoomExpr = `1.06`;
+      yExpr = `(ih-ih/zoom)*(0.78-0.56*${progress})`;
+    }
   }
 
   // Only fade outermost boundaries when xfade handles inner transitions
@@ -228,17 +288,21 @@ function buildCameraMotionFilter(params: {
       )}:d=0.25,`;
 
   // Convert full-range JPEG stills to limited range; FFmpeg 8+ keeps them as yuvj420p otherwise.
-  return `${scaleBase},zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=${totalFrames}:s=${params.width}x${params.height}:fps=${params.fps},${fadeClause}${params.colorGradeFilter},scale=out_range=tv,format=yuv420p,setsar=1`;
+  return `${scaleBase},zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=${totalFrames + 2}:s=${workW}x${workH}:fps=${params.fps},scale=${params.width}:${params.height}:flags=lanczos,${fadeClause}${params.colorGradeFilter},scale=out_range=tv,format=yuv420p,setsar=1`;
 }
 
 /**
- * Generates a subtle warm stereo ambient music bed WAV matched to the video's mood (`audioCue`).
+ * Generates a stereo 48kHz music & optional scene-transition SFX bed WAV matched to the video's
+ * mood (`audioCueSummary`) and selected `audioBedPreset` (`ambient_subtle` preserves the exact
+ * default warm stereo pad unchanged).
  */
 async function synthesizeAmbientMusicBedWav(params: {
   destPath: string;
   durationSec: number;
   audioCueSummary: string;
   isDarkMood: boolean;
+  audioBedPreset?: AudioBedPreset;
+  transitionTimestampsSec?: number[];
 }): Promise<void> {
   const sampleRate = 48000;
   const totalSamples = Math.max(sampleRate, Math.ceil(params.durationSec * sampleRate));
@@ -260,35 +324,115 @@ async function synthesizeAmbientMusicBedWav(params: {
   buffer.write('data', 36);
   buffer.writeUInt32LE(dataBytes, 40);
 
-  // Choose warm minor pad for lo-fi/night moods, airy major fifth for daylight/documentary
+  const preset = normalizeAudioBedPreset(params.audioBedPreset);
   const isLoFi =
-    params.isDarkMood || /lo-fi|lofi|piano|night|ambient|rain/i.test(params.audioCueSummary);
-  const f1 = isLoFi ? 110.0 : 130.81; // A2 or C3
-  const f2 = isLoFi ? 164.81 : 196.0; // E3 or G3
-  const f3 = isLoFi ? 261.63 : 329.63; // C4 or E4
+    preset === 'lofi_warm' ||
+    (preset === 'ambient_subtle' &&
+      (params.isDarkMood || /lo-fi|lofi|piano|night|ambient|rain/i.test(params.audioCueSummary)));
+
+  // Fundamental chord intervals tuned per preset
+  let f1 = isLoFi ? 110.0 : 130.81; // A2 or C3
+  let f2 = isLoFi ? 164.81 : 196.0; // E3 or G3
+  let f3 = isLoFi ? 261.63 : 329.63; // C4 or E4
+  let f4 = 0;
+
+  if (preset === 'cinematic_pulse') {
+    f1 = 73.42; // D2 deep cello root
+    f2 = 146.83; // D3
+    f3 = 220.0; // A3 fifth
+    f4 = 329.63; // E4 open sus2 color
+  } else if (preset === 'lofi_warm') {
+    f1 = 110.0; // A2
+    f2 = 164.81; // E3
+    f3 = 246.94; // B3 maj9 warmth
+    f4 = 329.63; // E4
+  } else if (preset === 'sci_fi_tension') {
+    f1 = 65.41; // C2 sub drone
+    f2 = 98.0; // G2 fifth
+    f3 = 196.0; // G3
+    f4 = 311.13; // Eb4 atmospheric minor third
+  }
+
+  const transitions =
+    preset === 'ambient_subtle'
+      ? []
+      : (params.transitionTimestampsSec || []).filter((ts) => ts > 0.3 && ts < params.durationSec - 0.3);
 
   const fadeInSamples = Math.floor(0.75 * sampleRate);
   const fadeOutSamples = Math.floor(1.0 * sampleRate);
+
+  // Deterministic lightweight noise state for clean soft air-whoosh SFX (no Math.random jitter)
+  let lfsr = 0x13579bdf;
+  let smoothNoise = 0;
 
   for (let i = 0; i < totalSamples; i++) {
     const t = i / sampleRate;
     const inEnv = i < fadeInSamples ? i / fadeInSamples : 1;
     const rem = totalSamples - 1 - i;
     const outEnv = rem < fadeOutSamples ? rem / fadeOutSamples : 1;
-    const pulse = 0.8 + 0.2 * Math.sin(2 * Math.PI * 0.22 * t);
-    const env = Math.min(inEnv, outEnv) * pulse * 0.24;
 
-    const lWave =
+    const pulseRate =
+      preset === 'cinematic_pulse' ? 0.5 : preset === 'sci_fi_tension' ? 0.33 : 0.22;
+    const pulse = 0.8 + 0.2 * Math.sin(2 * Math.PI * pulseRate * t);
+    const baseGain = preset === 'ambient_subtle' ? 0.24 : 0.28;
+    const env = Math.min(inEnv, outEnv) * pulse * baseGain;
+
+    let lWave =
       0.5 * Math.sin(2 * Math.PI * f1 * t) +
       0.32 * Math.sin(2 * Math.PI * f2 * t + 0.4) +
       0.18 * Math.sin(2 * Math.PI * f3 * t + 0.9);
-    const rWave =
+    let rWave =
       0.5 * Math.sin(2 * Math.PI * f1 * t + 0.15) +
       0.32 * Math.sin(2 * Math.PI * (f2 * 1.002) * t + 0.7) +
       0.18 * Math.sin(2 * Math.PI * f3 * t + 1.3);
 
-    const lSample = Math.max(-32767, Math.min(32767, Math.floor(lWave * env * 32767)));
-    const rSample = Math.max(-32767, Math.min(32767, Math.floor(rWave * env * 32767)));
+    if (f4 > 0) {
+      const shimmer = 0.5 + 0.5 * Math.sin(2 * Math.PI * 0.16 * t);
+      lWave = lWave * 0.86 + 0.14 * shimmer * Math.sin(2 * Math.PI * f4 * t);
+      rWave = rWave * 0.86 + 0.14 * shimmer * Math.sin(2 * Math.PI * (f4 * 1.003) * t + 0.6);
+    }
+
+    // Subtle scene-matched transition SFX accents for enriched presets
+    let sfxL = 0;
+    let sfxR = 0;
+    if (transitions.length > 0) {
+      for (let ti = 0; ti < transitions.length; ti++) {
+        const dt = t - transitions[ti];
+        if (dt >= -0.18 && dt <= 0.28) {
+          const norm = (dt + 0.18) / 0.46; // 0..1 across 0.46s window
+          const sfxEnv = Math.sin(Math.PI * norm);
+          if (preset === 'cinematic_pulse') {
+            // Soft filtered air-whoosh + warm sub swell
+            lfsr ^= lfsr << 13;
+            lfsr ^= lfsr >>> 17;
+            lfsr ^= lfsr << 5;
+            const rawN = ((lfsr & 0xffff) / 32768 - 1);
+            smoothNoise = smoothNoise * 0.92 + rawN * 0.08;
+            const sweep = Math.sin(2 * Math.PI * (90 + 180 * norm) * t);
+            const val = sfxEnv * (smoothNoise * 0.18 + sweep * 0.08);
+            sfxL += val * (0.7 + 0.3 * norm);
+            sfxR += val * (1.0 - 0.3 * norm);
+          } else if (preset === 'lofi_warm') {
+            // Soft Rhodes bell chime cue
+            const chime = Math.sin(2 * Math.PI * 523.25 * t) * Math.exp(-Math.max(0, dt + 0.18) * 7);
+            sfxL += chime * 0.09;
+            sfxR += chime * 0.07;
+          } else if (preset === 'sci_fi_tension') {
+            // Deep sub-pulse + crisp high sonar glint
+            const subPulse = Math.sin(2 * Math.PI * (55 + 25 * (1 - norm)) * t);
+            const sonar = Math.sin(2 * Math.PI * 880 * t) * Math.exp(-Math.max(0, dt + 0.1) * 11);
+            sfxL += sfxEnv * subPulse * 0.12 + sonar * 0.04;
+            sfxR += sfxEnv * subPulse * 0.12 + sonar * 0.05;
+          }
+          break;
+        }
+      }
+    }
+
+    const lMixed = lWave * env + sfxL * Math.min(inEnv, outEnv);
+    const rMixed = rWave * env + sfxR * Math.min(inEnv, outEnv);
+    const lSample = Math.max(-32767, Math.min(32767, Math.floor(lMixed * 32767)));
+    const rSample = Math.max(-32767, Math.min(32767, Math.floor(rMixed * 32767)));
     const offset = 44 + i * 4;
     buffer.writeInt16LE(lSample, offset);
     buffer.writeInt16LE(rSample, offset + 2);
@@ -318,23 +462,87 @@ export interface TimelineSubtitleSegment {
   captionCues?: CompilerCaptionCue[] | null;
 }
 
+function emitAssPhraseEvents(params: {
+  events: string[];
+  text: string;
+  startSec: number;
+  endSec: number;
+  captionStyle: CaptionStylePreset;
+}): void {
+  const cleanPhrase = params.text.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleanPhrase) return;
+  const safeEnd = Math.max(params.startSec + 0.2, params.endSec);
+
+  if (params.captionStyle === 'kinetic_word_highlight') {
+    const words = cleanPhrase.split(/\s+/).filter(Boolean);
+    if (words.length <= 1) {
+      params.events.push(
+        `Dialogue: 0,${formatAssTimestamp(params.startSec)},${formatAssTimestamp(safeEnd)},Default,,0,0,0,,{\\c&H0024BFFF&}${cleanPhrase}{\\c&H00FFFFFF&}`
+      );
+      return;
+    }
+    const totalChars = words.reduce((acc, w) => acc + Math.max(2, w.length), 0);
+    const span = safeEnd - params.startSec;
+    let wordCursor = params.startSec;
+    for (let wi = 0; wi < words.length; wi++) {
+      const share = Math.max(2, words[wi].length) / Math.max(1, totalChars);
+      const wStart = wordCursor;
+      const wEnd = wi === words.length - 1 ? safeEnd : Math.min(safeEnd, wordCursor + span * share);
+      const highlightedLine = words
+        .map((w, idx) =>
+          idx === wi ? `{\\c&H0024BFFF&\\fscx108\\fscy108}${w}{\\c&H00FFFFFF&\\fscx100\\fscy100}` : w
+        )
+        .join(' ');
+      params.events.push(
+        `Dialogue: 0,${formatAssTimestamp(wStart)},${formatAssTimestamp(Math.max(wStart + 0.08, wEnd))},Default,,0,0,0,,${highlightedLine}`
+      );
+      wordCursor = wEnd;
+    }
+    return;
+  }
+
+  const displayText =
+    params.captionStyle === 'bold_creator' ? cleanPhrase.toUpperCase() : cleanPhrase;
+  params.events.push(
+    `Dialogue: 0,${formatAssTimestamp(params.startSec)},${formatAssTimestamp(safeEnd)},Default,,0,0,0,,${displayText}`
+  );
+}
+
 /**
  * Generates an `.ass` subtitle document positioned cleanly in the lower-middle safe zone
- * for 9:16 vertical shorts (or bottom-center for 16:9 / 1:1), synced strictly to sanitized narration.
+ * for 9:16 vertical shorts (or bottom-center for 16:9 / 1:1), synced strictly to sanitized narration
+ * with selectable caption style presets (`classic_clean` preserves exact default subtitles unchanged).
  */
 export function buildAssSubtitlesDocument(params: {
   width: number;
   height: number;
   aspectRatio: string;
   segments: TimelineSubtitleSegment[];
+  captionStyle?: CaptionStylePreset;
 }): { assContent: string; dialogueCount: number } {
+  const captionStyle = normalizeCaptionStylePreset(params.captionStyle);
   const isVertical = params.aspectRatio === '9:16';
-  const fontSize = isVertical
+  const baseFontSize = isVertical
     ? Math.max(36, Math.round(params.width * 0.056))
     : Math.max(34, Math.round(params.height * 0.05));
+  const fontSize =
+    captionStyle === 'bold_creator'
+      ? Math.round(baseFontSize * 1.12)
+      : captionStyle === 'minimal_cinema'
+      ? Math.round(baseFontSize * 0.88)
+      : baseFontSize;
   const marginV = isVertical
-    ? Math.round(params.height * 0.21) // Safe lower-middle zone above TikTok/Reels/Shorts UI
+    ? Math.round(params.height * (captionStyle === 'minimal_cinema' ? 0.18 : 0.21))
     : Math.round(params.height * 0.085);
+
+  let styleLine = `Style: Default,Liberation Sans,${fontSize},&H00FFFFFF,&H0000FFFF,&H000A0F18,&H88000000,-1,0,0,0,100,100,0.4,0,1,3.2,1.2,2,48,48,${marginV},1`;
+  if (captionStyle === 'kinetic_word_highlight') {
+    styleLine = `Style: Default,Liberation Sans,${fontSize},&H00FFFFFF,&H0024BFFF,&H000A0F18,&H90000000,-1,0,0,0,100,100,0.5,0,1,3.6,1.6,2,44,44,${marginV},1`;
+  } else if (captionStyle === 'bold_creator') {
+    styleLine = `Style: Default,Liberation Sans,${fontSize},&H00FFFFFF,&H0000D4FF,&H0005070D,&HA0000000,-1,0,0,0,100,100,0.8,0,1,4.2,2.2,2,42,42,${marginV},1`;
+  } else if (captionStyle === 'minimal_cinema') {
+    styleLine = `Style: Default,Liberation Sans,${fontSize},&H00F8FAFC,&H00FFFFFF,&H00000000,&H99080C14,0,0,0,0,100,100,0.6,0,3,8,0,2,54,54,${marginV},1`;
+  }
 
   const header = [
     '[Script Info]',
@@ -346,7 +554,7 @@ export function buildAssSubtitlesDocument(params: {
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Default,Liberation Sans,${fontSize},&H00FFFFFF,&H0000FFFF,&H000A0F18,&H88000000,-1,0,0,0,100,100,0.4,0,1,3.2,1.2,2,48,48,${marginV},1`,
+    styleLine,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -373,9 +581,13 @@ export function buildAssSubtitlesDocument(params: {
           seg.sceneStartSec + seg.sceneDurationSec - 0.05,
           Math.max(st + 0.25, voiceStart + cue.endSec * scale)
         );
-        events.push(
-          `Dialogue: 0,${formatAssTimestamp(st)},${formatAssTimestamp(en)},Default,,0,0,0,,${cleanCue.replace(/\r?\n/g, ' ')}`
-        );
+        emitAssPhraseEvents({
+          events,
+          text: cleanCue,
+          startSec: st,
+          endSec: en,
+          captionStyle,
+        });
       }
       continue;
     }
@@ -398,9 +610,13 @@ export function buildAssSubtitlesDocument(params: {
         seg.sceneStartSec + seg.sceneDurationSec - 0.04,
         st + Math.max(0.28, lineDur)
       );
-      events.push(
-        `Dialogue: 0,${formatAssTimestamp(st)},${formatAssTimestamp(en)},Default,,0,0,0,,${line}`
-      );
+      emitAssPhraseEvents({
+        events,
+        text: line,
+        startSec: st,
+        endSec: en,
+        captionStyle,
+      });
       cursor = en;
     }
   }
@@ -618,6 +834,8 @@ export async function compileRealMp4MasterFromScenes(params: {
   globalStyle?: GlobalStyleBible | null;
   enableMusicBed?: boolean;
   burnSubtitles?: boolean;
+  captionStyle?: CaptionStylePreset;
+  audioBedPreset?: AudioBedPreset;
 }): Promise<CompiledMp4Master> {
   const fps = params.fps ?? 30;
   const aspectRatio = params.aspectRatio || '9:16';
@@ -695,17 +913,29 @@ export async function compileRealMp4MasterFromScenes(params: {
           ? Number(sc.exactDurationSec)
           : Number(sc.durationSec || 4);
 
-      // Total scene duration = audio_duration + 0.35s breathing room (no double counting)
+      // Per-scene voice pacing (0.85x-1.15x), post-narration pause (0.15s-1.20s), and energy shaping
+      const safeVoicePace =
+        typeof sc.voicePace === 'number' && sc.voicePace >= 0.85 && sc.voicePace <= 1.15
+          ? Number(sc.voicePace.toFixed(2))
+          : 1.0;
+      const safePauseAfterSec =
+        typeof sc.pauseAfterSec === 'number' && sc.pauseAfterSec >= 0.15 && sc.pauseAfterSec <= 1.2
+          ? Number(sc.pauseAfterSec.toFixed(2))
+          : 0.35;
+      const effectiveAudioSec =
+        probedAudioSec > 0.2 ? Number((probedAudioSec / safeVoicePace).toFixed(3)) : 0;
+
+      // Total scene duration = audio_duration + pauseAfterSec breathing room (default 0.35s)
       const audioDrivenDur =
-        probedAudioSec > 0.2
-          ? Number((probedAudioSec + 0.35).toFixed(3))
+        effectiveAudioSec > 0.2
+          ? Number((effectiveAudioSec + safePauseAfterSec).toFixed(3))
           : explicitExact;
 
       const dur = Number(Math.max(1.8, Math.min(maxPerScene, audioDrivenDur)).toFixed(3));
       const voiceDurationSec =
-        probedAudioSec > 0.2
-          ? Math.min(probedAudioSec, Math.max(0.4, dur - voiceDelaySec - 0.15))
-          : Math.max(0.8, dur - voiceDelaySec - 0.35);
+        effectiveAudioSec > 0.2
+          ? Math.min(effectiveAudioSec, Math.max(0.4, dur - voiceDelaySec - 0.12))
+          : Math.max(0.8, dur - voiceDelaySec - safePauseAfterSec);
 
       // 2. Resolve & QA-gate visual input (remote MP4 clip OR animated still keyframe)
       let videoFilePath: string | null = null;
@@ -774,7 +1004,8 @@ export async function compileRealMp4MasterFromScenes(params: {
       if (videoFilePath) {
         ffmpegArgs.push('-stream_loop', '-1', '-t', String(dur), '-i', videoFilePath);
       } else {
-        ffmpegArgs.push('-loop', '1', '-t', String(dur), '-i', imageFilePath!);
+        // Feed a single still frame directly into zoompan so `on` advances cleanly at 30fps without freeze/stutter
+        ffmpegArgs.push('-i', imageFilePath!);
       }
 
       if (audioFilePath) {
@@ -792,6 +1023,7 @@ export async function compileRealMp4MasterFromScenes(params: {
             height,
             fps,
             durationSec: dur,
+            sceneIndex: i,
             preCropFilter: autoCropFilter,
             colorGradeFilter,
             hasTransitions,
@@ -799,8 +1031,15 @@ export async function compileRealMp4MasterFromScenes(params: {
 
       const voiceFadeOutStart = Math.max(0.05, Number((voiceDurationSec - 0.05).toFixed(3)));
       const delayMs = Math.round(voiceDelaySec * 1000);
+      const tempoClause = safeVoicePace !== 1.0 ? `atempo=${safeVoicePace},` : '';
+      const energyClause =
+        sc.voiceEnergy === 'energetic'
+          ? 'equalizer=f=2800:width_type=o:width=1.4:g=2.0,volume=1.12,'
+          : sc.voiceEnergy === 'calm'
+          ? 'treble=g=-2.0,volume=0.92,'
+          : '';
       const audioFilter = audioFilePath
-        ? `aresample=48000,aformat=channel_layouts=stereo,afade=t=in:st=0:d=0.05,afade=t=out:st=${voiceFadeOutStart}:d=0.05,adelay=${delayMs}|${delayMs},apad=whole_dur=${dur},atrim=0:${dur},asetpts=PTS-STARTPTS`
+        ? `${tempoClause}${energyClause}aresample=48000,aformat=channel_layouts=stereo,afade=t=in:st=0:d=0.05,afade=t=out:st=${voiceFadeOutStart}:d=0.05,adelay=${delayMs}|${delayMs},apad=whole_dur=${dur},atrim=0:${dur},asetpts=PTS-STARTPTS`
         : `aresample=48000,aformat=channel_layouts=stereo,apad=whole_dur=${dur},atrim=0:${dur},asetpts=PTS-STARTPTS`;
 
       ffmpegArgs.push(
@@ -839,7 +1078,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         segmentOut
       );
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 35000 });
+      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 60000 });
       segmentSpecs[i] = {
         path: segmentOut,
         dur,
@@ -879,19 +1118,25 @@ export async function compileRealMp4MasterFromScenes(params: {
 
     // 4. Optional Burned-In Subtitles (.ass) synced to sanitized spoken timestamps
     const shouldBurnSubtitles = params.burnSubtitles !== false;
+    const captionStyle = normalizeCaptionStylePreset(params.captionStyle);
     const { assContent, dialogueCount } = buildAssSubtitlesDocument({
       width,
       height,
       aspectRatio,
       segments: timelineSegments,
+      captionStyle,
     });
     const assPath = path.join(tmpDir, 'subtitles.ass');
     if (shouldBurnSubtitles && dialogueCount > 0) {
       await fs.writeFile(assPath, assContent, 'utf8');
     }
 
-    // 5. Optional Ambient Music Bed ducked -20dB under narration via sidechaincompress + alimiter
+    // 5. Optional Ambient / Cinematic / Lo-Fi / Sci-Fi Music & Transition SFX Bed ducked -20dB under narration
     const enableMusicBed = params.enableMusicBed !== false;
+    const audioBedPreset = normalizeAudioBedPreset(params.audioBedPreset);
+    const transitionTimestampsSec = timelineSegments
+      .slice(1)
+      .map((seg) => seg.sceneStartSec);
     const musicBedPath = path.join(tmpDir, 'music_bed.wav');
     if (enableMusicBed) {
       await synthesizeAmbientMusicBedWav({
@@ -899,6 +1144,8 @@ export async function compileRealMp4MasterFromScenes(params: {
         durationSec: masterDurationSec + 0.5,
         audioCueSummary: segmentSpecs.map((s) => s.audioCue).filter(Boolean).join(' '),
         isDarkMood,
+        audioBedPreset,
+        transitionTimestampsSec,
       });
     }
 

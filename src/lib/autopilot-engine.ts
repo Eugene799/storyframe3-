@@ -2,6 +2,14 @@ import type { VideoGenVisualPacing, VideoRoutingMode } from './smart-video-route
 import { QUALITY_TRACK_CATALOG, type QualityTrackId } from './pricing-plans.ts';
 import { calculateScenePlan } from './scene-planner.ts';
 import { resolveCohesiveStoryVisualStyle } from './script-sanitizer-and-bible.ts';
+import {
+  type AudioBedPreset,
+  type CaptionStylePreset,
+  type SceneMotionMode,
+  normalizeAudioBedPreset,
+  normalizeCaptionStylePreset,
+  normalizeSceneMotionMode,
+} from './production-presets.ts';
 
 export type AutopilotStageId =
   | 'brief_and_plan'
@@ -78,6 +86,9 @@ export interface AutopilotOverrides {
   convertImagesToVideos?: boolean;
   customAiStyle?: string;
   autoPublishConnected?: boolean;
+  captionStyle?: CaptionStylePreset;
+  audioBedPreset?: AudioBedPreset;
+  sceneMotionMode?: SceneMotionMode;
 }
 
 export interface AutopilotProductionSpec {
@@ -99,6 +110,9 @@ export interface AutopilotProductionSpec {
   estimatedCreditsRequired: number;
   estimatedApiCostUsd: number;
   autoPublishConnected: boolean;
+  captionStyle: CaptionStylePreset;
+  audioBedPreset: AudioBedPreset;
+  sceneMotionMode: SceneMotionMode;
 }
 
 export interface PromptReadinessCheck {
@@ -367,6 +381,9 @@ export function buildAutopilotProductionSpec(
     estimatedCreditsRequired: projectCredits + renderCredits,
     estimatedApiCostUsd: plan.estimatedCostUsd,
     autoPublishConnected: Boolean(overrides.autoPublishConnected),
+    captionStyle: normalizeCaptionStylePreset(overrides.captionStyle),
+    audioBedPreset: normalizeAudioBedPreset(overrides.audioBedPreset),
+    sceneMotionMode: normalizeSceneMotionMode(overrides.sceneMotionMode),
   };
 }
 

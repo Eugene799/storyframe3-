@@ -1667,3 +1667,64 @@ test('permanent scheduled publish failures stop while temporary errors retry', a
     autoPublisher.PLATFORM_ADAPTER_REGISTRY.tiktok = originalTiktok;
   }
 });
+
+test('requeue resolves Composio platform labels and rejects unresolved quality-gate failures before worker dispatch', async () => {
+  const project = await seedPublishableProject();
+  const [unreadyProject] = await db
+    .insert(schema.projects)
+    .values({ userUid: TEST_UID, title: 'Missing Captions Project' })
+    .returning();
+
+  const [composioJob] = await db
+    .insert(schema.publishingJobs)
+    .values({
+      userUid: TEST_UID,
+      projectId: project.id,
+      platform: 'Composio · YOUTUBE (YOUTUBE_UPLOAD_VIDEO)',
+      title: 'Composio YouTube upload',
+      description: 'Should normalize platform_id on requeue.',
+      status: 'blocked_oauth',
+      scheduledAt: null,
+      errorMessage: 'No connected account found for toolkit youtube',
+      idempotencyKey: 'sf_idem_composio_youtube_requeue',
+      tagsJson: {
+        composio_app: 'youtube',
+        video_url: VIDEO_URL,
+      },
+    })
+    .returning();
+
+  const [qualityBlockedJob] = await db
+    .insert(schema.publishingJobs)
+    .values({
+      userUid: TEST_UID,
+      projectId: unreadyProject.id,
+      platform: 'Composio · YOUTUBE (YOUTUBE_UPLOAD_VIDEO)',
+      title: 'Unready project upload',
+      description: 'Should not enter worker queue while quality gate still fails.',
+      status: 'failed',
+      scheduledAt: null,
+      errorMessage: 'Quality gate failed: Scene #10: captions are missing.',
+      idempotencyKey: 'sf_idem_quality_blocked_requeue',
+      tagsJson: {
+        composio_app: 'youtube',
+        video_url: VIDEO_URL,
+      },
+    })
+    .returning();
+
+  const blockedRequeue = await autoPublisher.requeueScheduledPublishingJob({
+    jobId: qualityBlockedJob.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(blockedRequeue.status, 'quality_gate_failed');
+
+  const okRequeue = await autoPublisher.requeueScheduledPublishingJob({
+    jobId: composioJob.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(okRequeue.status, 'requeued');
+  if (okRequeue.status === 'requeued') {
+    assert.equal(readMeta(okRequeue.job.tagsJson).platform_id, 'youtube');
+  }
+});

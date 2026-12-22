@@ -93,6 +93,7 @@ import {
 } from '@/src/lib/publishing-requeue.ts';
 import {
   planSmartMixedVideoScenes,
+  VIDEO_ROUTING_MODE_OPTIONS,
   WATERCOLOR_UNCLUTTERED_AI_STYLE,
   type VideoRoutingMode,
   type VideoGenVisualPacing,
@@ -136,6 +137,14 @@ interface ProjectRecord {
     visualMotif?: string;
     colorGrading?: string;
     viralPlan?: ViralPlan;
+  } | null;
+  timelineStateJson?: {
+    renderPreferences?: {
+      captionStyle?: string;
+      audioBedPreset?: string;
+      sceneMotionMode?: string;
+    };
+    sceneAudioControls?: Record<string, unknown>;
   } | null;
   estimatedCostUsd: number;
   actualCostUsd: number;
@@ -1515,7 +1524,7 @@ export default function StoryFrameStudio() {
   ).toFixed(2);
 
   const isProvActive = (id: string) => {
-    if (providers.length === 0) return id !== 'videogen';
+    if (providers.length === 0) return true;
     return providers.some((p) => p.id === id && p.configured);
   };
 
@@ -1528,8 +1537,9 @@ export default function StoryFrameStudio() {
       videogen: isProvActive('videogen'),
       everypixel: isProvActive('everypixel_video'),
       cloudflareAi: isProvActive('cloudflare_workers_ai'),
-      leonardo: isProvActive('leonardo_ai'),
+      leonardo: isProvActive('leonardo_motion') || isProvActive('leonardo_ai'),
       pexels: isProvActive('stock_media_providers'),
+      json2video: isProvActive('json2video'),
     },
     rotationSeed: createDurationSec,
   });
@@ -1947,6 +1957,7 @@ export default function StoryFrameStudio() {
               }}
               onShowBanner={(type, message) => setActionBanner({ type, message })}
               onSignInRequested={handleGoogleSignIn}
+              providers={providers}
             />
           )}
 
@@ -2329,7 +2340,7 @@ export default function StoryFrameStudio() {
                           Smart Video Workflow, Provider Rotation &amp; Budget Mix
                         </h3>
                         <p className="text-[11px] text-slate-400">
-                          Rotates VideoGen, Everypixel, Cloudflare FLUX keyframes, and HD stock B-Roll within your project budget cap.
+                          Rotates VideoGen, Everypixel, Leonardo AI Motion, Cloudflare FLUX keyframes, Pexels HD B-Roll, and JSON2Video cloud assembly within your budget cap.
                         </p>
                       </div>
                       <button
@@ -2343,7 +2354,7 @@ export default function StoryFrameStudio() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <label className="block text-xs text-slate-300">
-                        Smart Rotation Mode
+                        Video Provider Mix
                         <select
                           value={createVideoRouting}
                           onChange={(e) =>
@@ -2351,18 +2362,11 @@ export default function StoryFrameStudio() {
                           }
                           className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-white"
                         >
-                          <option value="smart_mix">
-                            Smart Mix (Auto Rotate AI + Stock)
-                          </option>
-                          <option value="videogen_first">
-                            VideoGen Priority + Mixed Stretch
-                          </option>
-                          <option value="everypixel_first">
-                            Everypixel Priority + Mixed Stretch
-                          </option>
-                          <option value="stock_and_ai_stretch">
-                            Budget Stretch (FLUX + HD B-Roll)
-                          </option>
+                          {VIDEO_ROUTING_MODE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </label>
 
@@ -2723,18 +2727,50 @@ export default function StoryFrameStudio() {
                           ? ' · Budget stretch active for maximum mixed scenes.'
                           : ''}
                       </p>
-                      <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
-                        {smartMixPreview.slots.slice(0, 8).map((slot) => (
-                          <span
-                            key={slot.sceneIndex}
-                            className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300"
-                          >
-                            S{slot.sceneIndex + 1}:{slot.videoChoice.replace('_video', '')}
-                          </span>
+                      <div className="text-[11px] font-mono text-slate-400 leading-relaxed">
+                        <span className="text-slate-300 font-sans font-medium mr-1.5">
+                          Active in Secrets:
+                        </span>
+                        {[
+                          { label: 'VideoGen', active: isProvActive('videogen') },
+                          { label: 'Everypixel', active: isProvActive('everypixel_video') },
+                          {
+                            label: 'Leonardo AI',
+                            active:
+                              isProvActive('leonardo_motion') || isProvActive('leonardo_ai'),
+                          },
+                          {
+                            label: 'Cloudflare FLUX',
+                            active: isProvActive('cloudflare_workers_ai'),
+                          },
+                          { label: 'Pexels HD', active: isProvActive('stock_media_providers') },
+                          { label: 'JSON2Video', active: isProvActive('json2video') },
+                        ].map((item, idx) => (
+                          <React.Fragment key={item.label}>
+                            {idx > 0 && <span className="mx-1.5 text-slate-600">·</span>}
+                            <span
+                              className={item.active ? 'text-emerald-400' : 'text-slate-500'}
+                            >
+                              {item.label}
+                            </span>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[10px] text-slate-300">
+                        {smartMixPreview.slots.slice(0, 8).map((slot, idx) => (
+                          <React.Fragment key={slot.sceneIndex}>
+                            {idx > 0 && <span className="text-slate-600">·</span>}
+                            <span>
+                              S{slot.sceneIndex + 1}:
+                              {slot.videoChoice
+                                .replace('_video', '')
+                                .replace('_motion', '')}
+                            </span>
+                          </React.Fragment>
                         ))}
                         {smartMixPreview.slots.length > 8 && (
-                          <span className="px-2 py-0.5 text-slate-400">
-                            +{smartMixPreview.slots.length - 8} more
+                          <span className="text-slate-400">
+                            · +{smartMixPreview.slots.length - 8} more
                           </span>
                         )}
                       </div>
@@ -3379,7 +3415,7 @@ export default function StoryFrameStudio() {
                   });
                   await fetchStudioWorkspace(idToken);
                 }}
-                onRegenerateScene={async (sceneId) => {
+                onRegenerateScene={async (sceneId, options) => {
                   await fetch('/api/scenes', {
                     method: 'PATCH',
                     headers: {
@@ -3390,6 +3426,7 @@ export default function StoryFrameStudio() {
                       action: 'regenerate_scene',
                       sceneId,
                       aspectRatio: activeProject.aspectRatio,
+                      ...(options || {}),
                     }),
                   });
                   await fetchStudioWorkspace(idToken);
@@ -3409,7 +3446,7 @@ export default function StoryFrameStudio() {
                   });
                   await fetchStudioWorkspace(idToken);
                 }}
-                onExportRender={async () => {
+                onExportRender={async (options) => {
                   const res = await fetch('/api/render', {
                     method: 'POST',
                     headers: {
@@ -3422,6 +3459,7 @@ export default function StoryFrameStudio() {
                       aspectRatio: activeProject.aspectRatio,
                       durationSec: activeProject.targetDurationSec,
                       resolution: '1080p',
+                      ...(options || {}),
                     }),
                   });
                   const data = await res.json();
@@ -3429,7 +3467,7 @@ export default function StoryFrameStudio() {
                   if (res.ok && data.renderJob) {
                     setActionBanner({
                       type: 'success',
-                      message: `Master WebM/MP4 exported to Cloudflare R2 bucket "${
+                      message: `Master MP4 exported to Cloudflare R2 bucket "${
                         data.r2Bucket || 'storyframe1'
                       }" (${data.renderJob.r2ObjectKey} · ${
                         data.uploadedToR2 ? 'Live R2 PutObject verified' : 'Signed URL ready'
@@ -5369,10 +5407,11 @@ export default function StoryFrameStudio() {
                       }
                       className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
                     >
-                      <option value="smart_mix">Smart Mix (Auto Rotate)</option>
-                      <option value="videogen_first">VideoGen Priority + Mix</option>
-                      <option value="everypixel_first">Everypixel Priority + Mix</option>
-                      <option value="stock_and_ai_stretch">Budget Stretch (FLUX + B-Roll)</option>
+                      {VIDEO_ROUTING_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.shortLabel}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 </div>

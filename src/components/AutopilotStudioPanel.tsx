@@ -9,7 +9,10 @@ import {
 } from '@/src/lib/autopilot-engine.ts';
 import type { QualityTrackId } from '@/src/lib/pricing-plans.ts';
 import type { VideoGenVisualPacing, VideoRoutingMode } from '@/src/lib/smart-video-router.ts';
-import { WATERCOLOR_UNCLUTTERED_AI_STYLE } from '@/src/lib/smart-video-router.ts';
+import {
+  VIDEO_ROUTING_MODE_OPTIONS,
+  WATERCOLOR_UNCLUTTERED_AI_STYLE,
+} from '@/src/lib/smart-video-router.ts';
 import type { PreparedDiscoverProjectHandoff } from '@/src/lib/discover-handoff.ts';
 import { consumeSseBuffer } from '@/src/lib/studio-realtime.ts';
 import CinemaMotionPlayer from './CinemaMotionPlayer.tsx';
@@ -23,6 +26,15 @@ import {
   type PromptFileAttachment,
 } from '@/src/lib/prompt-file-attachments.ts';
 import {
+  AUDIO_BED_OPTIONS,
+  CAPTION_STYLE_OPTIONS,
+  KEN_BURNS_CAMERA_OPTIONS,
+  SCENE_MOTION_MODE_OPTIONS,
+  type AudioBedPreset,
+  type CaptionStylePreset,
+  type SceneMotionMode,
+} from '@/src/lib/production-presets.ts';
+import {
   Sparkles,
   SlidersHorizontal,
   ChevronDown,
@@ -35,12 +47,16 @@ import {
   Play,
   Share2,
   Loader2,
+  RefreshCw,
+  Copy,
+  Wrench,
 } from 'lucide-react';
 
 export interface AutopilotResultArtifact {
   projectId: number;
   title: string;
   signedVideoUrl: string;
+  thumbnailUrl?: string | null;
   subtitlesSrt: string;
   primaryTitle: string;
   abTitle: string;
@@ -85,6 +101,13 @@ interface AutopilotStudioPanelProps {
   onNavigateTab: (tab: 'guide' | 'production' | 'publish' | 'discover') => void;
   onShowBanner: (type: 'success' | 'error', message: string) => void;
   onSignInRequested: () => void;
+  providers?: Array<{
+    id: string;
+    name: string;
+    category: string;
+    configured: boolean;
+    status: string;
+  }>;
 }
 
 type StageUiStatus = 'idle' | 'running' | 'completed' | 'failed';
@@ -106,6 +129,7 @@ export default function AutopilotStudioPanel({
   onNavigateTab,
   onShowBanner,
   onSignInRequested,
+  providers = [],
 }: AutopilotStudioPanelProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [formatMode, setFormatMode] = useState<'auto' | 'short_form' | 'long_form'>('auto');
@@ -117,6 +141,9 @@ export default function AutopilotStudioPanel({
   const [budgetCapUsd, setBudgetCapUsd] = useState<number>(3.0);
   const [customAiStyle, setCustomAiStyle] = useState<string>('');
   const [autoPublishConnected, setAutoPublishConnected] = useState<boolean>(false);
+  const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>('classic_clean');
+  const [audioBedPreset, setAudioBedPreset] = useState<AudioBedPreset>('ambient_subtle');
+  const [sceneMotionMode, setSceneMotionMode] = useState<SceneMotionMode>('hybrid_hero');
 
   const [isRunning, setIsRunning] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
@@ -130,6 +157,16 @@ export default function AutopilotStudioPanel({
     return initial;
   });
   const [latestArtifact, setLatestArtifact] = useState<AutopilotResultArtifact | null>(null);
+
+  // Post-render Quick 1-Scene Fix & Fast Re-Compile state (hands-off Autopilot remains 1-click!)
+  const [showQuickFix, setShowQuickFix] = useState(false);
+  const [fixSceneId, setFixSceneId] = useState<number | null>(null);
+  const [fixImagePrompt, setFixImagePrompt] = useState('');
+  const [fixNarration, setFixNarration] = useState('');
+  const [fixCamera, setFixCamera] = useState('Auto Alternate');
+  const [isFixingScene, setIsFixingScene] = useState(false);
+  const [isRecompiling, setIsRecompiling] = useState(false);
+  const [selectedTitleVariant, setSelectedTitleVariant] = useState<'primary' | 'ab'>('primary');
 
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewSceneIdx, setPreviewSceneIdx] = useState(0);
@@ -159,6 +196,9 @@ export default function AutopilotStudioPanel({
         budgetCapUsd,
         customAiStyle: customAiStyle.trim() || undefined,
         autoPublishConnected,
+        captionStyle,
+        audioBedPreset,
+        sceneMotionMode,
       });
     } catch {
       return null;
@@ -175,6 +215,9 @@ export default function AutopilotStudioPanel({
     budgetCapUsd,
     customAiStyle,
     autoPublishConnected,
+    captionStyle,
+    audioBedPreset,
+    sceneMotionMode,
   ]);
 
   const readiness = useMemo(() => analyzePromptReadiness(composedPrompt), [composedPrompt]);
@@ -253,8 +296,11 @@ export default function AutopilotStudioPanel({
           visualPacing,
           budgetCapUsd,
           customAiStyle: customAiStyle.trim() || undefined,
-          convertImagesToVideos: true,
+          convertImagesToVideos: sceneMotionMode !== 'ken_burns_2x',
           autoPublishConnected,
+          captionStyle,
+          audioBedPreset,
+          sceneMotionMode,
           discoverIdeaId: activeDiscoverHandoff?.ideaId,
           stream: true,
         }),
@@ -303,6 +349,7 @@ export default function AutopilotStudioPanel({
                 projectId: d.project?.id,
                 title: d.project?.title || previewSpec.title,
                 signedVideoUrl: d.signedVideoUrl || d.project?.finalVideoUrl || '',
+                thumbnailUrl: d.thumbnailUrl || d.project?.thumbnailUrl || null,
                 subtitlesSrt: d.subtitlesSrt || '',
                 primaryTitle: d.viralMetadata?.titles?.primary || d.project?.title || '',
                 abTitle: d.viralMetadata?.titles?.ab_test_title || '',
@@ -579,10 +626,11 @@ export default function AutopilotStudioPanel({
                       onChange={(e) => setVideoRouting(e.target.value as VideoRoutingMode)}
                       className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
                     >
-                      <option value="smart_mix">Smart Mix (AI + Stock)</option>
-                      <option value="videogen_first">VideoGen Priority</option>
-                      <option value="everypixel_first">Everypixel Priority</option>
-                      <option value="stock_and_ai_stretch">Budget Stretch</option>
+                      {VIDEO_ROUTING_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.shortLabel}
+                        </option>
+                      ))}
                     </select>
                   </label>
 
@@ -615,6 +663,57 @@ export default function AutopilotStudioPanel({
                   </label>
                 </div>
 
+                {(() => {
+                  const isConfigured = (id: string, fallbackId?: string) =>
+                    providers.length === 0
+                      ? true
+                      : providers.some(
+                          (p) => (p.id === id || (fallbackId && p.id === fallbackId)) && p.configured
+                        );
+                  const mixProviders = [
+                    { label: 'VideoGen', active: isConfigured('videogen') },
+                    { label: 'Everypixel', active: isConfigured('everypixel_video') },
+                    {
+                      label: 'Leonardo AI',
+                      active: isConfigured('leonardo_motion', 'leonardo_ai'),
+                    },
+                    { label: 'Cloudflare FLUX', active: isConfigured('cloudflare_workers_ai') },
+                    { label: 'Pexels HD', active: isConfigured('stock_media_providers') },
+                    { label: 'JSON2Video', active: isConfigured('json2video') },
+                  ];
+                  const configuredCount = mixProviders.filter((p) => p.active).length;
+                  const activeMode = VIDEO_ROUTING_MODE_OPTIONS.find(
+                    (opt) => opt.value === videoRouting
+                  );
+                  return (
+                    <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3.5 py-2.5 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-medium text-slate-300">
+                          Providers in Video Mix ({configuredCount}/{mixProviders.length} configured
+                          in Secrets)
+                        </span>
+                        <span className="font-mono text-slate-400">
+                          {mixProviders.map((item, idx) => (
+                            <React.Fragment key={item.label}>
+                              {idx > 0 && <span className="mx-1.5 text-slate-600">·</span>}
+                              <span
+                                className={
+                                  item.active ? 'text-emerald-400' : 'text-slate-500'
+                                }
+                              >
+                                {item.label}
+                              </span>
+                            </React.Fragment>
+                          ))}
+                        </span>
+                      </div>
+                      {activeMode && (
+                        <p className="text-[11px] text-slate-400">{activeMode.description}</p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <label htmlFor="custom-ai-style" className="text-xs text-slate-300">
@@ -636,6 +735,53 @@ export default function AutopilotStudioPanel({
                     placeholder="Optional custom art style applied across scenes"
                     className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <label className="block text-xs text-slate-300">
+                    Scene Motion Engine
+                    <select
+                      value={sceneMotionMode}
+                      onChange={(e) => setSceneMotionMode(e.target.value as SceneMotionMode)}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      {SCENE_MOTION_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block text-xs text-slate-300">
+                    Caption Style Preset
+                    <select
+                      value={captionStyle}
+                      onChange={(e) => setCaptionStyle(e.target.value as CaptionStylePreset)}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      {CAPTION_STYLE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block text-xs text-slate-300">
+                    Music Bed &amp; Cut SFX
+                    <select
+                      value={audioBedPreset}
+                      onChange={(e) => setAudioBedPreset(e.target.value as AudioBedPreset)}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      {AUDIO_BED_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
 
                 <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
@@ -830,7 +976,325 @@ export default function AutopilotStudioPanel({
                   <Share2 className="w-3.5 h-3.5 text-amber-400" />
                   Publish Kit
                 </button>
+
+                {activeProjectScenes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextOpen = !showQuickFix;
+                      setShowQuickFix(nextOpen);
+                      if (nextOpen && !fixSceneId && activeProjectScenes[0]) {
+                        const first = activeProjectScenes[0];
+                        setFixSceneId(first.id);
+                        setFixImagePrompt(first.imagePrompt || first.visualDescription || '');
+                        setFixNarration(first.narrationText || '');
+                        setFixCamera(first.cameraMovement || 'Auto Alternate');
+                      }
+                    }}
+                    className="px-3 py-2 rounded-md border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    {showQuickFix ? 'Hide 1-Scene Fix' : 'Quick 1-Scene Fix'}
+                  </button>
+                )}
               </div>
+
+              {/* Thumbnail & A/B Title Publishing Preview */}
+              {latestArtifact && (latestArtifact.primaryTitle || latestArtifact.thumbnailUrl) && (
+                <div className="rounded-md border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-slate-200">
+                      Thumbnail &amp; Title Kit Ready
+                    </span>
+                    {latestArtifact.abTitle && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTitleVariant('primary')}
+                          className={`px-2 py-0.5 rounded text-[11px] cursor-pointer ${
+                            selectedTitleVariant === 'primary'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          Title A
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTitleVariant('ab')}
+                          className={`px-2 py-0.5 rounded text-[11px] cursor-pointer ${
+                            selectedTitleVariant === 'ab'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          Title B
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-start gap-3">
+                    {(latestArtifact.thumbnailUrl || activeProjectScenes[0]?.imageUrl) && (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={
+                          latestArtifact.thumbnailUrl ||
+                          activeProjectScenes[0]?.imageUrl ||
+                          ''
+                        }
+                        alt="Video thumbnail preview"
+                        referrerPolicy="no-referrer"
+                        className="w-20 h-14 rounded object-cover border border-slate-800 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-medium text-white leading-snug">
+                          {selectedTitleVariant === 'ab' && latestArtifact.abTitle
+                            ? latestArtifact.abTitle
+                            : latestArtifact.primaryTitle}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const txt =
+                              selectedTitleVariant === 'ab' && latestArtifact.abTitle
+                                ? latestArtifact.abTitle
+                                : latestArtifact.primaryTitle;
+                            if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                              navigator.clipboard.writeText(txt).catch(() => {});
+                              onShowBanner('success', 'Copied title to clipboard.');
+                            }
+                          }}
+                          title="Copy title"
+                          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      </div>
+                      {latestArtifact.thumbnailText && (
+                        <div className="text-[11px] text-amber-300 font-mono">
+                          Thumb Hook: {latestArtifact.thumbnailText}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Post-Render Quick 1-Scene Fix & Fast Re-Compile Drawer */}
+              {showQuickFix && activeProjectScenes.length > 0 && activeProject && (
+                <div className="rounded-md border border-slate-800 bg-slate-950/90 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">
+                      Fix 1 Scene &amp; Fast Re-Compile MP4
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Zero full re-run needed
+                    </span>
+                  </div>
+
+                  {/* Clickable Scene Strip */}
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {activeProjectScenes.map((sc) => {
+                      const active = sc.id === fixSceneId;
+                      return (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() => {
+                            setFixSceneId(sc.id);
+                            setFixImagePrompt(sc.imagePrompt || sc.visualDescription || '');
+                            setFixNarration(sc.narrationText || '');
+                            setFixCamera(sc.cameraMovement || 'Auto Alternate');
+                          }}
+                          className={`shrink-0 w-16 rounded border p-1 text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'border-amber-500 bg-slate-800'
+                              : 'border-slate-800 bg-slate-900 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="h-10 w-full rounded overflow-hidden bg-slate-950 mb-1">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={
+                                sc.imageUrl ||
+                                '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'
+                              }
+                              alt={`Scene ${sc.sceneNumber}`}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="text-[10px] font-mono text-amber-400 text-center">
+                            #{String(sc.sceneNumber).padStart(2, '0')}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {fixSceneId && (
+                    <div className="space-y-2.5">
+                      <label className="block text-[11px] text-slate-300">
+                        Scene Visual Prompt
+                        <textarea
+                          rows={2}
+                          value={fixImagePrompt}
+                          onChange={(e) => setFixImagePrompt(e.target.value)}
+                          className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-xs text-white"
+                        />
+                      </label>
+                      <label className="block text-[11px] text-slate-300">
+                        Scene Narration
+                        <textarea
+                          rows={2}
+                          value={fixNarration}
+                          onChange={(e) => setFixNarration(e.target.value)}
+                          className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-xs text-white"
+                        />
+                      </label>
+                      <label className="block text-[11px] text-slate-300">
+                        Ken Burns Motion
+                        <select
+                          value={fixCamera}
+                          onChange={(e) => setFixCamera(e.target.value)}
+                          className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-xs text-white"
+                        >
+                          {KEN_BURNS_CAMERA_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {(['image_only', 'voice_only', 'both'] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            disabled={isFixingScene || isRecompiling}
+                            onClick={async () => {
+                              if (!idToken || !fixSceneId) return;
+                              setIsFixingScene(true);
+                              try {
+                                const res = await fetch('/api/scenes', {
+                                  method: 'PATCH',
+                                  headers: {
+                                    'Content-Type': 'application/json',
+                                    Authorization: `Bearer ${idToken}`,
+                                  },
+                                  body: JSON.stringify({
+                                    action: 'regenerate_scene',
+                                    sceneId: fixSceneId,
+                                    regenerateMode: mode,
+                                    aspectRatio: activeProject.aspectRatio,
+                                    imagePrompt: fixImagePrompt,
+                                    narrationText: fixNarration,
+                                    cameraMovement: fixCamera,
+                                  }),
+                                });
+                                const data = await res.json().catch(() => ({}));
+                                if (!res.ok) {
+                                  throw new Error(data.error || 'Scene regeneration failed');
+                                }
+                                await onRefreshWorkspace();
+                                onShowBanner(
+                                  'success',
+                                  `Updated scene (${mode.replace('_', ' ')}). Click "Fast Re-Compile MP4" to export the updated video.`
+                                );
+                              } catch (err) {
+                                onShowBanner(
+                                  'error',
+                                  err instanceof Error ? err.message : 'Failed to fix scene'
+                                );
+                              } finally {
+                                setIsFixingScene(false);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 text-amber-400 ${isFixingScene ? 'animate-spin' : ''}`}
+                            />
+                            {mode === 'image_only'
+                              ? 'Fix Frame Only'
+                              : mode === 'voice_only'
+                              ? 'Re-Voice Only'
+                              : 'Fix Frame + Voice'}
+                          </button>
+                        ))}
+
+                        <button
+                          type="button"
+                          disabled={isFixingScene || isRecompiling}
+                          onClick={async () => {
+                            if (!idToken || !activeProject) return;
+                            setIsRecompiling(true);
+                            try {
+                              const res = await fetch('/api/render', {
+                                method: 'POST',
+                                headers: {
+                                  'Content-Type': 'application/json',
+                                  Authorization: `Bearer ${idToken}`,
+                                },
+                                body: JSON.stringify({
+                                  action: 'create_render',
+                                  projectId: activeProject.id,
+                                  aspectRatio: activeProject.aspectRatio,
+                                  durationSec: activeProject.targetDurationSec,
+                                  resolution: qualityTier === 'fast_preview' ? '720p' : '1080p',
+                                  captionStyle,
+                                  audioBedPreset,
+                                  sceneMotionMode,
+                                }),
+                              });
+                              const data = await res.json().catch(() => ({}));
+                              if (!res.ok) {
+                                throw new Error(data.error || 'Fast re-compile failed');
+                              }
+                              if (data.signedDownloadUrl) {
+                                setLatestArtifact((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        signedVideoUrl: data.signedDownloadUrl,
+                                        durationSec: data.durationSec || prev.durationSec,
+                                        fileSizeBytes: data.fileSizeBytes || prev.fileSizeBytes,
+                                        qaReport: data.qaReport || prev.qaReport,
+                                      }
+                                    : prev
+                                );
+                              }
+                              await onRefreshWorkspace();
+                              onShowBanner(
+                                'success',
+                                'Fast re-compile complete! Your updated MP4 master is ready above.'
+                              );
+                            } catch (err) {
+                              onShowBanner(
+                                'error',
+                                err instanceof Error ? err.message : 'Fast re-compile failed'
+                              );
+                            } finally {
+                              setIsRecompiling(false);
+                            }
+                          }}
+                          className="ml-auto px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {isRecompiling ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Film className="w-3 h-3" />
+                          )}
+                          {isRecompiling ? 'Re-Compiling...' : 'Fast Re-Compile MP4'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

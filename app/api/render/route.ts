@@ -37,6 +37,12 @@ import { getPlanById } from '@/src/lib/pricing-plans.ts';
 import { getCachedStripePriceIdForPlan } from '@/src/lib/stripe-catalog.ts';
 import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
 import { assertProjectQualityGate, QualityGateError } from '@/src/lib/production-quality-gate.ts';
+import {
+  normalizeAudioBedPreset,
+  normalizeCaptionStylePreset,
+  normalizeSceneAudioControl,
+  normalizeSceneMotionMode,
+} from '@/src/lib/production-presets.ts';
 
 /**
  * GET /api/render?jobId=123
@@ -271,7 +277,11 @@ export async function POST(req: NextRequest) {
 
           try {
             const [projectRow] = await db
-              .select({ creativeBriefJson: projects.creativeBriefJson, aspectRatio: projects.aspectRatio })
+              .select({
+                creativeBriefJson: projects.creativeBriefJson,
+                timelineStateJson: projects.timelineStateJson,
+                aspectRatio: projects.aspectRatio,
+              })
               .from(projects)
               .where(eq(projects.id, projectId))
               .limit(1);
@@ -279,6 +289,24 @@ export async function POST(req: NextRequest) {
               globalStyle?: import('@/src/lib/script-sanitizer-and-bible.ts').GlobalStyleBible;
               sceneAudioCues?: Array<{ sceneNumber: number; audioCue: string }>;
             };
+            const timelineState = (projectRow?.timelineStateJson || {}) as {
+              renderPreferences?: {
+                captionStyle?: string;
+                audioBedPreset?: string;
+                sceneMotionMode?: string;
+              };
+              sceneAudioControls?: Record<string, unknown>;
+            };
+            const sceneAudioControls = timelineState.sceneAudioControls || {};
+            const resolvedCaptionStyle = normalizeCaptionStylePreset(
+              body.captionStyle ?? timelineState.renderPreferences?.captionStyle
+            );
+            const resolvedAudioBedPreset = normalizeAudioBedPreset(
+              body.audioBedPreset ?? timelineState.renderPreferences?.audioBedPreset
+            );
+            const resolvedMotionMode = normalizeSceneMotionMode(
+              body.sceneMotionMode ?? timelineState.renderPreferences?.sceneMotionMode
+            );
             const cueMap = new Map<number, string>(
               (brief.sceneAudioCues || []).map((c) => [c.sceneNumber, c.audioCue])
             );
@@ -293,34 +321,42 @@ export async function POST(req: NextRequest) {
 
             // Compile a genuine, ffprobe-verified H.264 High Profile (30fps) / 48kHz AAC MP4 master binary
             const compiled = await compileRealMp4MasterFromScenes({
-              scenes: sortedScenes.map((s) => ({
-                sceneNumber: s.sceneNumber,
-                title: s.title,
-                durationSec: s.durationSec,
-                exactDurationSec:
-                  s.trimEndSec && s.trimEndSec > (s.trimStartSec ?? 0) + 0.4
-                    ? Number((s.trimEndSec - (s.trimStartSec ?? 0)).toFixed(3))
-                    : s.durationSec,
-                trimStartSec: s.trimStartSec,
-                trimEndSec: s.trimEndSec,
-                narrationText: s.narrationText,
-                audioCue: cueMap.get(s.sceneNumber) || '',
-                captionCues: Array.isArray(s.captionCuesJson)
-                  ? (s.captionCuesJson as Array<{ startSec: number; endSec: number; text: string }>)
-                  : null,
-                cameraMovement: s.cameraMovement,
-                transitionType: s.transitionType,
-                textOverlay: s.textOverlay,
-                imageUrl: s.imageUrl,
-                videoClipUrl: s.videoClipUrl,
-                audioClipUrl: s.audioClipUrl,
-              })),
+              scenes: sortedScenes.map((s) => {
+                const audioCtrl = normalizeSceneAudioControl(sceneAudioControls[String(s.id)]);
+                return {
+                  sceneNumber: s.sceneNumber,
+                  title: s.title,
+                  durationSec: s.durationSec,
+                  exactDurationSec:
+                    s.trimEndSec && s.trimEndSec > (s.trimStartSec ?? 0) + 0.4
+                      ? Number((s.trimEndSec - (s.trimStartSec ?? 0)).toFixed(3))
+                      : s.durationSec,
+                  trimStartSec: s.trimStartSec,
+                  trimEndSec: s.trimEndSec,
+                  narrationText: s.narrationText,
+                  audioCue: cueMap.get(s.sceneNumber) || '',
+                  captionCues: Array.isArray(s.captionCuesJson)
+                    ? (s.captionCuesJson as Array<{ startSec: number; endSec: number; text: string }>)
+                    : null,
+                  cameraMovement: s.cameraMovement,
+                  transitionType: s.transitionType,
+                  textOverlay: s.textOverlay,
+                  imageUrl: s.imageUrl,
+                  videoClipUrl: s.videoClipUrl,
+                  audioClipUrl: s.audioClipUrl,
+                  voicePace: audioCtrl.voicePace,
+                  pauseAfterSec: audioCtrl.pauseAfterSec,
+                  voiceEnergy: audioCtrl.voiceEnergy,
+                };
+              }),
               aspectRatio: targetAspect,
               resolution: String(body.resolution || '720p'),
               fps: 30,
               globalStyle: brief.globalStyle || null,
               enableMusicBed: body.enableMusicBed !== false,
               burnSubtitles: body.burnSubtitles !== false,
+              captionStyle: resolvedCaptionStyle,
+              audioBedPreset: resolvedAudioBedPreset,
             });
 
             const renderProvider = 'ffmpeg_h264_master_compiler';
@@ -371,6 +407,15 @@ export async function POST(req: NextRequest) {
               .update(projects)
               .set({
                 finalVideoUrl: r2Upload.signedUrl,
+                timelineStateJson: {
+                  ...timelineState,
+                  renderPreferences: {
+                    captionStyle: resolvedCaptionStyle,
+                    audioBedPreset: resolvedAudioBedPreset,
+                    sceneMotionMode: resolvedMotionMode,
+                  },
+                  sceneAudioControls,
+                },
                 status: 'completed',
                 progress: 100,
                 updatedAt: new Date(),

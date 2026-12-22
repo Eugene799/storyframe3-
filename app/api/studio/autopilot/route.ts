@@ -108,6 +108,9 @@ export async function POST(req: NextRequest) {
           : true,
       customAiStyle: body.customAiStyle ? String(body.customAiStyle) : undefined,
       autoPublishConnected: Boolean(body.autoPublishConnected),
+      captionStyle: body.captionStyle,
+      audioBedPreset: body.audioBedPreset,
+      sceneMotionMode: body.sceneMotionMode,
     };
 
     const spec = buildAutopilotProductionSpec(rawPrompt, overrides);
@@ -196,6 +199,7 @@ export async function POST(req: NextRequest) {
           visualPacing: spec.visualPacing,
           convertImagesToVideos: spec.convertImagesToVideos,
           customAiStyle: spec.customAiStyle,
+          sceneMotionMode: spec.sceneMotionMode,
         });
 
         createdProjectId = pipelineResult.project.id;
@@ -281,6 +285,8 @@ export async function POST(req: NextRequest) {
           globalStyle: pipelineResult.globalStyle,
           enableMusicBed: true,
           burnSubtitles: true,
+          captionStyle: spec.captionStyle,
+          audioBedPreset: spec.audioBedPreset,
         });
 
         const r2ObjectKey = `projects/${createdProjectId}/exports/autopilot_${Date.now()}.mp4`;
@@ -329,6 +335,14 @@ export async function POST(req: NextRequest) {
           .update(projects)
           .set({
             finalVideoUrl: r2Upload.signedUrl,
+            timelineStateJson: {
+              renderPreferences: {
+                captionStyle: spec.captionStyle,
+                audioBedPreset: spec.audioBedPreset,
+                sceneMotionMode: spec.sceneMotionMode,
+              },
+              sceneAudioControls: {},
+            },
             status: 'completed',
             progress: 100,
             updatedAt: new Date(),
@@ -435,6 +449,11 @@ export async function POST(req: NextRequest) {
           scenesCount: sortedScenes.length,
           renderJob,
           signedVideoUrl: r2Upload.signedUrl,
+          thumbnailUrl:
+            updatedProject?.thumbnailUrl ||
+            sortedScenes[0]?.imageUrl ||
+            pipelineResult.project.thumbnailUrl ||
+            null,
           r2ObjectKey,
           storageProvider: r2Upload.storageProvider,
           fileSizeBytes: compiled.fileSizeBytes,

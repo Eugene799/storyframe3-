@@ -296,6 +296,12 @@ export async function executeComposioCreatorAction(params: {
   }
 
   const cleanKey = cfg.composio.apiKey.trim();
+  const isMediaUploadAction =
+    params.actionName === 'YOUTUBE_UPLOAD_VIDEO' ||
+    params.actionName === 'TIKTOK_PUBLISH_VIDEO' ||
+    params.actionName === 'INSTAGRAM_PUBLISH_REEL' ||
+    params.actionName === 'GOOGLEDRIVE_UPLOAD_FILE';
+  const requestTimeoutMs = isMediaUploadAction ? 60_000 : 20_000;
   let lastErrorMessage = '';
   let likelyNeedsAuth = false;
 
@@ -307,7 +313,7 @@ export async function executeComposioCreatorAction(params: {
         'Content-Type': 'application/json',
         'x-api-key': cleanKey,
       },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(requestTimeoutMs),
       body: JSON.stringify({
         user_id: params.userUid,
         arguments: params.input,
@@ -361,7 +367,7 @@ export async function executeComposioCreatorAction(params: {
           Accept: 'application/json, text/event-stream',
           'x-api-key': cleanKey,
         },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(requestTimeoutMs),
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: executionId,

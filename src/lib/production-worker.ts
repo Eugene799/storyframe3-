@@ -132,15 +132,31 @@ export async function runProductionWorker(
         publishing.failedCount > 0 ||
         publishing.retriedCount > 0
       ) {
-        log({
-          message: `Scheduled publishing: ${publishing.dispatchedCount} published, ${publishing.retriedCount} retried, ${publishing.failedCount} failed across ${publishing.usersChecked} user(s).`,
-        });
+        const actionableHoldCount =
+          (publishing.blockedCount ?? 0) + (publishing.qualityGateFailedCount ?? 0);
+        const unexpectedFailedCount = Math.max(0, publishing.failedCount - actionableHoldCount);
+        const statusParts = [
+          `${publishing.dispatchedCount} published`,
+          `${publishing.retriedCount} retried`,
+        ];
+        if (actionableHoldCount > 0) {
+          statusParts.push(`${actionableHoldCount} awaiting user action`);
+        }
+        if (unexpectedFailedCount > 0) {
+          statusParts.push(`${unexpectedFailedCount} failed`);
+        }
+        const summaryMessage = `Scheduled publishing: ${statusParts.join(', ')} across ${publishing.usersChecked} user(s).`;
+        log({ message: summaryMessage });
         await recordObservabilityEvent({
-          level: publishing.failedCount > 0 ? 'warn' : 'info',
+          level: unexpectedFailedCount > 0 ? 'warn' : 'info',
           category: 'worker.publishing',
-          message: `Scheduled publishing: ${publishing.dispatchedCount} published, ${publishing.retriedCount} retried, ${publishing.failedCount} failed across ${publishing.usersChecked} user(s).`,
-          success: publishing.failedCount === 0,
-          metadata: { ...publishing },
+          message: summaryMessage,
+          success: unexpectedFailedCount === 0,
+          metadata: {
+            ...publishing,
+            actionableHoldCount,
+            unexpectedFailedCount,
+          },
         }).catch(() => undefined);
       }
 
