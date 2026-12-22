@@ -1,1 +1,16 @@
 @import "tailwindcss";
+
+:root {
+  --font-display: "Plus Jakarta Sans", sans-serif;
+  --font-sans: "DM Sans", "Plus Jakarta Sans", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+body {
+  font-family: "DM Sans", "Plus Jakarta Sans", sans-serif;
+}

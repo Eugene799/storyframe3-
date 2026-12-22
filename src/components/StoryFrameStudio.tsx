@@ -17,6 +17,14 @@ import DiscoverIdeasWorkspace, {
 } from './DiscoverIdeasWorkspace.tsx';
 import AutopilotStudioPanel from './AutopilotStudioPanel.tsx';
 import ProductionStepGuide from './ProductionStepGuide.tsx';
+import PromptFileAttachmentBox from './PromptFileAttachmentBox.tsx';
+import {
+  composePromptWithAttachments,
+  getFirstAttachmentTitle,
+  summarizeJsonOverrides,
+  type ExtractedJsonProjectOverrides,
+  type PromptFileAttachment,
+} from '@/src/lib/prompt-file-attachments.ts';
 import {
   prepareDiscoverProjectHandoff,
   type PreparedDiscoverProjectHandoff,
@@ -328,6 +336,9 @@ export default function StoryFrameStudio() {
   // Create Video Form State
   const [createTitle, setCreateTitle] = useState('');
   const [createPrompt, setCreatePrompt] = useState('');
+  const [createPromptAttachments, setCreatePromptAttachments] = useState<PromptFileAttachment[]>(
+    []
+  );
   const [activeDiscoverHandoff, setActiveDiscoverHandoff] =
     useState<PreparedDiscoverProjectHandoff | null>(null);
   const [createFormatType, setCreateFormatType] = useState<'short_form' | 'long_form'>(
@@ -1158,12 +1169,38 @@ export default function StoryFrameStudio() {
     }
   };
 
+  const handleApplyCreateJsonOverrides = (
+    overrides: ExtractedJsonProjectOverrides,
+    fileName: string
+  ) => {
+    if (overrides.title) setCreateTitle(overrides.title);
+    if (overrides.formatType) setCreateFormatType(overrides.formatType);
+    if (overrides.targetDurationSec) setCreateDurationSec(overrides.targetDurationSec);
+    if (overrides.aspectRatio) setCreateAspectRatio(overrides.aspectRatio);
+    if (overrides.visualStyle) setCreateStyle(overrides.visualStyle);
+    if (overrides.customAiStyle) setCreateCustomAiStyle(overrides.customAiStyle);
+    if (overrides.targetPlatform) setCreatePlatform(overrides.targetPlatform);
+    if (overrides.voiceName) setCreateVoice(overrides.voiceName);
+    if (overrides.visualPacing) setCreateVisualPacing(overrides.visualPacing);
+    if (overrides.videoRoutingMode) setCreateVideoRouting(overrides.videoRoutingMode);
+    if (overrides.budgetCapUsd !== undefined) setCreateBudgetCapUsd(overrides.budgetCapUsd);
+    const applied = summarizeJsonOverrides(overrides);
+    setActionBanner({
+      type: 'success',
+      message: `Applied ${applied.length > 0 ? applied.join(', ') : 'settings'} from "${fileName}".`,
+    });
+  };
+
   const handleCreateVideoProduction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!createTitle.trim() || !createPrompt.trim()) {
+    const composedPrompt = composePromptWithAttachments(createPrompt, createPromptAttachments);
+    const effectiveTitle =
+      createTitle.trim() || getFirstAttachmentTitle(createPromptAttachments) || '';
+    if (!effectiveTitle || !composedPrompt) {
       setActionBanner({
         type: 'error',
-        message: 'Validation Error: Please enter both a Project Title and a Creative Prompt or Script.',
+        message:
+          'Validation Error: Please enter a Project Title (or attach a JSON brief with a title) and a Creative Prompt or attached file.',
       });
       return;
     }
@@ -1182,8 +1219,8 @@ export default function StoryFrameStudio() {
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          title: createTitle,
-          prompt: createPrompt,
+          title: effectiveTitle,
+          prompt: composedPrompt,
           formatType: createFormatType,
           generationMode: createMode,
           targetDurationSec: createDurationSec,
@@ -1209,6 +1246,7 @@ export default function StoryFrameStudio() {
         setActiveProjectId(data.project.id);
         setCreateTitle('');
         setCreatePrompt('');
+        setCreatePromptAttachments([]);
         setActiveDiscoverHandoff(null);
         const mixNote = data.smartMixPlan?.rotationSummary
           ? ` Mix: ${data.smartMixPlan.rotationSummary}.`
@@ -2227,16 +2265,18 @@ export default function StoryFrameStudio() {
                     </button>
                   </div>
 
-                  <label className="block text-xs font-medium text-slate-200">
-                    Creative Brief, Prompt, or Full Narration Script
-                    <textarea
-                      rows={5}
-                      placeholder="Describe the narrative arc, key visual moments, chapters, characters, and voiceover direction..."
-                      value={createPrompt}
-                      onChange={(e) => setCreatePrompt(e.target.value)}
-                      className="mt-1.5 w-full px-3.5 py-2.5 rounded-md bg-slate-950 border border-slate-800 text-sm text-white leading-relaxed focus:border-amber-500 focus:outline-none"
-                    />
-                  </label>
+                  <PromptFileAttachmentBox
+                    id="create-video-prompt"
+                    label="Creative Brief, Prompt, or Full Narration Script"
+                    value={createPrompt}
+                    onChange={setCreatePrompt}
+                    placeholder="Describe the narrative arc, key visual moments, chapters, characters, and voiceover direction — or attach JSON/TXT/MD/CSV/SRT files alongside your prompt..."
+                    rows={5}
+                    attachments={createPromptAttachments}
+                    onAttachmentsChange={setCreatePromptAttachments}
+                    onApplyJsonOverrides={handleApplyCreateJsonOverrides}
+                    disabled={isGeneratingProject}
+                  />
 
                   {/* Advanced Scene-by-Scene Mode Toggle */}
                   <div className="pt-2 border-t border-slate-800">
@@ -2390,13 +2430,19 @@ export default function StoryFrameStudio() {
                       type="button"
                       disabled={isGeneratingViralPlan}
                       onClick={async () => {
+                        const composedCreatePrompt = composePromptWithAttachments(
+                          createPrompt,
+                          createPromptAttachments
+                        );
                         const titleToUse =
-                          createTitle.trim() || 'Quantum Solar Sail: Breaking the Interstellar Limit';
+                          createTitle.trim() ||
+                          getFirstAttachmentTitle(createPromptAttachments) ||
+                          'Quantum Solar Sail: Breaking the Interstellar Limit';
                         const promptToUse =
-                          createPrompt.trim() ||
+                          composedCreatePrompt ||
                           'A gram-scale laser-propelled spacecraft accelerating to 20 percent light speed with metamaterial reflectors.';
                         if (!createTitle.trim()) setCreateTitle(titleToUse);
-                        if (!createPrompt.trim()) setCreatePrompt(promptToUse);
+                        if (!composedCreatePrompt) setCreatePrompt(promptToUse);
 
                         setIsGeneratingViralPlan(true);
                         try {
@@ -2440,10 +2486,14 @@ export default function StoryFrameStudio() {
                       type="button"
                       disabled={isRunningVideoGenWorkflow}
                       onClick={async () => {
+                        const composedScript = composePromptWithAttachments(
+                          createPrompt,
+                          createPromptAttachments
+                        );
                         const scriptToUse =
-                          createPrompt.trim() ||
+                          composedScript ||
                           'Staying hydrated keeps your body and mind running at their best.';
-                        if (!createPrompt.trim()) setCreatePrompt(scriptToUse);
+                        if (!composedScript) setCreatePrompt(scriptToUse);
 
                         setIsRunningVideoGenWorkflow(true);
                         try {

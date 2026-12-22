@@ -14,6 +14,14 @@ import type { PreparedDiscoverProjectHandoff } from '@/src/lib/discover-handoff.
 import { consumeSseBuffer } from '@/src/lib/studio-realtime.ts';
 import CinemaMotionPlayer from './CinemaMotionPlayer.tsx';
 import type { SceneItem } from './VideoEditorCanvas.tsx';
+import PromptFileAttachmentBox from './PromptFileAttachmentBox.tsx';
+import {
+  composePromptWithAttachments,
+  getFirstAttachmentTitle,
+  summarizeJsonOverrides,
+  type ExtractedJsonProjectOverrides,
+  type PromptFileAttachment,
+} from '@/src/lib/prompt-file-attachments.ts';
 import {
   Sparkles,
   SlidersHorizontal,
@@ -126,10 +134,22 @@ export default function AutopilotStudioPanel({
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewSceneIdx, setPreviewSceneIdx] = useState(0);
 
+  const [attachments, setAttachments] = useState<PromptFileAttachment[]>([]);
+
+  const composedPrompt = useMemo(
+    () => composePromptWithAttachments(prompt, attachments),
+    [prompt, attachments]
+  );
+
+  const effectiveTitleOverride = useMemo(
+    () => titleOverride.trim() || getFirstAttachmentTitle(attachments) || undefined,
+    [titleOverride, attachments]
+  );
+
   const previewSpec = useMemo(() => {
     try {
-      return buildAutopilotProductionSpec(prompt, {
-        title: titleOverride || undefined,
+      return buildAutopilotProductionSpec(composedPrompt, {
+        title: effectiveTitleOverride,
         formatType: formatMode,
         targetDurationSec: durationOverride > 0 ? durationOverride : undefined,
         aspectRatio: aspectOverride,
@@ -144,8 +164,8 @@ export default function AutopilotStudioPanel({
       return null;
     }
   }, [
-    prompt,
-    titleOverride,
+    composedPrompt,
+    effectiveTitleOverride,
     formatMode,
     durationOverride,
     aspectOverride,
@@ -157,7 +177,31 @@ export default function AutopilotStudioPanel({
     autoPublishConnected,
   ]);
 
-  const readiness = useMemo(() => analyzePromptReadiness(prompt), [prompt]);
+  const readiness = useMemo(() => analyzePromptReadiness(composedPrompt), [composedPrompt]);
+
+  const handleApplyJsonOverrides = (
+    overrides: ExtractedJsonProjectOverrides,
+    fileName: string
+  ) => {
+    if (overrides.title) onChangeTitleOverride(overrides.title);
+    if (overrides.formatType) setFormatMode(overrides.formatType);
+    if (overrides.targetDurationSec) setDurationOverride(overrides.targetDurationSec);
+    if (overrides.aspectRatio) setAspectOverride(overrides.aspectRatio);
+    if (overrides.customAiStyle) {
+      setCustomAiStyle(overrides.customAiStyle);
+    } else if (overrides.visualStyle) {
+      setCustomAiStyle(overrides.visualStyle);
+    }
+    if (overrides.visualPacing) setVisualPacing(overrides.visualPacing);
+    if (overrides.videoRoutingMode) setVideoRouting(overrides.videoRoutingMode);
+    if (overrides.budgetCapUsd !== undefined) setBudgetCapUsd(overrides.budgetCapUsd);
+    setShowAdvanced(true);
+    const applied = summarizeJsonOverrides(overrides);
+    onShowBanner(
+      'success',
+      `Applied ${applied.length > 0 ? applied.join(', ') : 'settings'} from "${fileName}".`
+    );
+  };
 
   const resetStagesToRunning = () => {
     const next = {} as Record<AutopilotStageId, { status: StageUiStatus; detail: string }>;
@@ -180,7 +224,7 @@ export default function AutopilotStudioPanel({
     if (!previewSpec) {
       onShowBanner(
         'error',
-        'Enter at least 8 characters describing the video you want created automatically.'
+        'Enter at least 8 characters or attach a JSON/text brief describing the video you want created.'
       );
       return;
     }
@@ -199,8 +243,8 @@ export default function AutopilotStudioPanel({
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          prompt,
-          title: titleOverride.trim() || undefined,
+          prompt: composedPrompt,
+          title: effectiveTitleOverride,
           formatType: formatMode,
           targetDurationSec: durationOverride > 0 ? durationOverride : undefined,
           aspectRatio: aspectOverride,
@@ -384,29 +428,23 @@ export default function AutopilotStudioPanel({
           onSubmit={handleRunAutopilot}
           className="lg:col-span-7 border border-slate-800 bg-slate-900/60 rounded-lg p-6 space-y-5"
         >
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="autopilot-prompt" className="text-xs font-semibold text-white">
-                Video Prompt or Creative Brief
-              </label>
-              <span className="text-xs font-mono tabular-nums text-slate-400">
-                {readiness.wordCount} words
-              </span>
-            </div>
-            <textarea
-              id="autopilot-prompt"
-              rows={5}
-              value={prompt}
-              onChange={(e) => onChangePrompt(e.target.value)}
-              placeholder="Example: Create a 60-second vertical explainer showing how solid-state batteries stop thermal runaway, moving from an unexpected battery-fire hook to three visual breakthroughs."
-              className="w-full px-4 py-3 rounded-md bg-slate-950 border border-slate-800 text-sm text-white leading-relaxed placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
-            />
-            {readiness.suggestions.length > 0 && prompt.trim().length > 0 && (
-              <p className="text-xs text-slate-400">
-                Tip: {readiness.suggestions[0]}
-              </p>
-            )}
-          </div>
+          <PromptFileAttachmentBox
+            id="autopilot-prompt"
+            label="Video Prompt or Creative Brief"
+            value={prompt}
+            onChange={onChangePrompt}
+            placeholder="Example: Create a 60-second vertical explainer showing how solid-state batteries stop thermal runaway, or attach a JSON storyboard/script file and add instructions here."
+            rows={5}
+            attachments={attachments}
+            onAttachmentsChange={setAttachments}
+            onApplyJsonOverrides={handleApplyJsonOverrides}
+            helperTip={
+              readiness.suggestions.length > 0 && composedPrompt.trim().length > 0
+                ? readiness.suggestions[0]
+                : null
+            }
+            disabled={isRunning}
+          />
 
           {/* Real-Time Auto-Inferred Production Spec Preview */}
           {previewSpec && (
