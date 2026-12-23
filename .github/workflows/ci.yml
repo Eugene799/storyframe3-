@@ -57,8 +57,14 @@ jobs:
       - name: Typecheck on Node 20
         run: npm run typecheck
 
+      - name: Check source for Google Fonts references
+        run: npm run check:no-google-fonts
+
       - name: Build production bundle
         run: npm run build
+
+      - name: Check build output for Google Fonts references
+        run: npm run check:no-google-fonts -- --require-build
 
       - name: Verify standalone startup migrations
         env:
