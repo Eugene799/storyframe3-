@@ -131,7 +131,7 @@ test('publishing ledger opens YouTube reconnect from blocked OAuth job', () => {
     },
   });
 
-  const button = findButton(tree, 'Reconnect YouTube');
+  const button = findButton(tree, 'Reconnect YouTube & Refresh Token');
   assert.ok(button);
   button.props.onClick?.();
   assert.equal(reconnectCalls, 1);
@@ -322,8 +322,8 @@ test('single Requeue and Requeue all share a lock across overlapping clicks', as
 
   try {
     for (const [firstLabel, secondLabel] of [
-      ['Requeue', 'Requeue all blocked YouTube jobs'],
-      ['Requeue all blocked YouTube jobs', 'Requeue'],
+      ['Requeue & Retry Now', 'Requeue all blocked YouTube jobs'],
+      ['Requeue all blocked YouTube jobs', 'Requeue & Retry Now'],
     ]) {
       const result = await runOverlap(firstLabel, secondLabel);
       assert.deepEqual(
