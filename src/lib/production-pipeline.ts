@@ -578,6 +578,7 @@ export function computeStageCostEstimates(params: {
   const videoUnitCosts: Record<string, number> = {
     videogen: 0.14,
     everypixel_video: 0.09,
+    leonardo_motion: 0.06,
     pexels_video: 0,
     ffmpeg_motion: 0,
   };
@@ -751,6 +752,7 @@ async function resolveSmartMixPlan(params: {
       cloudflareAi: cfg.cloudflare.workersAiConfigured,
       leonardo: cfg.leonardo.configured,
       pexels: cfg.pexels.configured,
+      json2video: cfg.json2video.configured,
     },
     rotationSeed: params.projectId,
   });
@@ -1997,6 +1999,7 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
             maxVideoGenPolls: 4,
             enableEverypixelVideo: slot ? slot.enableEverypixel : scene.sceneNumber <= 2,
             maxEverypixelPolls: 3,
+            enableLeonardoMotion: slot ? slot.enableLeonardoMotion : false,
             preferredVideoProvider: forceAiScene
               ? 'ffmpeg_motion'
               : slot

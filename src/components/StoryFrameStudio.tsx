@@ -17,6 +17,14 @@ import DiscoverIdeasWorkspace, {
 } from './DiscoverIdeasWorkspace.tsx';
 import AutopilotStudioPanel from './AutopilotStudioPanel.tsx';
 import ProductionStepGuide from './ProductionStepGuide.tsx';
+import PromptFileAttachmentBox from './PromptFileAttachmentBox.tsx';
+import {
+  composePromptWithAttachments,
+  getFirstAttachmentTitle,
+  summarizeJsonOverrides,
+  type ExtractedJsonProjectOverrides,
+  type PromptFileAttachment,
+} from '@/src/lib/prompt-file-attachments.ts';
 import {
   prepareDiscoverProjectHandoff,
   type PreparedDiscoverProjectHandoff,
@@ -85,6 +93,7 @@ import {
 } from '@/src/lib/publishing-requeue.ts';
 import {
   planSmartMixedVideoScenes,
+  VIDEO_ROUTING_MODE_OPTIONS,
   WATERCOLOR_UNCLUTTERED_AI_STYLE,
   type VideoRoutingMode,
   type VideoGenVisualPacing,
@@ -128,6 +137,14 @@ interface ProjectRecord {
     visualMotif?: string;
     colorGrading?: string;
     viralPlan?: ViralPlan;
+  } | null;
+  timelineStateJson?: {
+    renderPreferences?: {
+      captionStyle?: string;
+      audioBedPreset?: string;
+      sceneMotionMode?: string;
+    };
+    sceneAudioControls?: Record<string, unknown>;
   } | null;
   estimatedCostUsd: number;
   actualCostUsd: number;
@@ -328,6 +345,9 @@ export default function StoryFrameStudio() {
   // Create Video Form State
   const [createTitle, setCreateTitle] = useState('');
   const [createPrompt, setCreatePrompt] = useState('');
+  const [createPromptAttachments, setCreatePromptAttachments] = useState<PromptFileAttachment[]>(
+    []
+  );
   const [activeDiscoverHandoff, setActiveDiscoverHandoff] =
     useState<PreparedDiscoverProjectHandoff | null>(null);
   const [createFormatType, setCreateFormatType] = useState<'short_form' | 'long_form'>(
@@ -526,8 +546,16 @@ export default function StoryFrameStudio() {
             setProfile(null);
             return;
           }
+          const contentType = res.headers.get('content-type') || '';
+          if (!res.ok || !contentType.includes('application/json')) {
+            if (attempt < 2) {
+              await new Promise((r) => window.setTimeout(r, 900));
+              continue;
+            }
+            return;
+          }
           const data = await res.json();
-          if (res.ok && data.profile) {
+          if (data?.profile) {
             const loadedProjects: ProjectRecord[] = Array.isArray(data.projects) ? data.projects : [];
             setProfile(data.profile);
             setProjects(loadedProjects);
@@ -560,7 +588,9 @@ export default function StoryFrameStudio() {
             return;
           }
         } catch (err) {
-          console.error('Error loading studio workspace:', err);
+          if (attempt === 2) {
+            console.error('Error loading studio workspace:', err);
+          }
         }
         if (attempt < 2) {
           await new Promise((r) => window.setTimeout(r, 900));
@@ -1158,12 +1188,38 @@ export default function StoryFrameStudio() {
     }
   };
 
+  const handleApplyCreateJsonOverrides = (
+    overrides: ExtractedJsonProjectOverrides,
+    fileName: string
+  ) => {
+    if (overrides.title) setCreateTitle(overrides.title);
+    if (overrides.formatType) setCreateFormatType(overrides.formatType);
+    if (overrides.targetDurationSec) setCreateDurationSec(overrides.targetDurationSec);
+    if (overrides.aspectRatio) setCreateAspectRatio(overrides.aspectRatio);
+    if (overrides.visualStyle) setCreateStyle(overrides.visualStyle);
+    if (overrides.customAiStyle) setCreateCustomAiStyle(overrides.customAiStyle);
+    if (overrides.targetPlatform) setCreatePlatform(overrides.targetPlatform);
+    if (overrides.voiceName) setCreateVoice(overrides.voiceName);
+    if (overrides.visualPacing) setCreateVisualPacing(overrides.visualPacing);
+    if (overrides.videoRoutingMode) setCreateVideoRouting(overrides.videoRoutingMode);
+    if (overrides.budgetCapUsd !== undefined) setCreateBudgetCapUsd(overrides.budgetCapUsd);
+    const applied = summarizeJsonOverrides(overrides);
+    setActionBanner({
+      type: 'success',
+      message: `Applied ${applied.length > 0 ? applied.join(', ') : 'settings'} from "${fileName}".`,
+    });
+  };
+
   const handleCreateVideoProduction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!createTitle.trim() || !createPrompt.trim()) {
+    const composedPrompt = composePromptWithAttachments(createPrompt, createPromptAttachments);
+    const effectiveTitle =
+      createTitle.trim() || getFirstAttachmentTitle(createPromptAttachments) || '';
+    if (!effectiveTitle || !composedPrompt) {
       setActionBanner({
         type: 'error',
-        message: 'Validation Error: Please enter both a Project Title and a Creative Prompt or Script.',
+        message:
+          'Validation Error: Please enter a Project Title (or attach a JSON brief with a title) and a Creative Prompt or attached file.',
       });
       return;
     }
@@ -1182,8 +1238,8 @@ export default function StoryFrameStudio() {
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          title: createTitle,
-          prompt: createPrompt,
+          title: effectiveTitle,
+          prompt: composedPrompt,
           formatType: createFormatType,
           generationMode: createMode,
           targetDurationSec: createDurationSec,
@@ -1209,6 +1265,7 @@ export default function StoryFrameStudio() {
         setActiveProjectId(data.project.id);
         setCreateTitle('');
         setCreatePrompt('');
+        setCreatePromptAttachments([]);
         setActiveDiscoverHandoff(null);
         const mixNote = data.smartMixPlan?.rotationSummary
           ? ` Mix: ${data.smartMixPlan.rotationSummary}.`
@@ -1477,7 +1534,7 @@ export default function StoryFrameStudio() {
   ).toFixed(2);
 
   const isProvActive = (id: string) => {
-    if (providers.length === 0) return id !== 'videogen';
+    if (providers.length === 0) return true;
     return providers.some((p) => p.id === id && p.configured);
   };
 
@@ -1490,8 +1547,9 @@ export default function StoryFrameStudio() {
       videogen: isProvActive('videogen'),
       everypixel: isProvActive('everypixel_video'),
       cloudflareAi: isProvActive('cloudflare_workers_ai'),
-      leonardo: isProvActive('leonardo_ai'),
+      leonardo: isProvActive('leonardo_motion') || isProvActive('leonardo_ai'),
       pexels: isProvActive('stock_media_providers'),
+      json2video: isProvActive('json2video'),
     },
     rotationSeed: createDurationSec,
   });
@@ -1909,6 +1967,7 @@ export default function StoryFrameStudio() {
               }}
               onShowBanner={(type, message) => setActionBanner({ type, message })}
               onSignInRequested={handleGoogleSignIn}
+              providers={providers}
             />
           )}
 
@@ -2227,16 +2286,18 @@ export default function StoryFrameStudio() {
                     </button>
                   </div>
 
-                  <label className="block text-xs font-medium text-slate-200">
-                    Creative Brief, Prompt, or Full Narration Script
-                    <textarea
-                      rows={5}
-                      placeholder="Describe the narrative arc, key visual moments, chapters, characters, and voiceover direction..."
-                      value={createPrompt}
-                      onChange={(e) => setCreatePrompt(e.target.value)}
-                      className="mt-1.5 w-full px-3.5 py-2.5 rounded-md bg-slate-950 border border-slate-800 text-sm text-white leading-relaxed focus:border-amber-500 focus:outline-none"
-                    />
-                  </label>
+                  <PromptFileAttachmentBox
+                    id="create-video-prompt"
+                    label="Creative Brief, Prompt, or Full Narration Script"
+                    value={createPrompt}
+                    onChange={setCreatePrompt}
+                    placeholder="Describe the narrative arc, key visual moments, chapters, characters, and voiceover direction — or attach JSON/TXT/MD/CSV/SRT files alongside your prompt..."
+                    rows={5}
+                    attachments={createPromptAttachments}
+                    onAttachmentsChange={setCreatePromptAttachments}
+                    onApplyJsonOverrides={handleApplyCreateJsonOverrides}
+                    disabled={isGeneratingProject}
+                  />
 
                   {/* Advanced Scene-by-Scene Mode Toggle */}
                   <div className="pt-2 border-t border-slate-800">
@@ -2289,7 +2350,7 @@ export default function StoryFrameStudio() {
                           Smart Video Workflow, Provider Rotation &amp; Budget Mix
                         </h3>
                         <p className="text-[11px] text-slate-400">
-                          Rotates VideoGen, Everypixel, Cloudflare FLUX keyframes, and HD stock B-Roll within your project budget cap.
+                          Rotates VideoGen, Everypixel, Leonardo AI Motion, Cloudflare FLUX keyframes, Pexels HD B-Roll, and JSON2Video cloud assembly within your budget cap.
                         </p>
                       </div>
                       <button
@@ -2303,7 +2364,7 @@ export default function StoryFrameStudio() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <label className="block text-xs text-slate-300">
-                        Smart Rotation Mode
+                        Video Provider Mix
                         <select
                           value={createVideoRouting}
                           onChange={(e) =>
@@ -2311,18 +2372,11 @@ export default function StoryFrameStudio() {
                           }
                           className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-white"
                         >
-                          <option value="smart_mix">
-                            Smart Mix (Auto Rotate AI + Stock)
-                          </option>
-                          <option value="videogen_first">
-                            VideoGen Priority + Mixed Stretch
-                          </option>
-                          <option value="everypixel_first">
-                            Everypixel Priority + Mixed Stretch
-                          </option>
-                          <option value="stock_and_ai_stretch">
-                            Budget Stretch (FLUX + HD B-Roll)
-                          </option>
+                          {VIDEO_ROUTING_MODE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </label>
 
@@ -2390,13 +2444,19 @@ export default function StoryFrameStudio() {
                       type="button"
                       disabled={isGeneratingViralPlan}
                       onClick={async () => {
+                        const composedCreatePrompt = composePromptWithAttachments(
+                          createPrompt,
+                          createPromptAttachments
+                        );
                         const titleToUse =
-                          createTitle.trim() || 'Quantum Solar Sail: Breaking the Interstellar Limit';
+                          createTitle.trim() ||
+                          getFirstAttachmentTitle(createPromptAttachments) ||
+                          'Quantum Solar Sail: Breaking the Interstellar Limit';
                         const promptToUse =
-                          createPrompt.trim() ||
+                          composedCreatePrompt ||
                           'A gram-scale laser-propelled spacecraft accelerating to 20 percent light speed with metamaterial reflectors.';
                         if (!createTitle.trim()) setCreateTitle(titleToUse);
-                        if (!createPrompt.trim()) setCreatePrompt(promptToUse);
+                        if (!composedCreatePrompt) setCreatePrompt(promptToUse);
 
                         setIsGeneratingViralPlan(true);
                         try {
@@ -2440,10 +2500,14 @@ export default function StoryFrameStudio() {
                       type="button"
                       disabled={isRunningVideoGenWorkflow}
                       onClick={async () => {
+                        const composedScript = composePromptWithAttachments(
+                          createPrompt,
+                          createPromptAttachments
+                        );
                         const scriptToUse =
-                          createPrompt.trim() ||
+                          composedScript ||
                           'Staying hydrated keeps your body and mind running at their best.';
-                        if (!createPrompt.trim()) setCreatePrompt(scriptToUse);
+                        if (!composedScript) setCreatePrompt(scriptToUse);
 
                         setIsRunningVideoGenWorkflow(true);
                         try {
@@ -2673,18 +2737,50 @@ export default function StoryFrameStudio() {
                           ? ' · Budget stretch active for maximum mixed scenes.'
                           : ''}
                       </p>
-                      <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
-                        {smartMixPreview.slots.slice(0, 8).map((slot) => (
-                          <span
-                            key={slot.sceneIndex}
-                            className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300"
-                          >
-                            S{slot.sceneIndex + 1}:{slot.videoChoice.replace('_video', '')}
-                          </span>
+                      <div className="text-[11px] font-mono text-slate-400 leading-relaxed">
+                        <span className="text-slate-300 font-sans font-medium mr-1.5">
+                          Active in Secrets:
+                        </span>
+                        {[
+                          { label: 'VideoGen', active: isProvActive('videogen') },
+                          { label: 'Everypixel', active: isProvActive('everypixel_video') },
+                          {
+                            label: 'Leonardo AI',
+                            active:
+                              isProvActive('leonardo_motion') || isProvActive('leonardo_ai'),
+                          },
+                          {
+                            label: 'Cloudflare FLUX',
+                            active: isProvActive('cloudflare_workers_ai'),
+                          },
+                          { label: 'Pexels HD', active: isProvActive('stock_media_providers') },
+                          { label: 'JSON2Video', active: isProvActive('json2video') },
+                        ].map((item, idx) => (
+                          <React.Fragment key={item.label}>
+                            {idx > 0 && <span className="mx-1.5 text-slate-600">·</span>}
+                            <span
+                              className={item.active ? 'text-emerald-400' : 'text-slate-500'}
+                            >
+                              {item.label}
+                            </span>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[10px] text-slate-300">
+                        {smartMixPreview.slots.slice(0, 8).map((slot, idx) => (
+                          <React.Fragment key={slot.sceneIndex}>
+                            {idx > 0 && <span className="text-slate-600">·</span>}
+                            <span>
+                              S{slot.sceneIndex + 1}:
+                              {slot.videoChoice
+                                .replace('_video', '')
+                                .replace('_motion', '')}
+                            </span>
+                          </React.Fragment>
                         ))}
                         {smartMixPreview.slots.length > 8 && (
-                          <span className="px-2 py-0.5 text-slate-400">
-                            +{smartMixPreview.slots.length - 8} more
+                          <span className="text-slate-400">
+                            · +{smartMixPreview.slots.length - 8} more
                           </span>
                         )}
                       </div>
@@ -3329,7 +3425,7 @@ export default function StoryFrameStudio() {
                   });
                   await fetchStudioWorkspace(idToken);
                 }}
-                onRegenerateScene={async (sceneId) => {
+                onRegenerateScene={async (sceneId, options) => {
                   await fetch('/api/scenes', {
                     method: 'PATCH',
                     headers: {
@@ -3340,9 +3436,34 @@ export default function StoryFrameStudio() {
                       action: 'regenerate_scene',
                       sceneId,
                       aspectRatio: activeProject.aspectRatio,
+                      ...(options || {}),
                     }),
                   });
                   await fetchStudioWorkspace(idToken);
+                }}
+                onGenerateVariants={async (sceneId, imagePrompt) => {
+                  const res = await fetch('/api/scenes', {
+                    method: 'PATCH',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${idToken}`,
+                    },
+                    body: JSON.stringify({
+                      action: 'generate_variants',
+                      sceneId,
+                      aspectRatio: activeProject.aspectRatio,
+                      ...(imagePrompt ? { imagePrompt } : {}),
+                    }),
+                  });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) {
+                    setActionBanner({
+                      type: 'error',
+                      message: data.error || 'Could not generate 3 visual variants.',
+                    });
+                    return [];
+                  }
+                  return Array.isArray(data.variants) ? data.variants : [];
                 }}
                 onReorderScenes={async (orderedSceneIds) => {
                   await fetch('/api/scenes', {
@@ -3359,7 +3480,7 @@ export default function StoryFrameStudio() {
                   });
                   await fetchStudioWorkspace(idToken);
                 }}
-                onExportRender={async () => {
+                onExportRender={async (options) => {
                   const res = await fetch('/api/render', {
                     method: 'POST',
                     headers: {
@@ -3372,6 +3493,7 @@ export default function StoryFrameStudio() {
                       aspectRatio: activeProject.aspectRatio,
                       durationSec: activeProject.targetDurationSec,
                       resolution: '1080p',
+                      ...(options || {}),
                     }),
                   });
                   const data = await res.json();
@@ -3379,7 +3501,7 @@ export default function StoryFrameStudio() {
                   if (res.ok && data.renderJob) {
                     setActionBanner({
                       type: 'success',
-                      message: `Master WebM/MP4 exported to Cloudflare R2 bucket "${
+                      message: `Master MP4 exported to Cloudflare R2 bucket "${
                         data.r2Bucket || 'storyframe1'
                       }" (${data.renderJob.r2ObjectKey} · ${
                         data.uploadedToR2 ? 'Live R2 PutObject verified' : 'Signed URL ready'
@@ -4916,6 +5038,8 @@ export default function StoryFrameStudio() {
                       refreshWorkspace={fetchStudioWorkspace}
                       reconnecting={isConnectingYoutubeOAuth}
                       onReconnect={handleConnectYouTubeOAuth}
+                      onOpenEditor={() => setActiveTab('video_editor')}
+                      onOpenProviders={() => setActiveTab('settings_providers')}
                     />
                   </div>
                 </div>
@@ -5319,10 +5443,11 @@ export default function StoryFrameStudio() {
                       }
                       className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
                     >
-                      <option value="smart_mix">Smart Mix (Auto Rotate)</option>
-                      <option value="videogen_first">VideoGen Priority + Mix</option>
-                      <option value="everypixel_first">Everypixel Priority + Mix</option>
-                      <option value="stock_and_ai_stretch">Budget Stretch (FLUX + B-Roll)</option>
+                      {VIDEO_ROUTING_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.shortLabel}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 </div>

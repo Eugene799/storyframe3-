@@ -121,18 +121,18 @@ export function getServerEnvConfig() {
     },
     everypixel: {
       apiKey: process.env.EVERYPIXEL_API_KEY,
-      clientId: process.env.EVERYPIXEL_CLIENT_ID,
-      clientSecret: process.env.EVERYPIXEL_CLIENT_SECRET,
+      clientId: process.env.EVERYPIXEL_CLIENT_ID || process.env.EVERPIXEL_CLIENT_ID,
+      clientSecret: process.env.EVERYPIXEL_CLIENT_SECRET || process.env.EVERPIXEL_SECRET_ID,
       videoModel: process.env.EVERYPIXEL_VIDEO_MODEL || 'kling-3',
       configured:
         isRealSecret(process.env.EVERYPIXEL_API_KEY) ||
-        (isRealSecret(process.env.EVERYPIXEL_CLIENT_ID) &&
-          isRealSecret(process.env.EVERYPIXEL_CLIENT_SECRET)),
+        (isRealSecret(process.env.EVERYPIXEL_CLIENT_ID || process.env.EVERPIXEL_CLIENT_ID) &&
+          isRealSecret(process.env.EVERYPIXEL_CLIENT_SECRET || process.env.EVERPIXEL_SECRET_ID)),
     },
     videogen: {
-      apiKey: process.env.VIDEOGEN_API_KEY,
+      apiKey: process.env.VIDEOGEN_API_KEY || process.env.VIDEO_API_KEY,
       baseUrl: sanitizeVideoGenBaseUrl(process.env.VIDEOGEN_BASE_URL),
-      configured: isRealSecret(process.env.VIDEOGEN_API_KEY),
+      configured: isRealSecret(process.env.VIDEOGEN_API_KEY || process.env.VIDEO_API_KEY),
     },
     pexels: {
       apiKey: process.env.PEXELS_API_KEY,
@@ -162,12 +162,12 @@ export function getServerEnvConfig() {
       configured: isRealSecret(process.env.RESEND_API_KEY),
     },
     stripe: {
-      publishableKey: process.env.STRIPE_PUBLISHABLE_KEY,
+      publishableKey: process.env.STRIPE_PUBLISHABLE_KEY || process.env.STRIPE_PUBLISHABLE_API_KEY,
       secretKey: process.env.STRIPE_SECRET_KEY,
       webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
       configured:
         isRealSecret(process.env.STRIPE_SECRET_KEY) &&
-        isRealSecret(process.env.STRIPE_PUBLISHABLE_KEY),
+        isRealSecret(process.env.STRIPE_PUBLISHABLE_KEY || process.env.STRIPE_PUBLISHABLE_API_KEY),
     },
     composio: {
       apiKey: process.env.COMPOSIO_API_KEY,
@@ -256,7 +256,7 @@ export function getProviderAuditReport(): ProviderStatus[] {
       category: 'video',
       configured: cfg.everypixel.configured,
       status: cfg.everypixel.configured ? 'ACTIVE' : 'FALLBACK_READY',
-      envKeys: ['EVERYPIXEL_API_KEY'],
+      envKeys: ['EVERYPIXEL_API_KEY', 'EVERPIXEL_CLIENT_ID', 'EVERPIXEL_SECRET_ID', 'EVERYPIXEL_VIDEO_MODEL'],
       capabilities: [
         'AI Text-to-Video & Image-to-Video (/v1/video_generate)',
         'Async Job Polling (/v1/status)',
@@ -267,7 +267,7 @@ export function getProviderAuditReport(): ProviderStatus[] {
         : 'Fallback -> Pexels HD Video + FFmpeg Motion',
       blockerReason: cfg.everypixel.configured
         ? undefined
-        : 'EVERYPIXEL_API_KEY not set; falling back to Pexels HD MP4 + FFmpeg motion.',
+        : 'EVERYPIXEL_API_KEY / EVERPIXEL_CLIENT_ID not set; falling back to Pexels HD MP4 + FFmpeg motion.',
     },
     {
       id: 'videogen',
@@ -275,7 +275,7 @@ export function getProviderAuditReport(): ProviderStatus[] {
       category: 'video',
       configured: cfg.videogen.configured,
       status: cfg.videogen.configured ? 'ACTIVE' : 'FALLBACK_READY',
-      envKeys: ['VIDEOGEN_API_KEY', 'VIDEOGEN_BASE_URL'],
+      envKeys: ['VIDEOGEN_API_KEY', 'VIDEO_API_KEY', 'VIDEOGEN_BASE_URL'],
       capabilities: [
         'Script-to-Video Workflow (/v1/workflows/script-to-video)',
         'AI Image-to-Video Conversion (CONVERT_IMAGES_TO_VIDEOS)',
@@ -286,7 +286,26 @@ export function getProviderAuditReport(): ProviderStatus[] {
         : 'Smart Mix Ready (Add VIDEOGEN_API_KEY for live VideoGen rotation)',
       blockerReason: cfg.videogen.configured
         ? undefined
-        : 'VIDEOGEN_API_KEY not set; Smart Workflow rotates cleanly across Everypixel, Cloudflare FLUX, Pexels, and FFmpeg motion.',
+        : 'VIDEOGEN_API_KEY not set; Smart Workflow rotates cleanly across Everypixel, Leonardo Motion, Cloudflare FLUX, Pexels, and FFmpeg motion.',
+    },
+    {
+      id: 'leonardo_motion',
+      name: 'Leonardo AI Motion Video (SVD)',
+      category: 'video',
+      configured: cfg.leonardo.configured,
+      status: cfg.leonardo.configured ? 'ACTIVE' : 'FALLBACK_READY',
+      envKeys: ['LEONARDO_API_KEY'],
+      capabilities: [
+        'Image-to-Video Motion SVD (/api/rest/v1/generations-motion-svd)',
+        'Consistent Keyframe Animation',
+        'HD MP4 Scene Motion Clips',
+      ],
+      activeModelOrEndpoint: cfg.leonardo.configured
+        ? 'cloud.leonardo.ai/api/rest/v1/generations-motion-svd'
+        : 'Fallback -> Cloudflare FLUX + FFmpeg Motion',
+      blockerReason: cfg.leonardo.configured
+        ? undefined
+        : 'LEONARDO_API_KEY not set; falling back to Cloudflare FLUX / Pexels motion.',
     },
     {
       id: 'leonardo_ai',
@@ -295,7 +314,7 @@ export function getProviderAuditReport(): ProviderStatus[] {
       configured: cfg.leonardo.configured,
       status: cfg.leonardo.configured ? 'ACTIVE' : 'FALLBACK_READY',
       envKeys: ['LEONARDO_API_KEY'],
-      capabilities: ['Character Reference Sheets', 'Concept Art', 'Scene Storyboard Frames'],
+      capabilities: ['Character Reference Sheets', 'Concept Art', 'Scene Storyboard Frames', 'Motion SVD Source Frames'],
       activeModelOrEndpoint: cfg.leonardo.configured ? 'Leonardo Phoenix 1.0' : 'Fallback -> Cloudflare Workers AI / Pexels',
       blockerReason: cfg.leonardo.configured ? undefined : 'LEONARDO_API_KEY not set; routed to Cloudflare Workers AI / Pexels.',
     },

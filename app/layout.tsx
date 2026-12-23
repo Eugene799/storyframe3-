@@ -2,13 +2,13 @@ import type { Metadata } from 'next';
 import localFont from 'next/font/local';
 import './globals.css';
 
-// Fonts are stored in app/fonts so the build never fetches Google Fonts over the network.
+// Fonts are stored in app/fonts so the app never fetches Google Fonts over the network.
 const plusJakarta = localFont({
   src: './fonts/PlusJakartaSans-latin-wght-normal.woff2',
   weight: '200 800',
   style: 'normal',
   display: 'swap',
-  variable: '--font-display',
+  variable: '--font-plus-jakarta',
 });
 
 const dmSans = localFont({
@@ -16,7 +16,7 @@ const dmSans = localFont({
   weight: '100 1000',
   style: 'normal',
   display: 'swap',
-  variable: '--font-sans',
+  variable: '--font-dm-sans',
 });
 
 const jetbrainsMono = localFont({
@@ -24,7 +24,7 @@ const jetbrainsMono = localFont({
   weight: '100 800',
   style: 'normal',
   display: 'swap',
-  variable: '--font-mono',
+  variable: '--font-jetbrains-mono',
 });
 
 const APP_ORIGIN =

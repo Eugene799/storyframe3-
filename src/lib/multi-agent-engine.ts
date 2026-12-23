@@ -44,6 +44,11 @@ import {
   type StoryBible,
 } from './script-sanitizer-and-bible.ts';
 import { measureAudioDataUriDurationSec } from './visual-qa-gate.ts';
+import {
+  type SceneMotionMode,
+  isHybridHeroSceneIndex,
+  normalizeSceneMotionMode,
+} from './production-presets.ts';
 
 export interface ProductionRunInput {
   userUid: string;
@@ -63,6 +68,7 @@ export interface ProductionRunInput {
   visualPacing?: VideoGenVisualPacing;
   convertImagesToVideos?: boolean;
   customAiStyle?: string;
+  sceneMotionMode?: SceneMotionMode;
 }
 
 /**
@@ -403,6 +409,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       cloudflareAi: envCfg.cloudflare.workersAiConfigured,
       leonardo: envCfg.leonardo.configured,
       pexels: envCfg.pexels.configured,
+      json2video: envCfg.json2video.configured,
     },
     rotationSeed: project.id,
   });
@@ -464,6 +471,15 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
           Math.max(2.35, measuredAudioSec + 0.35).toFixed(3)
         );
 
+        const motionMode = normalizeSceneMotionMode(input.sceneMotionMode);
+        const isHeroMotionSlot = isHybridHeroSceneIndex(draft.idx, sceneDrafts.length);
+        const wantsLiveVideoForScene =
+          motionMode === 'ken_burns_2x'
+            ? false
+            : motionMode === 'full_ai_video'
+            ? true
+            : isHeroMotionSlot;
+
         // STEP 2: Generate/fetch visuals matched to audio-driven duration + canonical Story Bible
         const [imgRes, vidRes] = await Promise.all([
           generateSceneImageAsset({
@@ -490,11 +506,16 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
             aspectRatio: input.aspectRatio,
             durationSec: Math.max(2, Math.round(sceneDurationWithBreathingSec)),
             sceneIndex: draft.idx,
-            enableVideoGen: slot ? slot.enableVideoGen : false,
+            enableVideoGen: wantsLiveVideoForScene && (slot ? slot.enableVideoGen : false),
             maxVideoGenPolls: 4,
-            enableEverypixelVideo: slot ? slot.enableEverypixel : draft.idx < 2,
+            enableEverypixelVideo:
+              wantsLiveVideoForScene && (slot ? slot.enableEverypixel : draft.idx < 2),
             maxEverypixelPolls: 3,
-            preferredVideoProvider: forceAiScene
+            enableLeonardoMotion:
+              wantsLiveVideoForScene && (slot ? slot.enableLeonardoMotion : motionMode === 'full_ai_video'),
+            preferredVideoProvider: !wantsLiveVideoForScene
+              ? 'ffmpeg_motion'
+              : forceAiScene && motionMode !== 'full_ai_video' && !isHeroMotionSlot
               ? 'ffmpeg_motion'
               : slot
               ? slot.videoChoice

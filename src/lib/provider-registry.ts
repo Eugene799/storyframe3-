@@ -33,17 +33,20 @@ import {
   buildGlobalStyleBible,
   buildSingleShotVisualPrompt,
   calculateTargetWordRange,
+  detectAndFixNarrationRepetitionAndGrammar,
   detectVisualMetaphorRequirement,
   evaluateStockMetadataRelevance,
   extractCanonicalStoryBible,
   extractCleanStockQuery,
   injectGlobalStyleIntoVisualPrompt,
   repairOrRegenerateSceneNarration,
+  rewriteAiBreakerVisualPhrases,
   rewriteAndValidateNarrationNaturalness,
   sanitizeNarrationForTts,
   simplifyVisualPromptForRetry,
   splitTextIntoSubtitlePhrases,
   stripCollageAndTextTriggers,
+  syncNarrationColorCuesToVisualPrompt,
   validateCompleteNarrationSentence,
   validateStoryContinuityAndRepair,
 } from './script-sanitizer-and-bible.ts';
@@ -207,10 +210,14 @@ export async function runOrchestrationReasoning(params: {
     const rawScenes = Array.isArray(raw.scenes) ? (raw.scenes as Array<Record<string, unknown>>) : [];
     let invalidCount = 0;
 
+    const isFictionMode = Boolean(
+      storyBible.is_narrative_fiction || storyBible.is_stylized_fiction
+    );
+
     const draftScenes: GeneratedStoryboardPayload['scenes'] = rawScenes.map((sc, idx) => {
       const sceneNum = Number(sc.sceneNumber || idx + 1);
       const rawSpoken = String(sc.narration ?? sc.narrationText ?? '').trim();
-      const preCheck = rewriteAndValidateNarrationNaturalness(rawSpoken);
+      const preCheck = rewriteAndValidateNarrationNaturalness(rawSpoken, { isFictionMode });
       if (!preCheck.valid) invalidCount += 1;
 
       const repaired = repairOrRegenerateSceneNarration({
@@ -218,6 +225,7 @@ export async function runOrchestrationReasoning(params: {
         sceneNumber: sceneNum,
         totalScenes: Math.max(rawScenes.length, params.sceneCountToGenerate),
         topicTitle: String(sc.title || params.title),
+        storyBible,
       });
 
       const audioCue =
@@ -226,17 +234,24 @@ export async function runOrchestrationReasoning(params: {
       const mustMatchLighting =
         String(sc.must_match_lighting || '').trim() ||
         `${globalStyle.time_of_day}, ${globalStyle.palette}`;
-      const rawVisualPrompt = stripCollageAndTextTriggers(
+      const cleanedVisualBase = stripCollageAndTextTriggers(
         String(sc.visual_prompt || sc.imagePrompt || sc.visualDescription || params.prompt).trim()
+      );
+      const rewrittenVisual = rewriteAiBreakerVisualPhrases(cleanedVisualBase).text;
+      const rawVisualPrompt = syncNarrationColorCuesToVisualPrompt(
+        repaired.narration,
+        rewrittenVisual
       );
       const cameraMovement = String(sc.cameraMovement || 'Slow Dolly In').trim();
       const requiresAiVisualMetaphor =
         storyBible.is_stylized_fiction ||
+        Boolean(storyBible.is_narrative_fiction) ||
         Boolean(sc.requires_ai_visual || sc.requiresAiVisualMetaphor) ||
         detectVisualMetaphorRequirement(rawVisualPrompt, repaired.narration);
 
       const singleShotPrompt = buildSingleShotVisualPrompt({
         rawDescription: rawVisualPrompt,
+        narration: repaired.narration,
         lighting: mustMatchLighting,
         artStyle: storyBible.canonical_visual_style,
         storyBible,
@@ -301,9 +316,9 @@ export async function runOrchestrationReasoning(params: {
       ...(storyBible.protagonist
         ? [
             {
-              name: storyBible.protagonistKeyNoun || 'Lead Protagonist',
+              name: storyBible.protagonistName || storyBible.protagonistKeyNoun || 'Lead Protagonist',
               role: 'Protagonist (Locked Across All Scenes)',
-              visualTraits: `${storyBible.protagonist} · Style: ${storyBible.canonical_visual_style}`,
+              visualTraits: `${storyBible.canonical_character_token || storyBible.protagonist} · Color Grade: ${storyBible.color_grade_lock || globalStyle.palette} · Style: ${storyBible.canonical_visual_style}`,
             },
           ]
         : []),
@@ -388,18 +403,70 @@ export async function runOrchestrationReasoning(params: {
       'gentle lo-fi keys, light instrumental swell',
     ];
 
-    const sceneActions = [
+    const isFictionMode = Boolean(
+      baseStoryBible.is_narrative_fiction || baseStoryBible.is_stylized_fiction
+    );
+    const heroName = baseStoryBible.protagonistName || '';
+    const heroSubject =
+      heroName ||
+      (baseStoryBible.protagonistKeyNoun
+        ? `the ${baseStoryBible.protagonistKeyNoun}`
+        : 'the traveler');
+    const heroPossessive = heroName ? `${heroName}'s` : 'their';
+
+    const fictionActions = [
+      'standing on open terrain facing the distant horizon ahead',
+      'checking a softly glowing wrist indicator while scanning the ridge',
+      'moving steadily along the winding outer path toward the signal',
+      'pausing beside an ancient ridge as a faint blue beacon glows ahead',
+      'looking over their shoulder toward the distant silhouette of a tower',
+      'crossing an open flat expanse beneath high drifting dust clouds',
+      'raising a handheld scanner toward a pulsing signal in the distance',
+      'stepping closer to the illuminated threshold along the rocky pass',
+      'halting at the ridge overlook as the distant spire answers brightly',
+      'standing firmly against the open expanse as the new chapter begins',
+    ];
+    const docActions = [
       'starting steadily on the open route ahead',
       'checking details calmly before accelerating forward',
       'navigating around a gentle tree-lined bend',
       'pausing near a quiet overlook in warm light',
-      'adjusting grip while keeping an even pace',
+      'adjusting posture while keeping an even pace',
       'moving smoothly along a calm unobstructed stretch',
       'focusing ahead as the surrounding light shifts',
       'gliding past open scenery with steady poise',
       'approaching the sunlit ridge with confident control',
       'finishing cleanly on a bright open horizon',
     ];
+    const sceneActions = isFictionMode ? fictionActions : docActions;
+
+    const fictionNarrationTemplates = [
+      `${heroName ? `${heroName} steps` : `${shortSubject} begins as ${heroSubject} steps`} into the open expanse before the horizon fades.`,
+      `Ahead in the thin haze, a faint marker flickers once against the dark ridge.`,
+      `${heroName || 'The explorer'} checks the narrow track and follows the quiet signal forward.`,
+      `A steady blue pulse answers from a distant spire rising above the crater rim.`,
+      `Wind drags fine dust across the stone floor while the distant beacon holds steady.`,
+      `Every step reveals another weathered landmark left behind by whoever crossed here first.`,
+      `Near the ridge pass, the faint transmission sharpens into a clear, repeating pattern.`,
+      `${heroPossessive.charAt(0).toUpperCase() + heroPossessive.slice(1)} boots crunch over loose shale as the glowing tower draws closer.`,
+      `At the threshold of the summit, the pale light widens across the silent basin.`,
+      `${heroName || 'The traveler'} faces the open beacon ahead, finally ready to cross the ridge.`,
+    ];
+    const documentaryNarrationTemplates = [
+      `${shortSubject} starts when every distraction fades, and your real work begins.`,
+      `Most people chase busy habits all week, yet miss what steady execution truly demands.`,
+      `One focused hour without noise beats a long, scattered afternoon of half-finished effort.`,
+      `Clear the clutter in front of you before small distractions derail the evening.`,
+      `A steady working rhythm turns intimidating problems into small, clear steps you can finish.`,
+      `Nobody sees the quiet preparation, yet every worthwhile result depends on those calm hours.`,
+      `Once outside noise drops away, stubborn challenges start making honest, practical sense to you.`,
+      `Calm persistence always outlasts loud bursts of urgency whenever the real pressure arrives.`,
+      `Carry that simple standard into tomorrow, and let honest craft guide your next step.`,
+      `Real progress belongs to the builders who stay patient long after everyone else quits.`,
+    ];
+    const narrationTemplates = isFictionMode
+      ? fictionNarrationTemplates
+      : documentaryNarrationTemplates;
 
     const rawDraftScenes: GeneratedStoryboardPayload['scenes'] = Array.from(
       { length: params.sceneCountToGenerate },
@@ -409,36 +476,28 @@ export async function runOrchestrationReasoning(params: {
         const lightCue = baseGlobalStyle.is_dark_night_mood
           ? 'warm tungsten night light'
           : 'soft natural golden light';
-        const narrationTemplates = [
-          `${shortSubject} starts when every distraction fades, and your real work begins.`,
-          `Most people chase busy habits all week, yet miss what steady execution truly demands.`,
-          `One focused hour without noise beats a long, scattered afternoon of half-finished effort.`,
-          `Clear the clutter in front of you before small distractions derail the evening.`,
-          `A steady working rhythm turns intimidating problems into small, clear steps you can finish.`,
-          `Nobody sees the quiet preparation, yet every worthwhile result depends on those calm hours.`,
-          `Once outside noise drops away, stubborn challenges start making honest, practical sense to you.`,
-          `Calm persistence always outlasts loud bursts of urgency whenever the real pressure arrives.`,
-          `Carry that simple standard into tomorrow, and let honest craft guide your next step.`,
-          `Real progress belongs to the builders who stay patient long after everyone else quits.`,
-        ];
         const rawNarration = narrationTemplates[idx % narrationTemplates.length];
         const repaired = repairOrRegenerateSceneNarration({
           rawNarration,
           sceneNumber: num,
           totalScenes: params.sceneCountToGenerate,
           topicTitle: cleanSubject,
+          storyBible: baseStoryBible,
         });
 
         const actionText = sceneActions[idx % sceneActions.length];
         const singleShot = buildSingleShotVisualPrompt({
           shotFraming: angleCue,
-          subject: baseStoryBible.protagonist
+          subject: baseStoryBible.canonical_character_token
+            ? baseStoryBible.canonical_character_token
+            : baseStoryBible.protagonist
             ? `exactly ${baseStoryBible.protagonist}`
             : cleanSubject,
           action: actionText,
           setting: baseStoryBible.setting,
           lighting: lightCue,
           artStyle: baseStoryBible.canonical_visual_style,
+          narration: repaired.narration,
           storyBible: baseStoryBible,
           globalStyle: baseGlobalStyle,
         });
@@ -459,7 +518,7 @@ export async function runOrchestrationReasoning(params: {
           negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
           stock_query: stockQuery,
           must_match_lighting: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
-          visualDescription: `${angleCue} showing ${baseStoryBible.protagonist || cleanSubject} ${actionText}`,
+          visualDescription: `${angleCue} showing ${baseStoryBible.canonical_character_token || baseStoryBible.protagonist || cleanSubject} ${actionText}`,
           imagePrompt: singleShot,
           videoPrompt: `${singleShot}. ${cameras[idx % cameras.length]}`,
           cameraMovement: cameras[idx % cameras.length],
@@ -471,6 +530,7 @@ export async function runOrchestrationReasoning(params: {
               : `STEP ${String(num).padStart(2, '0')}`,
           requiresAiVisualMetaphor:
             baseStoryBible.is_stylized_fiction ||
+            Boolean(baseStoryBible.is_narrative_fiction) ||
             detectVisualMetaphorRequirement(singleShot, repaired.narration),
         };
       }
@@ -555,17 +615,17 @@ export async function runOrchestrationReasoning(params: {
                   content:
                     'You are StoryFrame AI Multi-Agent Orchestrator. Output ONLY strict valid JSON with keys:\n' +
                     '- global_style: {time_of_day, palette, setting_world, camera_style, negative_rules}\n' +
-                    '- story_bible: {protagonist, primary_vehicle, setting, canonical_visual_style}\n' +
+                    '- story_bible: {protagonist, protagonistName, outfit_lock, canonical_character_token, primary_vehicle, setting, color_grade_lock, canonical_visual_style}\n' +
                     '- creativeBrief: {objective, targetAudience, toneAndPacing, visualMotif, colorGrading}\n' +
                     '- script: {hookText, fullNarration, callToAction, alternativeHooks: string[]}\n' +
                     '- storyboard: {styleGuide, continuityRules, characterBible: [{name, role, visualTraits}]}\n' +
                     '- scenes: [{sceneNumber, chapterTitle, title, narration, audio_cue, visual_prompt, stock_query, must_match_lighting, video_prompt, cameraMovement, transitionType, textOverlay, requires_ai_visual}]\n\n' +
                     'STRICT RULES FOR EVERY SCENE:\n' +
-                    '1) Lock canonical story_bible FIRST: exact protagonist (e.g. "one small white fluffy rabbit wearing a yellow raincoat"), exact primary_vehicle (e.g. "vintage shiny red two-seat open-top convertible car", or "none"), single setting, and ONE cohesive art style across all scenes.\n' +
-                    '2) Every visual_prompt MUST be under 55 words describing ONE single continuous camera shot using "[shot framing + single subject + single concrete action + setting + lighting + one art style]". NEVER include words like "collage", "montage", "storyboard", "sequence", "multiple", "newspaper", "posters", "signs", "billboard", or quoted text.\n' +
-                    '3) NEVER contradict primary_vehicle (never mention bike/bicycle/handlebars when primary_vehicle is a car/convertible) and NEVER repeat the same core action/verb across consecutive scenes.\n' +
-                    '4) "narration" MUST read like natural spoken human storytelling — NOT literal visual descriptions or padded filler. Keep short punchy lines short; NEVER end any sentence with forced filler adverbs ("deeply", "silently", "brightly", "softly", "still", "above", "tonight").\n' +
-                    '5) ZERO meta/camera/style words inside "narration": NEVER mention "the camera", "pulls away", "morphs into", "warm amber", "navy", "final loop", "frame", "scene", or "visual".\n' +
+                    '1) Lock canonical story_bible FIRST: exact protagonistName (introduced in Scene 1), verbatim outfit_lock / canonical_character_token (e.g. "Mara, lone female explorer in a weathered ochre-yellow spacesuit with black chest harness and a round matte-dark visor helmet"), exact primary_vehicle (or "none"), single setting, locked full-color color_grade_lock (NEVER black-and-white/monochrome), and ONE cohesive art style.\n' +
+                    '2) Every visual_prompt MUST be under 55 words describing ONE single continuous camera shot, injecting the verbatim outfit_lock/canonical_character_token whenever the hero appears. Close-ups MUST include "centered portrait, full helmet and face inside frame with generous headroom"; wide/medium shots MUST include "standing firmly on ground, full body visible, realistic human proportions". NEVER ask for "mirror reflection inside visor/glass" or extreme macro "gloved hand gripping rock" — use over-the-shoulder beacon views, wide shots facing distant landmarks, or medium shots checking a softly glowing wrist/chest light. Match literal color cues from narration (e.g. "blue pulse" -> "soft glowing cyan-blue light pulsing against dark rock"). NEVER include collage/grid/montage/storyboard/multiple/newspaper/posters/signs/billboard/quoted text or black-and-white.\n' +
+                    '3) NEVER contradict primary_vehicle and NEVER repeat the same core action/verb across consecutive scenes.\n' +
+                    '4) In fiction/story mode, NEVER inject generic productivity, hustle, or self-help quotes (e.g. "One deliberate hour of calm execution..."). Every single narration line must advance the story seamlessly, introducing the protagonist name in Scene 1. Ban awkward phrasing ("alone silhouette"), avoid repeating the same word/root in one line ("alone ... lone"), and limit recurring motifs ("heartbeat", "breath") to at most once per video.\n' +
+                    '5) "narration" MUST read like natural spoken human storytelling — NEVER end any sentence with forced filler adverbs ("deeply", "silently", "brightly", "softly", "still", "above", "tonight") and include ZERO meta/camera/style words ("the camera", "pulls away", "morphs into", "warm amber", "navy", "final loop", "frame", "scene", "visual").\n' +
                     '6) ZERO brackets [...], ZERO parentheses (...), ZERO stage/music/SFX directions inside narration (put sound/music strictly in "audio_cue").\n' +
                     `7) Total spoken words across ALL scenes MUST stay strictly between ${wordBudget.minTotalWords} and ${wordBudget.maxTotalWords} words (~${wordBudget.wordsPerScene} words/scene) so final duration lands between ${wordBudget.minDurationSec}s and ${wordBudget.maxDurationSec}s.\n` +
                     '8) Keep every textOverlay to max 4 uppercase words.',
@@ -1588,6 +1648,7 @@ export async function generateSceneVideoClip(params: {
   maxEverypixelPolls?: number;
   enableVideoGen?: boolean;
   maxVideoGenPolls?: number;
+  enableLeonardoMotion?: boolean;
   preferredVideoProvider?: string;
   forceAiGeneration?: boolean;
   aiStyle?: string;
@@ -1644,8 +1705,13 @@ export async function generateSceneVideoClip(params: {
     params.enableVideoGen === true ||
     params.forceAiGeneration === true ||
     (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false);
+  const shouldTryLeonardoMotion =
+    params.enableLeonardoMotion === true ||
+    params.forceAiGeneration === true ||
+    (params.preferredVideoProvider === 'leonardo_motion' && params.enableLeonardoMotion !== false);
   const excludeVideoProviders: string[] = [];
   if (!shouldTryVideoGen) excludeVideoProviders.push('videogen');
+  if (!shouldTryLeonardoMotion) excludeVideoProviders.push('leonardo_motion');
   if (params.enableEverypixelVideo === false && !params.forceAiGeneration) {
     excludeVideoProviders.push('everypixel_video');
   }
@@ -1933,6 +1999,128 @@ export async function generateSceneVideoClip(params: {
         return null;
       }
 
+      if (ctx.provider.id === 'leonardo_motion') {
+        if (!cfg.leonardo.configured || !cfg.leonardo.apiKey) return null;
+        const apiKey = cfg.leonardo.apiKey.trim();
+        const dims =
+          validAspect === '9:16'
+            ? { width: 576, height: 1024 }
+            : validAspect === '1:1'
+            ? { width: 768, height: 768 }
+            : { width: 1024, height: 576 };
+
+        const createRes = await fetch('https://cloud.leonardo.ai/api/rest/v1/generations', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          signal: AbortSignal.timeout(9000),
+          body: JSON.stringify({
+            prompt: lockedPrompt.slice(0, 480),
+            negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
+            width: dims.width,
+            height: dims.height,
+            num_images: 1,
+            alchemy: false,
+          }),
+        });
+        if (createRes.status === 429 || createRes.status >= 500) {
+          throw new ProviderInvocationError(`Leonardo Generation HTTP ${createRes.status}`, {
+            statusCode: createRes.status,
+            retryAfterMs: parseRetryAfterMs(createRes.headers.get('retry-after')),
+            retryable: true,
+          });
+        }
+        if (!createRes.ok) return null;
+        const createData = await createRes.json().catch(() => null);
+        const generationId = createData?.sdGenerationJob?.generationId;
+        if (!generationId) return null;
+
+        let generatedImageId: string | null = null;
+        for (let attempt = 0; attempt < 6; attempt++) {
+          await new Promise((r) => setTimeout(r, 1800));
+          const pollImgRes = await fetch(
+            `https://cloud.leonardo.ai/api/rest/v1/generations/${encodeURIComponent(String(generationId))}`,
+            {
+              headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` },
+              signal: AbortSignal.timeout(5000),
+            }
+          ).catch(() => null);
+          if (!pollImgRes?.ok) continue;
+          const pollImgData = await pollImgRes.json().catch(() => null);
+          const firstImg = pollImgData?.generations_by_pk?.generated_images?.[0];
+          if (firstImg?.id) {
+            generatedImageId = String(firstImg.id);
+            break;
+          }
+          if (pollImgData?.generations_by_pk?.status === 'FAILED') break;
+        }
+        if (!generatedImageId) return null;
+
+        const motionRes = await fetch(
+          'https://cloud.leonardo.ai/api/rest/v1/generations-motion-svd',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Bearer ${apiKey}`,
+            },
+            signal: AbortSignal.timeout(9000),
+            body: JSON.stringify({
+              imageId: generatedImageId,
+              motionStrength: 5,
+            }),
+          }
+        );
+        if (motionRes.status === 429 || motionRes.status >= 500) {
+          throw new ProviderInvocationError(`Leonardo Motion SVD HTTP ${motionRes.status}`, {
+            statusCode: motionRes.status,
+            retryAfterMs: parseRetryAfterMs(motionRes.headers.get('retry-after')),
+            retryable: true,
+          });
+        }
+        if (!motionRes.ok) return null;
+        const motionData = await motionRes.json().catch(() => null);
+        const motionGenId = motionData?.motionSvdGenerationJob?.generationId;
+        if (!motionGenId) return null;
+
+        for (let attempt = 0; attempt < 6; attempt++) {
+          await new Promise((r) => setTimeout(r, 2500));
+          const pollMotionRes = await fetch(
+            `https://cloud.leonardo.ai/api/rest/v1/generations/${encodeURIComponent(String(motionGenId))}`,
+            {
+              headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` },
+              signal: AbortSignal.timeout(5000),
+            }
+          ).catch(() => null);
+          if (!pollMotionRes?.ok) continue;
+          const pollMotionData = await pollMotionRes.json().catch(() => null);
+          const motionMp4Url =
+            pollMotionData?.generations_by_pk?.generated_images?.[0]?.motionMP4URL || null;
+          if (typeof motionMp4Url === 'string' && validateSafeExternalUrl(motionMp4Url).valid) {
+            const qa = await runQaGateOnRemoteOrDataVisual({
+              sourceUrl: motionMp4Url,
+              targetAspectRatio: validAspect,
+              globalStyle: params.globalStyle,
+            });
+            if (qa.passed) {
+              return {
+                videoUrl: motionMp4Url,
+                providerUsed: 'leonardo_motion',
+                modelUsed: 'leonardo-motion-svd',
+                note: 'Generated live AI motion clip via Leonardo AI Motion SVD (QA passed).',
+              };
+            }
+            break;
+          }
+          if (pollMotionData?.generations_by_pk?.status === 'FAILED') break;
+        }
+        return null;
+      }
+
       if (ctx.provider.id === 'pexels_video') {
         const primary = await tryPexelsVideo(cleanQuery);
         if (primary) return primary;
@@ -2033,7 +2221,8 @@ export async function generateVoiceoverNarration(params: {
   const cfg = getServerEnvConfig();
 
   const naturalPass = rewriteAndValidateNarrationNaturalness(params.text);
-  const sanitizedText = naturalPass.text;
+  const grammarPass = detectAndFixNarrationRepetitionAndGrammar(naturalPass.text);
+  const sanitizedText = grammarPass.text;
   if (!sanitizedText || naturalPass.wordCount === 0) {
     throw new Error(
       'TTS input rejected: narration contained only stage/music/SFX cues or empty text after sanitization.'

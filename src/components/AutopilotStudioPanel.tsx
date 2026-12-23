@@ -1,19 +1,47 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AUTOPILOT_STAGE_DEFINITIONS,
   analyzePromptReadiness,
   buildAutopilotProductionSpec,
   type AutopilotStageId,
 } from '@/src/lib/autopilot-engine.ts';
+import AutopilotCastPresetsBar, { type BatchQueueItem } from './AutopilotCastPresetsBar.tsx';
+import AutopilotFinishToolkit from './AutopilotFinishToolkit.tsx';
+import {
+  buildNextEpisodeDraft,
+  injectCastLockIntoPrompt,
+  type ChannelPresetBundle,
+  type CharacterCastCard,
+} from '@/src/lib/studio-cast-and-presets.ts';
 import type { QualityTrackId } from '@/src/lib/pricing-plans.ts';
 import type { VideoGenVisualPacing, VideoRoutingMode } from '@/src/lib/smart-video-router.ts';
-import { WATERCOLOR_UNCLUTTERED_AI_STYLE } from '@/src/lib/smart-video-router.ts';
+import {
+  VIDEO_ROUTING_MODE_OPTIONS,
+  WATERCOLOR_UNCLUTTERED_AI_STYLE,
+} from '@/src/lib/smart-video-router.ts';
 import type { PreparedDiscoverProjectHandoff } from '@/src/lib/discover-handoff.ts';
 import { consumeSseBuffer } from '@/src/lib/studio-realtime.ts';
 import CinemaMotionPlayer from './CinemaMotionPlayer.tsx';
 import type { SceneItem } from './VideoEditorCanvas.tsx';
+import PromptFileAttachmentBox from './PromptFileAttachmentBox.tsx';
+import {
+  composePromptWithAttachments,
+  getFirstAttachmentTitle,
+  summarizeJsonOverrides,
+  type ExtractedJsonProjectOverrides,
+  type PromptFileAttachment,
+} from '@/src/lib/prompt-file-attachments.ts';
+import {
+  AUDIO_BED_OPTIONS,
+  CAPTION_STYLE_OPTIONS,
+  KEN_BURNS_CAMERA_OPTIONS,
+  SCENE_MOTION_MODE_OPTIONS,
+  type AudioBedPreset,
+  type CaptionStylePreset,
+  type SceneMotionMode,
+} from '@/src/lib/production-presets.ts';
 import {
   Sparkles,
   SlidersHorizontal,
@@ -27,12 +55,16 @@ import {
   Play,
   Share2,
   Loader2,
+  RefreshCw,
+  Copy,
+  Wrench,
 } from 'lucide-react';
 
 export interface AutopilotResultArtifact {
   projectId: number;
   title: string;
   signedVideoUrl: string;
+  thumbnailUrl?: string | null;
   subtitlesSrt: string;
   primaryTitle: string;
   abTitle: string;
@@ -77,6 +109,13 @@ interface AutopilotStudioPanelProps {
   onNavigateTab: (tab: 'guide' | 'production' | 'publish' | 'discover') => void;
   onShowBanner: (type: 'success' | 'error', message: string) => void;
   onSignInRequested: () => void;
+  providers?: Array<{
+    id: string;
+    name: string;
+    category: string;
+    configured: boolean;
+    status: string;
+  }>;
 }
 
 type StageUiStatus = 'idle' | 'running' | 'completed' | 'failed';
@@ -98,6 +137,7 @@ export default function AutopilotStudioPanel({
   onNavigateTab,
   onShowBanner,
   onSignInRequested,
+  providers = [],
 }: AutopilotStudioPanelProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [formatMode, setFormatMode] = useState<'auto' | 'short_form' | 'long_form'>('auto');
@@ -109,6 +149,9 @@ export default function AutopilotStudioPanel({
   const [budgetCapUsd, setBudgetCapUsd] = useState<number>(3.0);
   const [customAiStyle, setCustomAiStyle] = useState<string>('');
   const [autoPublishConnected, setAutoPublishConnected] = useState<boolean>(false);
+  const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>('classic_clean');
+  const [audioBedPreset, setAudioBedPreset] = useState<AudioBedPreset>('ambient_subtle');
+  const [sceneMotionMode, setSceneMotionMode] = useState<SceneMotionMode>('hybrid_hero');
 
   const [isRunning, setIsRunning] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
@@ -123,13 +166,70 @@ export default function AutopilotStudioPanel({
   });
   const [latestArtifact, setLatestArtifact] = useState<AutopilotResultArtifact | null>(null);
 
+  // Post-render Quick 1-Scene Fix & Fast Re-Compile state (hands-off Autopilot remains 1-click!)
+  const [showQuickFix, setShowQuickFix] = useState(false);
+  const [fixSceneId, setFixSceneId] = useState<number | null>(null);
+  const [fixImagePrompt, setFixImagePrompt] = useState('');
+  const [fixNarration, setFixNarration] = useState('');
+  const [fixCamera, setFixCamera] = useState('Auto Alternate');
+  const [isFixingScene, setIsFixingScene] = useState(false);
+  const [isRecompiling, setIsRecompiling] = useState(false);
+  const [selectedTitleVariant, setSelectedTitleVariant] = useState<'primary' | 'ab'>('primary');
+
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewSceneIdx, setPreviewSceneIdx] = useState(0);
 
+  const [attachments, setAttachments] = useState<PromptFileAttachment[]>([]);
+
+  // Recurring Cast Library, Channel Presets, Reference Image Pin, and Batch Autopilot Queue
+  const [characterCards, setCharacterCards] = useState<CharacterCastCard[]>([]);
+  const [selectedCastId, setSelectedCastId] = useState<string | null>(null);
+  const [channelPresets, setChannelPresets] = useState<ChannelPresetBundle[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [pinnedReferenceImageUrl, setPinnedReferenceImageUrl] = useState<string | null>(null);
+  const [activeEpisodeNumber, setActiveEpisodeNumber] = useState<number | null>(null);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchItems, setBatchItems] = useState<BatchQueueItem[]>([]);
+  const [isBatchRunning, setIsBatchRunning] = useState(false);
+
+  useEffect(() => {
+    if (!idToken || !isAuthenticated) return;
+    let cancelled = false;
+    fetch('/api/studio/library', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setCharacterCards(Array.isArray(data.characterCastLibrary) ? data.characterCastLibrary : []);
+          setChannelPresets(Array.isArray(data.channelPresets) ? data.channelPresets : []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [idToken, isAuthenticated]);
+
+  const selectedCastCard = useMemo(
+    () => characterCards.find((c) => c.id === selectedCastId) || null,
+    [characterCards, selectedCastId]
+  );
+
+  const composedPrompt = useMemo(() => {
+    const withFiles = composePromptWithAttachments(prompt, attachments);
+    return injectCastLockIntoPrompt(withFiles, selectedCastCard, activeEpisodeNumber);
+  }, [prompt, attachments, selectedCastCard, activeEpisodeNumber]);
+
+  const effectiveTitleOverride = useMemo(
+    () => titleOverride.trim() || getFirstAttachmentTitle(attachments) || undefined,
+    [titleOverride, attachments]
+  );
+
   const previewSpec = useMemo(() => {
     try {
-      return buildAutopilotProductionSpec(prompt, {
-        title: titleOverride || undefined,
+      return buildAutopilotProductionSpec(composedPrompt, {
+        title: effectiveTitleOverride,
         formatType: formatMode,
         targetDurationSec: durationOverride > 0 ? durationOverride : undefined,
         aspectRatio: aspectOverride,
@@ -139,13 +239,16 @@ export default function AutopilotStudioPanel({
         budgetCapUsd,
         customAiStyle: customAiStyle.trim() || undefined,
         autoPublishConnected,
+        captionStyle,
+        audioBedPreset,
+        sceneMotionMode,
       });
     } catch {
       return null;
     }
   }, [
-    prompt,
-    titleOverride,
+    composedPrompt,
+    effectiveTitleOverride,
     formatMode,
     durationOverride,
     aspectOverride,
@@ -155,9 +258,36 @@ export default function AutopilotStudioPanel({
     budgetCapUsd,
     customAiStyle,
     autoPublishConnected,
+    captionStyle,
+    audioBedPreset,
+    sceneMotionMode,
   ]);
 
-  const readiness = useMemo(() => analyzePromptReadiness(prompt), [prompt]);
+  const readiness = useMemo(() => analyzePromptReadiness(composedPrompt), [composedPrompt]);
+
+  const handleApplyJsonOverrides = (
+    overrides: ExtractedJsonProjectOverrides,
+    fileName: string
+  ) => {
+    if (overrides.title) onChangeTitleOverride(overrides.title);
+    if (overrides.formatType) setFormatMode(overrides.formatType);
+    if (overrides.targetDurationSec) setDurationOverride(overrides.targetDurationSec);
+    if (overrides.aspectRatio) setAspectOverride(overrides.aspectRatio);
+    if (overrides.customAiStyle) {
+      setCustomAiStyle(overrides.customAiStyle);
+    } else if (overrides.visualStyle) {
+      setCustomAiStyle(overrides.visualStyle);
+    }
+    if (overrides.visualPacing) setVisualPacing(overrides.visualPacing);
+    if (overrides.videoRoutingMode) setVideoRouting(overrides.videoRoutingMode);
+    if (overrides.budgetCapUsd !== undefined) setBudgetCapUsd(overrides.budgetCapUsd);
+    setShowAdvanced(true);
+    const applied = summarizeJsonOverrides(overrides);
+    onShowBanner(
+      'success',
+      `Applied ${applied.length > 0 ? applied.join(', ') : 'settings'} from "${fileName}".`
+    );
+  };
 
   const resetStagesToRunning = () => {
     const next = {} as Record<AutopilotStageId, { status: StageUiStatus; detail: string }>;
@@ -170,6 +300,214 @@ export default function AutopilotStudioPanel({
     setStageStates(next);
   };
 
+  const handleSaveCastCard = async (card: Partial<CharacterCastCard>) => {
+    if (!idToken) return;
+    const res = await fetch('/api/studio/library', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ action: 'upsert_character_card', card }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      onShowBanner('error', data.error || 'Failed to save Character Cast Card.');
+      return;
+    }
+    setCharacterCards(data.characterCastLibrary || []);
+    if (data.card?.id) setSelectedCastId(data.card.id);
+    onShowBanner('success', `Saved Cast Card "${data.card?.name || card.name}" and locked for Autopilot.`);
+  };
+
+  const handleDeleteCastCard = async (cardId: string) => {
+    if (!idToken) return;
+    const res = await fetch('/api/studio/library', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ action: 'delete_character_card', cardId }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setCharacterCards(data.characterCastLibrary || []);
+      if (selectedCastId === cardId) setSelectedCastId(null);
+      onShowBanner('success', 'Removed Character Cast Card.');
+    }
+  };
+
+  const handleApplyChannelPreset = (preset: ChannelPresetBundle) => {
+    setSelectedPresetId(preset.id);
+    setFormatMode(preset.formatMode);
+    setDurationOverride(preset.durationOverride);
+    setAspectOverride(preset.aspectOverride);
+    setQualityTier(preset.qualityTier);
+    setVideoRouting(preset.videoRouting);
+    setVisualPacing(preset.visualPacing);
+    setSceneMotionMode(preset.sceneMotionMode);
+    setCaptionStyle(preset.captionStyle);
+    setAudioBedPreset(preset.audioBedPreset);
+    setCustomAiStyle(preset.customAiStyle || '');
+    setBudgetCapUsd(preset.budgetCapUsd);
+    if (preset.characterCardId && characterCards.some((c) => c.id === preset.characterCardId)) {
+      setSelectedCastId(preset.characterCardId);
+    }
+    onShowBanner('success', `Applied Channel Preset "${preset.name}".`);
+  };
+
+  const handleSaveCurrentAsPreset = async (name: string, description: string) => {
+    if (!idToken) return;
+    const res = await fetch('/api/studio/library', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        action: 'upsert_channel_preset',
+        preset: {
+          name,
+          description,
+          formatMode,
+          durationOverride,
+          aspectOverride,
+          qualityTier,
+          videoRouting,
+          visualPacing,
+          sceneMotionMode,
+          captionStyle,
+          audioBedPreset,
+          customAiStyle,
+          characterCardId: selectedCastId,
+          budgetCapUsd,
+        },
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      onShowBanner('error', data.error || 'Failed to save Channel Preset.');
+      return;
+    }
+    setChannelPresets(data.channelPresets || []);
+    if (data.preset?.id) setSelectedPresetId(data.preset.id);
+    onShowBanner('success', `Saved Channel Preset "${name}".`);
+  };
+
+  const handleDeleteChannelPreset = async (presetId: string) => {
+    if (!idToken) return;
+    const res = await fetch('/api/studio/library', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ action: 'delete_channel_preset', presetId }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setChannelPresets(data.channelPresets || []);
+      if (selectedPresetId === presetId) setSelectedPresetId(null);
+      onShowBanner('success', 'Deleted Channel Preset.');
+    }
+  };
+
+  const handleContinueAsNextEpisode = async () => {
+    if (!activeProject) return;
+    const ordered = [...activeProjectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
+    const lastNarration = ordered[ordered.length - 1]?.narrationText || '';
+    const heroImg = latestArtifact?.thumbnailUrl || ordered[0]?.imageUrl || null;
+    const draft = buildNextEpisodeDraft({
+      previousProjectId: activeProject.id,
+      previousTitle: activeProject.title,
+      previousPrompt: activeProject.description || prompt,
+      previousLastNarration: lastNarration,
+      existingCard: selectedCastCard,
+      heroThumbnailUrl: heroImg,
+    });
+    await handleSaveCastCard(draft.suggestedCastCard);
+    setActiveEpisodeNumber(draft.episodeNumber);
+    onChangeTitleOverride(draft.nextTitle);
+    onChangePrompt(draft.nextPrompt);
+    onShowBanner(
+      'success',
+      `Episode ${draft.episodeNumber} draft ready with "${draft.suggestedCastCard.name}" cast lock — press Run Autopilot whenever ready.`
+    );
+  };
+
+  const handleRunBatchQueue = async () => {
+    if (!isAuthenticated || !idToken) {
+      onShowBanner('error', 'Sign in with Google to run Batch Autopilot.');
+      onSignInRequested();
+      return;
+    }
+    setIsBatchRunning(true);
+    try {
+      const queue = [...batchItems];
+      let completedCount = 0;
+      for (let i = 0; i < queue.length; i++) {
+        const item = queue[i];
+        if (item.status === 'completed') continue;
+        queue[i] = { ...item, status: 'running', error: undefined };
+        setBatchItems([...queue]);
+
+        try {
+          const lockedPrompt = injectCastLockIntoPrompt(item.prompt, selectedCastCard, i + 1);
+          const res = await fetch('/api/studio/autopilot', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              prompt: lockedPrompt,
+              formatType: formatMode,
+              targetDurationSec: durationOverride > 0 ? durationOverride : undefined,
+              aspectRatio: aspectOverride,
+              qualityTier,
+              videoRoutingMode: videoRouting,
+              visualPacing,
+              budgetCapUsd,
+              customAiStyle: customAiStyle.trim() || undefined,
+              convertImagesToVideos: sceneMotionMode !== 'ken_burns_2x',
+              autoPublishConnected,
+              captionStyle,
+              audioBedPreset,
+              sceneMotionMode,
+              stream: false,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || `Batch item #${i + 1} failed.`);
+          }
+          queue[i] = {
+            ...item,
+            status: 'completed',
+            projectId: data.project?.id,
+            title: data.project?.title || item.prompt.slice(0, 48),
+            videoUrl: data.signedVideoUrl || data.project?.finalVideoUrl || '',
+          };
+          completedCount++;
+          setBatchItems([...queue]);
+          if (data.project?.id) onSelectProject(data.project.id);
+        } catch (itemErr) {
+          queue[i] = {
+            ...item,
+            status: 'failed',
+            error: itemErr instanceof Error ? itemErr.message : 'Batch render failed.',
+          };
+          setBatchItems([...queue]);
+        }
+      }
+      await onRefreshWorkspace();
+      onShowBanner('success', `Batch Autopilot finished: ${completedCount} video(s) compiled.`);
+    } finally {
+      setIsBatchRunning(false);
+    }
+  };
+
   const handleRunAutopilot = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAuthenticated || !idToken) {
@@ -180,7 +518,7 @@ export default function AutopilotStudioPanel({
     if (!previewSpec) {
       onShowBanner(
         'error',
-        'Enter at least 8 characters describing the video you want created automatically.'
+        'Enter at least 8 characters or attach a JSON/text brief describing the video you want created.'
       );
       return;
     }
@@ -199,8 +537,8 @@ export default function AutopilotStudioPanel({
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          prompt,
-          title: titleOverride.trim() || undefined,
+          prompt: composedPrompt,
+          title: effectiveTitleOverride,
           formatType: formatMode,
           targetDurationSec: durationOverride > 0 ? durationOverride : undefined,
           aspectRatio: aspectOverride,
@@ -209,8 +547,11 @@ export default function AutopilotStudioPanel({
           visualPacing,
           budgetCapUsd,
           customAiStyle: customAiStyle.trim() || undefined,
-          convertImagesToVideos: true,
+          convertImagesToVideos: sceneMotionMode !== 'ken_burns_2x',
           autoPublishConnected,
+          captionStyle,
+          audioBedPreset,
+          sceneMotionMode,
           discoverIdeaId: activeDiscoverHandoff?.ideaId,
           stream: true,
         }),
@@ -259,6 +600,7 @@ export default function AutopilotStudioPanel({
                 projectId: d.project?.id,
                 title: d.project?.title || previewSpec.title,
                 signedVideoUrl: d.signedVideoUrl || d.project?.finalVideoUrl || '',
+                thumbnailUrl: d.thumbnailUrl || d.project?.thumbnailUrl || null,
                 subtitlesSrt: d.subtitlesSrt || '',
                 primaryTitle: d.viralMetadata?.titles?.primary || d.project?.title || '',
                 abTitle: d.viralMetadata?.titles?.ab_test_title || '',
@@ -384,29 +726,46 @@ export default function AutopilotStudioPanel({
           onSubmit={handleRunAutopilot}
           className="lg:col-span-7 border border-slate-800 bg-slate-900/60 rounded-lg p-6 space-y-5"
         >
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="autopilot-prompt" className="text-xs font-semibold text-white">
-                Video Prompt or Creative Brief
-              </label>
-              <span className="text-xs font-mono tabular-nums text-slate-400">
-                {readiness.wordCount} words
-              </span>
-            </div>
-            <textarea
-              id="autopilot-prompt"
-              rows={5}
-              value={prompt}
-              onChange={(e) => onChangePrompt(e.target.value)}
-              placeholder="Example: Create a 60-second vertical explainer showing how solid-state batteries stop thermal runaway, moving from an unexpected battery-fire hook to three visual breakthroughs."
-              className="w-full px-4 py-3 rounded-md bg-slate-950 border border-slate-800 text-sm text-white leading-relaxed placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
-            />
-            {readiness.suggestions.length > 0 && prompt.trim().length > 0 && (
-              <p className="text-xs text-slate-400">
-                Tip: {readiness.suggestions[0]}
-              </p>
-            )}
-          </div>
+          <AutopilotCastPresetsBar
+            characterCards={characterCards}
+            selectedCastId={selectedCastId}
+            onSelectCastId={setSelectedCastId}
+            onSaveCastCard={handleSaveCastCard}
+            onDeleteCastCard={handleDeleteCastCard}
+            channelPresets={channelPresets}
+            selectedPresetId={selectedPresetId}
+            onApplyPreset={handleApplyChannelPreset}
+            onSaveCurrentAsPreset={handleSaveCurrentAsPreset}
+            onDeletePreset={handleDeleteChannelPreset}
+            pinnedReferenceImageUrl={pinnedReferenceImageUrl}
+            onChangePinnedReferenceImage={setPinnedReferenceImageUrl}
+            batchMode={batchMode}
+            onToggleBatchMode={setBatchMode}
+            batchItems={batchItems}
+            onChangeBatchItems={setBatchItems}
+            isBatchRunning={isBatchRunning}
+            onRunBatchQueue={handleRunBatchQueue}
+            onSelectProject={onSelectProject}
+            disabled={isRunning || isBatchRunning}
+          />
+
+          <PromptFileAttachmentBox
+            id="autopilot-prompt"
+            label="Video Prompt or Creative Brief"
+            value={prompt}
+            onChange={onChangePrompt}
+            placeholder="Example: Create a 60-second vertical explainer showing how solid-state batteries stop thermal runaway, or attach a JSON storyboard/script file and add instructions here."
+            rows={5}
+            attachments={attachments}
+            onAttachmentsChange={setAttachments}
+            onApplyJsonOverrides={handleApplyJsonOverrides}
+            helperTip={
+              readiness.suggestions.length > 0 && composedPrompt.trim().length > 0
+                ? readiness.suggestions[0]
+                : null
+            }
+            disabled={isRunning}
+          />
 
           {/* Real-Time Auto-Inferred Production Spec Preview */}
           {previewSpec && (
@@ -541,10 +900,11 @@ export default function AutopilotStudioPanel({
                       onChange={(e) => setVideoRouting(e.target.value as VideoRoutingMode)}
                       className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
                     >
-                      <option value="smart_mix">Smart Mix (AI + Stock)</option>
-                      <option value="videogen_first">VideoGen Priority</option>
-                      <option value="everypixel_first">Everypixel Priority</option>
-                      <option value="stock_and_ai_stretch">Budget Stretch</option>
+                      {VIDEO_ROUTING_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.shortLabel}
+                        </option>
+                      ))}
                     </select>
                   </label>
 
@@ -577,6 +937,57 @@ export default function AutopilotStudioPanel({
                   </label>
                 </div>
 
+                {(() => {
+                  const isConfigured = (id: string, fallbackId?: string) =>
+                    providers.length === 0
+                      ? true
+                      : providers.some(
+                          (p) => (p.id === id || (fallbackId && p.id === fallbackId)) && p.configured
+                        );
+                  const mixProviders = [
+                    { label: 'VideoGen', active: isConfigured('videogen') },
+                    { label: 'Everypixel', active: isConfigured('everypixel_video') },
+                    {
+                      label: 'Leonardo AI',
+                      active: isConfigured('leonardo_motion', 'leonardo_ai'),
+                    },
+                    { label: 'Cloudflare FLUX', active: isConfigured('cloudflare_workers_ai') },
+                    { label: 'Pexels HD', active: isConfigured('stock_media_providers') },
+                    { label: 'JSON2Video', active: isConfigured('json2video') },
+                  ];
+                  const configuredCount = mixProviders.filter((p) => p.active).length;
+                  const activeMode = VIDEO_ROUTING_MODE_OPTIONS.find(
+                    (opt) => opt.value === videoRouting
+                  );
+                  return (
+                    <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3.5 py-2.5 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-medium text-slate-300">
+                          Providers in Video Mix ({configuredCount}/{mixProviders.length} configured
+                          in Secrets)
+                        </span>
+                        <span className="font-mono text-slate-400">
+                          {mixProviders.map((item, idx) => (
+                            <React.Fragment key={item.label}>
+                              {idx > 0 && <span className="mx-1.5 text-slate-600">·</span>}
+                              <span
+                                className={
+                                  item.active ? 'text-emerald-400' : 'text-slate-500'
+                                }
+                              >
+                                {item.label}
+                              </span>
+                            </React.Fragment>
+                          ))}
+                        </span>
+                      </div>
+                      {activeMode && (
+                        <p className="text-[11px] text-slate-400">{activeMode.description}</p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <label htmlFor="custom-ai-style" className="text-xs text-slate-300">
@@ -598,6 +1009,53 @@ export default function AutopilotStudioPanel({
                     placeholder="Optional custom art style applied across scenes"
                     className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <label className="block text-xs text-slate-300">
+                    Scene Motion Engine
+                    <select
+                      value={sceneMotionMode}
+                      onChange={(e) => setSceneMotionMode(e.target.value as SceneMotionMode)}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      {SCENE_MOTION_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block text-xs text-slate-300">
+                    Caption Style Preset
+                    <select
+                      value={captionStyle}
+                      onChange={(e) => setCaptionStyle(e.target.value as CaptionStylePreset)}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      {CAPTION_STYLE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block text-xs text-slate-300">
+                    Music Bed &amp; Cut SFX
+                    <select
+                      value={audioBedPreset}
+                      onChange={(e) => setAudioBedPreset(e.target.value as AudioBedPreset)}
+                      className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                    >
+                      {AUDIO_BED_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
 
                 <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
@@ -792,7 +1250,354 @@ export default function AutopilotStudioPanel({
                   <Share2 className="w-3.5 h-3.5 text-amber-400" />
                   Publish Kit
                 </button>
+
+                {activeProjectScenes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextOpen = !showQuickFix;
+                      setShowQuickFix(nextOpen);
+                      if (nextOpen && !fixSceneId && activeProjectScenes[0]) {
+                        const first = activeProjectScenes[0];
+                        setFixSceneId(first.id);
+                        setFixImagePrompt(first.imagePrompt || first.visualDescription || '');
+                        setFixNarration(first.narrationText || '');
+                        setFixCamera(first.cameraMovement || 'Auto Alternate');
+                      }
+                    }}
+                    className="px-3 py-2 rounded-md border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    {showQuickFix ? 'Hide 1-Scene Fix' : 'Quick 1-Scene Fix'}
+                  </button>
+                )}
               </div>
+
+              {/* Thumbnail & A/B Title Publishing Preview */}
+              {latestArtifact && (latestArtifact.primaryTitle || latestArtifact.thumbnailUrl) && (
+                <div className="rounded-md border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-slate-200">
+                      Thumbnail &amp; Title Kit Ready
+                    </span>
+                    {latestArtifact.abTitle && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTitleVariant('primary')}
+                          className={`px-2 py-0.5 rounded text-[11px] cursor-pointer ${
+                            selectedTitleVariant === 'primary'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          Title A
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTitleVariant('ab')}
+                          className={`px-2 py-0.5 rounded text-[11px] cursor-pointer ${
+                            selectedTitleVariant === 'ab'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          Title B
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-start gap-3">
+                    {(latestArtifact.thumbnailUrl || activeProjectScenes[0]?.imageUrl) && (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={
+                          latestArtifact.thumbnailUrl ||
+                          activeProjectScenes[0]?.imageUrl ||
+                          ''
+                        }
+                        alt="Video thumbnail preview"
+                        referrerPolicy="no-referrer"
+                        className="w-20 h-14 rounded object-cover border border-slate-800 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-medium text-white leading-snug">
+                          {selectedTitleVariant === 'ab' && latestArtifact.abTitle
+                            ? latestArtifact.abTitle
+                            : latestArtifact.primaryTitle}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const txt =
+                              selectedTitleVariant === 'ab' && latestArtifact.abTitle
+                                ? latestArtifact.abTitle
+                                : latestArtifact.primaryTitle;
+                            if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                              navigator.clipboard.writeText(txt).catch(() => {});
+                              onShowBanner('success', 'Copied title to clipboard.');
+                            }
+                          }}
+                          title="Copy title"
+                          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      </div>
+                      {latestArtifact.thumbnailText && (
+                        <div className="text-[11px] text-amber-300 font-mono">
+                          Thumb Hook: {latestArtifact.thumbnailText}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Post-Render Quick 1-Scene Fix & Fast Re-Compile Drawer */}
+              {showQuickFix && activeProjectScenes.length > 0 && activeProject && (
+                <div className="rounded-md border border-slate-800 bg-slate-950/90 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">
+                      Fix 1 Scene &amp; Fast Re-Compile MP4
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Zero full re-run needed
+                    </span>
+                  </div>
+
+                  {/* Clickable Scene Strip */}
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {activeProjectScenes.map((sc) => {
+                      const active = sc.id === fixSceneId;
+                      return (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() => {
+                            setFixSceneId(sc.id);
+                            setFixImagePrompt(sc.imagePrompt || sc.visualDescription || '');
+                            setFixNarration(sc.narrationText || '');
+                            setFixCamera(sc.cameraMovement || 'Auto Alternate');
+                          }}
+                          className={`shrink-0 w-16 rounded border p-1 text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'border-amber-500 bg-slate-800'
+                              : 'border-slate-800 bg-slate-900 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="h-10 w-full rounded overflow-hidden bg-slate-950 mb-1">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={
+                                sc.imageUrl ||
+                                '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'
+                              }
+                              alt={`Scene ${sc.sceneNumber}`}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="text-[10px] font-mono text-amber-400 text-center">
+                            #{String(sc.sceneNumber).padStart(2, '0')}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {fixSceneId && (
+                    <div className="space-y-2.5">
+                      <label className="block text-[11px] text-slate-300">
+                        Scene Visual Prompt
+                        <textarea
+                          rows={2}
+                          value={fixImagePrompt}
+                          onChange={(e) => setFixImagePrompt(e.target.value)}
+                          className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-xs text-white"
+                        />
+                      </label>
+                      <label className="block text-[11px] text-slate-300">
+                        Scene Narration
+                        <textarea
+                          rows={2}
+                          value={fixNarration}
+                          onChange={(e) => setFixNarration(e.target.value)}
+                          className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-xs text-white"
+                        />
+                      </label>
+                      <label className="block text-[11px] text-slate-300">
+                        Ken Burns Motion
+                        <select
+                          value={fixCamera}
+                          onChange={(e) => setFixCamera(e.target.value)}
+                          className="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-xs text-white"
+                        >
+                          {KEN_BURNS_CAMERA_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {(['image_only', 'voice_only', 'both'] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            disabled={isFixingScene || isRecompiling}
+                            onClick={async () => {
+                              if (!idToken || !fixSceneId) return;
+                              setIsFixingScene(true);
+                              try {
+                                const res = await fetch('/api/scenes', {
+                                  method: 'PATCH',
+                                  headers: {
+                                    'Content-Type': 'application/json',
+                                    Authorization: `Bearer ${idToken}`,
+                                  },
+                                  body: JSON.stringify({
+                                    action: 'regenerate_scene',
+                                    sceneId: fixSceneId,
+                                    regenerateMode: mode,
+                                    aspectRatio: activeProject.aspectRatio,
+                                    imagePrompt: fixImagePrompt,
+                                    narrationText: fixNarration,
+                                    cameraMovement: fixCamera,
+                                  }),
+                                });
+                                const data = await res.json().catch(() => ({}));
+                                if (!res.ok) {
+                                  throw new Error(data.error || 'Scene regeneration failed');
+                                }
+                                await onRefreshWorkspace();
+                                onShowBanner(
+                                  'success',
+                                  `Updated scene (${mode.replace('_', ' ')}). Click "Fast Re-Compile MP4" to export the updated video.`
+                                );
+                              } catch (err) {
+                                onShowBanner(
+                                  'error',
+                                  err instanceof Error ? err.message : 'Failed to fix scene'
+                                );
+                              } finally {
+                                setIsFixingScene(false);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 text-amber-400 ${isFixingScene ? 'animate-spin' : ''}`}
+                            />
+                            {mode === 'image_only'
+                              ? 'Fix Frame Only'
+                              : mode === 'voice_only'
+                              ? 'Re-Voice Only'
+                              : 'Fix Frame + Voice'}
+                          </button>
+                        ))}
+
+                        <button
+                          type="button"
+                          disabled={isFixingScene || isRecompiling}
+                          onClick={async () => {
+                            if (!idToken || !activeProject) return;
+                            setIsRecompiling(true);
+                            try {
+                              const res = await fetch('/api/render', {
+                                method: 'POST',
+                                headers: {
+                                  'Content-Type': 'application/json',
+                                  Authorization: `Bearer ${idToken}`,
+                                },
+                                body: JSON.stringify({
+                                  action: 'create_render',
+                                  projectId: activeProject.id,
+                                  aspectRatio: activeProject.aspectRatio,
+                                  durationSec: activeProject.targetDurationSec,
+                                  resolution: qualityTier === 'fast_preview' ? '720p' : '1080p',
+                                  captionStyle,
+                                  audioBedPreset,
+                                  sceneMotionMode,
+                                }),
+                              });
+                              const data = await res.json().catch(() => ({}));
+                              if (!res.ok) {
+                                throw new Error(data.error || 'Fast re-compile failed');
+                              }
+                              if (data.signedDownloadUrl) {
+                                setLatestArtifact((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        signedVideoUrl: data.signedDownloadUrl,
+                                        durationSec: data.durationSec || prev.durationSec,
+                                        fileSizeBytes: data.fileSizeBytes || prev.fileSizeBytes,
+                                        qaReport: data.qaReport || prev.qaReport,
+                                      }
+                                    : prev
+                                );
+                              }
+                              await onRefreshWorkspace();
+                              onShowBanner(
+                                'success',
+                                'Fast re-compile complete! Your updated MP4 master is ready above.'
+                              );
+                            } catch (err) {
+                              onShowBanner(
+                                'error',
+                                err instanceof Error ? err.message : 'Fast re-compile failed'
+                              );
+                            } finally {
+                              setIsRecompiling(false);
+                            }
+                          }}
+                          className="ml-auto px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {isRecompiling ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Film className="w-3 h-3" />
+                          )}
+                          {isRecompiling ? 'Re-Compiling...' : 'Fast Re-Compile MP4'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeProject && (
+                <AutopilotFinishToolkit
+                  idToken={idToken}
+                  projectId={activeProject.id}
+                  projectTitle={activeProject.title}
+                  projectDescription={activeProject.description}
+                  aspectRatio={activeProject.aspectRatio}
+                  targetDurationSec={activeProject.targetDurationSec}
+                  signedVideoUrl={playableMp4Url || ''}
+                  thumbnailUrl={latestArtifact?.thumbnailUrl || activeProjectScenes[0]?.imageUrl || null}
+                  primaryTitle={latestArtifact?.primaryTitle || activeProject.title}
+                  abTitle={latestArtifact?.abTitle || `${activeProject.title} — Alternate Cut`}
+                  selectedTitleVariant={selectedTitleVariant === 'primary' ? 'A' : 'B'}
+                  thumbnailText={latestArtifact?.thumbnailText || activeProject.title}
+                  subtitlesSrt={latestArtifact?.subtitlesSrt || ''}
+                  scenes={activeProjectScenes}
+                  onThumbnailUpdated={(nextThumb) =>
+                    setLatestArtifact((prev) => (prev ? { ...prev, thumbnailUrl: nextThumb } : prev))
+                  }
+                  onVideoRepurposed={(nextUrl) =>
+                    setLatestArtifact((prev) => (prev ? { ...prev, signedVideoUrl: nextUrl } : prev))
+                  }
+                  onContinueNextEpisode={() => void handleContinueAsNextEpisode()}
+                  onRefreshWorkspace={onRefreshWorkspace}
+                  onNavigateTab={onNavigateTab}
+                  onShowBanner={onShowBanner}
+                />
+              )}
             </div>
           )}
 

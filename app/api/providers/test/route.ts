@@ -458,7 +458,7 @@ export async function POST(req: NextRequest) {
       {
         id: 'everypixel_video',
         name: 'Everypixel Labs AI Video Generator',
-        envKeys: ['EVERYPIXEL_API_KEY', 'EVERYPIXEL_VIDEO_MODEL'],
+        envKeys: ['EVERYPIXEL_API_KEY', 'EVERPIXEL_CLIENT_ID', 'EVERPIXEL_SECRET_ID', 'EVERYPIXEL_VIDEO_MODEL'],
       },
       async () => {
         if (!cfg.everypixel.configured) {
@@ -508,7 +508,7 @@ export async function POST(req: NextRequest) {
       {
         id: 'videogen',
         name: 'VideoGen Script-to-Video & AI Motion',
-        envKeys: ['VIDEOGEN_API_KEY', 'VIDEOGEN_BASE_URL'],
+        envKeys: ['VIDEOGEN_API_KEY', 'VIDEO_API_KEY', 'VIDEOGEN_BASE_URL'],
       },
       async () => {
         const res = await verifyVideoGenAccount();

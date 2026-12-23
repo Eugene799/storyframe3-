@@ -26,6 +26,9 @@ import {
   buildSingleShotVisualPrompt,
   simplifyVisualPromptForRetry,
   validateStoryContinuityAndRepair,
+  detectAndFixNarrationRepetitionAndGrammar,
+  rewriteAiBreakerVisualPhrases,
+  syncNarrationColorCuesToVisualPrompt,
 } from './script-sanitizer-and-bible.ts';
 import {
   evaluateVisualMetricsAgainstPolicy,
@@ -41,8 +44,30 @@ import {
 import {
   compileRealMp4MasterFromScenes,
   buildAssSubtitlesDocument,
+  buildCameraMotionFilter,
   runPostRenderQaCheck,
 } from './media-compiler.ts';
+import {
+  isHybridHeroSceneIndex,
+  normalizeSceneAudioControl,
+} from './production-presets.ts';
+import { buildAutopilotProductionSpec } from './autopilot-engine.ts';
+import {
+  buildNextEpisodeDraft,
+  extractStudioLibraryFromBrandKit,
+  injectCastLockIntoPrompt,
+  normalizeChannelPresetBundle,
+  normalizeCharacterCastCard,
+} from './studio-cast-and-presets.ts';
+import {
+  analyzeScriptRetention,
+  diagnosePublishingJobFailure,
+} from './retention-and-publish-diagnostics.ts';
+import {
+  buildSrtFromScenes,
+  buildZipArchive,
+  burnThumbnailCoverJpg,
+} from './zip-and-thumbnail-kit.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -766,3 +791,544 @@ test('7. v4 Story Bible locks character, vehicle, cohesive stylized art directio
   assert.ok(retryPrompt.split(/\s+/).filter(Boolean).length <= 48);
   assert.ok(retryPrompt.toLowerCase().includes('single unified full-frame'));
 });
+
+test('8. Sci-fi fiction coherence, Scene 1 protagonist name, verbatim outfit/anatomy lock, AI-breaker rewrites, color cue sync, and 2x Ken Burns', async () => {
+  const sciFiPrompt =
+    'A cinematic sci-fi survival short about Mara, a lone female explorer in a weathered ochre-yellow spacesuit with black chest harness and a round matte-dark visor helmet crossing a basalt alien crater toward a glowing blue signal tower.';
+
+  const orchestrated = await runOrchestrationReasoning({
+    title: 'Signal Across the Basalt Crater',
+    prompt: sciFiPrompt,
+    formatType: 'short_form',
+    targetPlatform: 'youtube_shorts',
+    visualStyle: 'cinematic',
+    aspectRatio: '9:16',
+    sceneCountToGenerate: 8,
+    targetDurationSec: 55,
+    skipLiveApis: true,
+  });
+
+  const { story_bible, global_style, scenes } = orchestrated.payload;
+  assert.equal(story_bible.is_narrative_fiction, true);
+  assert.equal(story_bible.protagonistName, 'Mara');
+  assert.ok(
+    (story_bible.outfit_lock || '').toLowerCase().includes('ochre-yellow spacesuit'),
+    `Expected outfit_lock to preserve spacesuit token, got: "${story_bible.outfit_lock}"`
+  );
+
+  // 1) Protagonist name introduced in Scene 1, ZERO productivity quote bleed across all scenes
+  assert.ok(
+    scenes[0].narration.includes('Mara'),
+    `Expected Scene 1 narration to introduce Mara, got: "${scenes[0].narration}"`
+  );
+  for (const sc of scenes) {
+    assert.equal(
+      /one\s+(?:deliberate|focused)\s+hour|scattered\s+effort|busy\s+habits|real\s+work\s+begins/i.test(
+        sc.narration
+      ),
+      false,
+      `Productivity quote bled into fiction scene ${sc.sceneNumber}: "${sc.narration}"`
+    );
+    assert.ok(
+      sc.visual_prompt.toLowerCase().includes('ochre-yellow spacesuit'),
+      `Scene ${sc.sceneNumber} dropped verbatim spacesuit outfit token: "${sc.visual_prompt}"`
+    );
+    assert.equal(
+      /\b(black[\s-]and[\s-]white|monochrome|grayscale|greyscale)\b/i.test(sc.visual_prompt),
+      false,
+      `Monochrome leaked into scene ${sc.sceneNumber}: "${sc.visual_prompt}"`
+    );
+  }
+
+  // 2) Negative prompt includes all anatomy & monochrome anti-artifact guardrails
+  for (const requiredTerm of [
+    'cropped face',
+    'floating torso',
+    'missing legs',
+    'amputated',
+    'duplicate person',
+    'double helmet',
+    'detached floating helmet',
+    'deformed hands',
+    'fused fingers',
+    'claw hands',
+    'extra limbs',
+    'black and white',
+    'monochrome',
+    'unrelated text',
+  ]) {
+    assert.ok(
+      ANTI_COLLAGE_NEGATIVE_PROMPT.includes(requiredTerm),
+      `Missing anti-artifact term "${requiredTerm}" in ANTI_COLLAGE_NEGATIVE_PROMPT`
+    );
+  }
+
+  // 3) Continuity validator fixes quote bleed, late Scene 7 name drop, awkward grammar, motif repetition, AI-breaker phrases, and color cue sync
+  const defectiveDraft = [
+    {
+      sceneNumber: 1,
+      narration: 'An alone silhouette stands near the dark ridge while she stays alone under the lone sky.',
+      visual_prompt:
+        'Black and white extreme close-up of a mirror reflection inside her dark helmet visor on a crater ridge',
+      visualDescription: 'mirror reflection inside visor in black and white',
+      cameraMovement: 'Slow Dolly In',
+      must_match_lighting: 'cinematic teal and ochre dusk',
+    },
+    {
+      sceneNumber: 2,
+      narration: 'One deliberate hour of calm execution beats a full day of scattered effort.',
+      visual_prompt:
+        'Extreme macro gloved hand gripping dark jagged rock beside the cliff ledge in monochrome',
+      visualDescription: 'extreme macro gloved hand gripping dark rock',
+      cameraMovement: 'Slow Dolly Out',
+      must_match_lighting: 'cinematic teal and ochre dusk',
+    },
+    {
+      sceneNumber: 3,
+      narration: 'Her heartbeat echoes inside the helmet as a faint blue pulse answers from the ridge.',
+      visual_prompt: 'Wide shot facing the dark basalt cliff under dim dusk clouds',
+      visualDescription: 'wide shot facing basalt cliff',
+      cameraMovement: 'Orbital Pan',
+      must_match_lighting: 'cinematic teal and ochre dusk',
+    },
+    {
+      sceneNumber: 4,
+      narration: 'Her heartbeat pounds again while she catches her breath along the stone floor.',
+      visual_prompt: 'Medium shot walking across basalt dust toward the distant tower',
+      visualDescription: 'walking across basalt dust',
+      cameraMovement: 'Crane Ascending',
+      must_match_lighting: 'cinematic teal and ochre dusk',
+    },
+    {
+      sceneNumber: 5,
+      narration: 'Mara steadies her breath before crossing the crater rim.',
+      visual_prompt: 'Close-up portrait looking toward the glowing horizon',
+      visualDescription: 'close-up portrait looking ahead',
+      cameraMovement: 'Slow Dolly In',
+      must_match_lighting: 'cinematic teal and ochre dusk',
+    },
+  ];
+
+  const repaired = validateStoryContinuityAndRepair({
+    scenes: defectiveDraft,
+    storyBible: story_bible,
+    globalStyle: global_style,
+  });
+
+  // Scene 1 introduces Mara & fixes awkward "alone silhouette" / "alone ... lone"
+  assert.ok(
+    repaired.scenes[0].narration.includes('Mara'),
+    `Scene 1 must introduce Mara when name was dropped late; got: "${repaired.scenes[0].narration}"`
+  );
+  assert.equal(/\balone\s+silhouette\b/i.test(repaired.scenes[0].narration), false);
+  const s1AloneMatches = repaired.scenes[0].narration.match(/\b(alone|lone|lonely)\b/gi) || [];
+  assert.ok(s1AloneMatches.length <= 1, `Expected <=1 alone/lone root in Scene 1: "${repaired.scenes[0].narration}"`);
+
+  // Scene 2 kills productivity quote bleed completely
+  assert.equal(
+    /deliberate\s+hour|scattered\s+effort/i.test(repaired.scenes[1].narration),
+    false,
+    `Productivity quote was not killed in Scene 2: "${repaired.scenes[1].narration}"`
+  );
+
+  // Motifs "heartbeat" and "breath" capped to at most 1 occurrence across the entire video
+  const allNarrationJoined = repaired.scenes.map((s) => s.narration).join(' ');
+  const heartbeatCount = (allNarrationJoined.match(/\bheartbeats?\b/gi) || []).length;
+  const breathCount = (allNarrationJoined.match(/\bbreaths?\b/gi) || []).length;
+  assert.ok(heartbeatCount <= 1, `Expected <=1 "heartbeat" across video, got ${heartbeatCount}: "${allNarrationJoined}"`);
+  assert.ok(breathCount <= 1, `Expected <=1 "breath" across video, got ${breathCount}: "${allNarrationJoined}"`);
+
+  // AI-breaker visual phrases rewritten & monochrome stripped
+  assert.equal(/mirror\s+reflection|reflection\s+inside/i.test(repaired.scenes[0].visual_prompt), false);
+  assert.equal(/gloved\s+hand\s+gripping|gripping\s+dark/i.test(repaired.scenes[1].visual_prompt), false);
+  assert.equal(/black\s+and\s+white|monochrome/i.test(repaired.scenes[0].visual_prompt), false);
+  assert.equal(/black\s+and\s+white|monochrome/i.test(repaired.scenes[1].visual_prompt), false);
+
+  // Narration "blue pulse" in Scene 3 injects explicit cyan-blue light cue in visual_prompt
+  assert.ok(
+    /cyan-blue\s+light/i.test(repaired.scenes[2].visual_prompt),
+    `Expected synced cyan-blue light cue in Scene 3 visual_prompt, got: "${repaired.scenes[2].visual_prompt}"`
+  );
+
+  // Composition safeguards: close-up headroom vs wide/medium full body
+  const closeUpPrompt = buildSingleShotVisualPrompt({
+    shotFraming: 'Close-up portrait',
+    action: 'looking toward the distant beacon',
+    storyBible: story_bible,
+    globalStyle: global_style,
+  });
+  assert.ok(
+    closeUpPrompt.toLowerCase().includes('generous headroom'),
+    `Close-up prompt must include headroom safeguard: "${closeUpPrompt}"`
+  );
+  const widePrompt = buildSingleShotVisualPrompt({
+    shotFraming: 'Wide establishing shot',
+    action: 'facing the distant tower across basalt ground',
+    storyBible: story_bible,
+    globalStyle: global_style,
+  });
+  assert.ok(
+    widePrompt.toLowerCase().includes('standing firmly on ground, full body visible'),
+    `Wide prompt must include grounded full-body safeguard: "${widePrompt}"`
+  );
+
+  // Direct helper unit checks
+  const grammarFix = detectAndFixNarrationRepetitionAndGrammar(
+    'An alone silhouette walks alone down a lone ridge.'
+  );
+  assert.equal(grammarFix.hadIssues, true);
+  assert.equal(/\balone\s+silhouette\b/i.test(grammarFix.text), false);
+
+  const breakerVisor = rewriteAiBreakerVisualPhrases(
+    'Close-up of a mirror reflection inside her dark helmet visor'
+  );
+  assert.equal(breakerVisor.wasRewritten, true);
+  assert.ok(breakerVisor.text.toLowerCase().includes('over-the-shoulder'));
+
+  const breakerHand = rewriteAiBreakerVisualPhrases(
+    'Extreme macro gloved hand gripping dark rock on the ledge'
+  );
+  assert.equal(breakerHand.wasRewritten, true);
+  assert.ok(breakerHand.text.toLowerCase().includes('wrist light'));
+
+  const syncedBlue = syncNarrationColorCuesToVisualPrompt(
+    'A soft blue pulse wakes beneath the canyon floor.',
+    'Wide shot facing dark crater rock'
+  );
+  assert.ok(syncedBlue.toLowerCase().includes('soft glowing cyan-blue light pulsing against dark rock'));
+
+  // 4) Ken Burns 2x supersampled motion filter alternates zoom-in, zoom-out, and pans with Lanczos downscale
+  const kb0 = buildCameraMotionFilter({
+    cameraMovement: 'Slow Dolly In',
+    width: 720,
+    height: 1280,
+    fps: 30,
+    durationSec: 6,
+    sceneIndex: 0,
+    colorGradeFilter: 'eq=contrast=1.05',
+    hasTransitions: true,
+  });
+  const kb1 = buildCameraMotionFilter({
+    cameraMovement: 'Slow Dolly In',
+    width: 720,
+    height: 1280,
+    fps: 30,
+    durationSec: 6,
+    sceneIndex: 1,
+    colorGradeFilter: 'eq=contrast=1.05',
+    hasTransitions: true,
+  });
+  const kb2 = buildCameraMotionFilter({
+    cameraMovement: 'Slow Dolly In',
+    width: 720,
+    height: 1280,
+    fps: 30,
+    durationSec: 6,
+    sceneIndex: 2,
+    colorGradeFilter: 'eq=contrast=1.05',
+    hasTransitions: true,
+  });
+  assert.ok(kb0.includes('scale=1440:2560'), `Expected 2x upscale in Ken Burns filter: ${kb0}`);
+  assert.ok(kb0.includes('s=1440x2560:fps=30'), `Expected 2x zoompan at 30fps: ${kb0}`);
+  assert.ok(kb0.includes('scale=720:1280:flags=lanczos'), `Expected Lanczos downscale to target 720x1280: ${kb0}`);
+  assert.ok(kb0.includes("z='1.00+0.06*"), `Scene 0 should zoom in 1.00->1.06: ${kb0}`);
+  assert.ok(kb1.includes("z='1.06-0.06*"), `Scene 1 should alternate zoom out 1.06->1.00: ${kb1}`);
+  assert.ok(kb2.includes("z='1.06'") && kb2.includes('0.15+0.70*'), `Scene 2 should alternate subtle horizontal pan: ${kb2}`);
+});
+
+test('9. Production presets: caption styles, explicit Ken Burns directions, hybrid hero routing, per-scene voice controls, and SFX bed compile', async () => {
+  const prevEleven = process.env.ELEVENLABS_API_KEY;
+  delete process.env.ELEVENLABS_API_KEY;
+
+  try {
+    // 1) Caption presets: classic_clean preserved, kinetic highlights active word in amber, bold_creator uppercases, minimal_cinema uses BorderStyle 3 plate
+    const sampleSegments = [
+      {
+        sceneStartSec: 0,
+        voiceDelaySec: 0.08,
+        voiceDurationSec: 3.2,
+        sceneDurationSec: 3.8,
+        narrationText: 'Mara crosses the silent ridge toward the glowing beacon.',
+      },
+    ];
+    const classicAss = buildAssSubtitlesDocument({
+      width: 720,
+      height: 1280,
+      aspectRatio: '9:16',
+      segments: sampleSegments,
+      captionStyle: 'classic_clean',
+    });
+    assert.ok(classicAss.assContent.includes('BorderStyle') && classicAss.assContent.includes(',1,3.2,1.2,2,'));
+    assert.equal(classicAss.assContent.includes('\\c&H0024BFFF&'), false);
+
+    const kineticAss = buildAssSubtitlesDocument({
+      width: 720,
+      height: 1280,
+      aspectRatio: '9:16',
+      segments: sampleSegments,
+      captionStyle: 'kinetic_word_highlight',
+    });
+    assert.ok(kineticAss.dialogueCount > classicAss.dialogueCount, 'Kinetic preset should emit per-word highlight events');
+    assert.ok(kineticAss.assContent.includes('\\c&H0024BFFF&\\fscx108\\fscy108'));
+
+    const boldAss = buildAssSubtitlesDocument({
+      width: 720,
+      height: 1280,
+      aspectRatio: '9:16',
+      segments: sampleSegments,
+      captionStyle: 'bold_creator',
+    });
+    assert.ok(boldAss.assContent.includes('MARA CROSSES'));
+
+    const minimalAss = buildAssSubtitlesDocument({
+      width: 720,
+      height: 1280,
+      aspectRatio: '9:16',
+      segments: sampleSegments,
+      captionStyle: 'minimal_cinema',
+    });
+    assert.ok(minimalAss.assContent.includes(',3,8,0,2,'), 'Minimal cinema should use BorderStyle 3 translucent box');
+
+    // 2) Explicit per-scene Ken Burns directions in Video Editor
+    const baseFilterArgs = {
+      width: 720,
+      height: 1280,
+      fps: 30,
+      durationSec: 5,
+      sceneIndex: 0,
+      colorGradeFilter: 'eq=contrast=1.04',
+      hasTransitions: false,
+    };
+    const staticFilter = buildCameraMotionFilter({ ...baseFilterArgs, cameraMovement: 'Static Hold' });
+    const panLR = buildCameraMotionFilter({ ...baseFilterArgs, cameraMovement: 'Pan Left to Right' });
+    const panRL = buildCameraMotionFilter({ ...baseFilterArgs, cameraMovement: 'Pan Right to Left' });
+    const tiltUp = buildCameraMotionFilter({ ...baseFilterArgs, cameraMovement: 'Tilt Up' });
+    const tiltDown = buildCameraMotionFilter({ ...baseFilterArgs, cameraMovement: 'Tilt Down' });
+    const zoomIn = buildCameraMotionFilter({ ...baseFilterArgs, cameraMovement: 'Slow Zoom In' });
+
+    assert.ok(staticFilter.includes("z='1.00'"), `Static Hold must lock zoom to 1.00: ${staticFilter}`);
+    assert.ok(panLR.includes('0.15+0.70*'), `Pan Left to Right must pan L->R: ${panLR}`);
+    assert.ok(panRL.includes('0.85-0.70*'), `Pan Right to Left must pan R->L: ${panRL}`);
+    assert.ok(tiltUp.includes('0.78-0.56*'), `Tilt Up must pan upward: ${tiltUp}`);
+    assert.ok(tiltDown.includes('0.22+0.56*'), `Tilt Down must pan downward: ${tiltDown}`);
+    assert.ok(zoomIn.includes("z='1.00+0.06*"), `Slow Zoom In must zoom 1.00->1.06: ${zoomIn}`);
+
+    // 3) Hybrid Hero routing marks hook (0), climax (~72%), and final reveal while leaving middle scenes on 2x Ken Burns
+    assert.equal(isHybridHeroSceneIndex(0, 8), true);
+    assert.equal(isHybridHeroSceneIndex(2, 8), false);
+    assert.equal(isHybridHeroSceneIndex(3, 8), false);
+    assert.equal(isHybridHeroSceneIndex(5, 8), true);
+    assert.equal(isHybridHeroSceneIndex(7, 8), true);
+
+    // 4) Per-scene audio control clamping & Autopilot spec normalization
+    const clampedCtrl = normalizeSceneAudioControl({ voicePace: 2.5, pauseAfterSec: 0.01, voiceEnergy: 'energetic' });
+    assert.equal(clampedCtrl.voicePace, 1.0);
+    assert.equal(clampedCtrl.pauseAfterSec, 0.35);
+    assert.equal(clampedCtrl.voiceEnergy, 'energetic');
+
+    const validCtrl = normalizeSceneAudioControl({ voicePace: 1.12, pauseAfterSec: 0.65, voiceEnergy: 'calm' });
+    assert.equal(validCtrl.voicePace, 1.12);
+    assert.equal(validCtrl.pauseAfterSec, 0.65);
+    assert.equal(validCtrl.voiceEnergy, 'calm');
+
+    const spec = buildAutopilotProductionSpec(
+      'Sci-fi survival short about Mara crossing a basalt crater toward a glowing blue signal tower',
+      {
+        captionStyle: 'kinetic_word_highlight',
+        audioBedPreset: 'sci_fi_tension',
+        sceneMotionMode: 'ken_burns_2x',
+      }
+    );
+    assert.equal(spec.captionStyle, 'kinetic_word_highlight');
+    assert.equal(spec.audioBedPreset, 'sci_fi_tension');
+    assert.equal(spec.sceneMotionMode, 'ken_burns_2x');
+
+    // 5) Real 2-scene FFmpeg compile with kinetic captions + cinematic pulse/whoosh bed + per-scene pace/pause/energy + Pan Right to Left
+    const v1 = await generateVoiceoverNarration({
+      text: 'Mara checks the glowing beacon pulsing across the dark basalt crater.',
+      durationSec: 4.0,
+    });
+    const v2 = await generateVoiceoverNarration({
+      text: 'One steady step forward brings the silent tower into clear focus.',
+      durationSec: 4.0,
+    });
+
+    const compiled = await compileRealMp4MasterFromScenes({
+      scenes: [
+        {
+          sceneNumber: 1,
+          title: 'Crater Signal',
+          durationSec: 5,
+          exactDurationSec: 4.5,
+          narrationText: v1.sanitizedText,
+          cameraMovement: 'Pan Right to Left',
+          transitionType: 'Crossfade',
+          imageUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
+          audioClipUrl: v1.audioDataUrl,
+          voicePace: 1.1,
+          pauseAfterSec: 0.5,
+          voiceEnergy: 'energetic',
+        },
+        {
+          sceneNumber: 2,
+          title: 'Tower Reveal',
+          durationSec: 5,
+          exactDurationSec: 4.5,
+          narrationText: v2.sanitizedText,
+          cameraMovement: 'Tilt Up',
+          transitionType: 'Crossfade',
+          imageUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
+          audioClipUrl: v2.audioDataUrl,
+          voicePace: 0.92,
+          pauseAfterSec: 0.6,
+          voiceEnergy: 'calm',
+        },
+      ],
+      aspectRatio: '9:16',
+      resolution: '720p',
+      fps: 30,
+      enableMusicBed: true,
+      burnSubtitles: true,
+      captionStyle: 'kinetic_word_highlight',
+      audioBedPreset: 'cinematic_pulse',
+    });
+
+    assert.equal(compiled.qaReport.passed, true, `Preset render QA flagged: ${compiled.qaReport.flags.join('; ')}`);
+    assert.equal(compiled.videoCodec, 'h264');
+    assert.equal(compiled.audioCodec, 'aac');
+    assert.ok(compiled.subtitlesAssContent?.includes('\\c&H0024BFFF&'));
+  } finally {
+    if (prevEleven !== undefined) process.env.ELEVENLABS_API_KEY = prevEleven;
+  }
+});
+
+test('10. Character Cast Cards, Next Episode chaining, Channel Presets, Retention/Hook swaps, Publishing Diagnostics, Burned Cover JPG, and ZIP Kit', async () => {
+  // 1) Character Cast Card normalization, prompt lock injection, and Episode N+1 chaining
+  const card = normalizeCharacterCastCard({
+    name: 'Mara',
+    role: 'Deep-Space Explorer',
+    outfitLock: 'weathered ochre-yellow spacesuit with black chest harness and round matte-dark visor helmet',
+    worldSetting: 'misty basalt crater with glowing cyan beacon towers',
+    colorGrade: 'cinematic teal dusk and warm amber rim lighting',
+  });
+  assert.ok(card);
+  assert.equal(card.name, 'Mara');
+
+  const lockedPrompt = injectCastLockIntoPrompt('She approaches the pulsing beacon ridge.', card, 2);
+  assert.ok(lockedPrompt.includes('Episode 2 continuation featuring Mara'));
+  assert.ok(lockedPrompt.includes('weathered ochre-yellow spacesuit'));
+  assert.equal(injectCastLockIntoPrompt('Standalone scene prompt.', null), 'Standalone scene prompt.');
+
+  const nextEp = buildNextEpisodeDraft({
+    previousProjectId: 42,
+    previousTitle: 'Signal Across the Basalt Crater',
+    previousPrompt: 'Mara discovers the buried cyan signal tower.',
+    previousLastNarration: 'The tower gate slides open into an endless glowing cavern.',
+    existingCard: card,
+  });
+  assert.equal(nextEp.episodeNumber, 2);
+  assert.ok(nextEp.nextTitle.includes('Episode 2'));
+  assert.ok(nextEp.nextPrompt.includes('Mara'));
+  assert.ok(nextEp.nextPrompt.includes('weathered ochre-yellow spacesuit'));
+
+  // 2) Channel Preset normalization & brandKit extraction
+  const preset = normalizeChannelPresetBundle({
+    name: 'Sci-Fi Shorts Master',
+    formatMode: 'short_form',
+    aspectOverride: '9:16',
+    sceneMotionMode: 'hybrid_hero',
+    captionStyle: 'kinetic_word_highlight',
+    audioBedPreset: 'sci_fi_tension',
+    characterCardId: card.id,
+  });
+  assert.ok(preset);
+  const extracted = extractStudioLibraryFromBrandKit({
+    characterCastLibrary: [card],
+    channelPresets: [preset],
+  });
+  assert.equal(extracted.characterCastLibrary.length, 1);
+  assert.equal(extracted.channelPresets.length, 1);
+  assert.equal(extracted.channelPresets[0].captionStyle, 'kinetic_word_highlight');
+
+  // 3) Retention Scorecard + 3 Alternate Hook Swaps
+  const retention = analyzeScriptRetention({
+    title: 'Signal Across the Basalt Crater',
+    targetDurationSec: 30,
+    aspectRatio: '9:16',
+    scenes: [
+      {
+        sceneNumber: 1,
+        narrationText: 'Mara hears an impossible warning pulse beneath the dark crater floor.',
+        durationSec: 5,
+        imageUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
+        cameraMovement: 'Slow Dolly In',
+      },
+      {
+        sceneNumber: 2,
+        narrationText: 'Every step forward shakes loose silver dust from the ancient ridge.',
+        durationSec: 5,
+        imageUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
+        cameraMovement: 'Pan Left to Right',
+      },
+    ],
+  });
+  assert.ok(retention.overallScore >= 75 && retention.overallScore <= 100);
+  assert.equal(retention.alternateHooks.length, 3);
+  assert.ok(retention.alternateHooks[0].text.includes('Mara'));
+
+  // 4) Publishing failure auto-diagnostics
+  const oauthDiag = diagnosePublishingJobFailure({
+    platform: 'YouTube Shorts',
+    status: 'blocked_oauth',
+    errorMessage: '401 invalid_grant token expired',
+  });
+  assert.equal(oauthDiag?.category, 'oauth_expired');
+  assert.equal(oauthDiag?.fixAction, 'reconnect_youtube');
+
+  const gateDiag = diagnosePublishingJobFailure({
+    platform: 'TikTok',
+    status: 'failed',
+    errorMessage: 'Blocked by quality gate: Scene #2 missing image',
+  });
+  assert.equal(gateDiag?.category, 'quality_gate');
+  assert.equal(gateDiag?.fixAction, 'open_editor');
+
+  // 5) Real FFmpeg burned click-ready thumbnail cover JPG + SRT + standard ZIP archive verification
+  const heroSrc = path.join(
+    process.cwd(),
+    'public',
+    'assets',
+    'images',
+    'scene_cyberpunk_laboratory_1796698003884.jpg'
+  );
+  const coverJpg = await burnThumbnailCoverJpg({
+    sourceImagePath: heroSrc,
+    titleText: 'THE SIGNAL AWOKE',
+    badgeText: 'EPISODE 1',
+    aspectRatio: '16:9',
+  });
+  assert.ok(coverJpg.byteLength > 8000, `Expected real JPEG cover > 8KB, got ${coverJpg.byteLength}`);
+  assert.equal(coverJpg[0], 0xff);
+  assert.equal(coverJpg[1], 0xd8);
+
+  const srt = buildSrtFromScenes([
+    { sceneNumber: 1, narrationText: 'Mara crosses the crater ridge.', durationSec: 4 },
+    { sceneNumber: 2, narrationText: 'A cyan beacon answers from the mist.', durationSec: 5 },
+  ]);
+  assert.ok(srt.includes('00:00:00,080 -->'));
+  assert.ok(srt.includes('Mara crosses the crater ridge.'));
+
+  const zipBuf = buildZipArchive([
+    { name: 'thumbnail_cover.jpg', data: coverJpg },
+    { name: 'captions.srt', data: Buffer.from(srt, 'utf8') },
+    { name: 'publishing_metadata.txt', data: Buffer.from('Title A: The Signal Awoke\n', 'utf8') },
+  ]);
+  // Verify ZIP local header signature PK\x03\x04 and EOCD signature PK\x05\x06
+  assert.equal(zipBuf.readUInt32LE(0), 0x04034b50);
+  assert.equal(zipBuf.readUInt32LE(zipBuf.length - 22), 0x06054b50);
+  assert.ok(zipBuf.includes(Buffer.from('thumbnail_cover.jpg')));
+  assert.ok(zipBuf.includes(Buffer.from('captions.srt')));
+  assert.ok(zipBuf.includes(Buffer.from('publishing_metadata.txt')));
+});
+
+

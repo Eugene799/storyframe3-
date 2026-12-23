@@ -61,6 +61,23 @@ export async function POST(req: NextRequest) {
           { status: 409 }
         );
       }
+      if (result.status === 'quality_gate_failed') {
+        return NextResponse.json(
+          {
+            error: `${result.error} Fix the scene issue before requeuing this publish job.`,
+            code: 'QUALITY_GATE_FAILED',
+          },
+          { status: 409 }
+        );
+      }
+      if (result.status === 'unsupported_platform') {
+        return NextResponse.json(
+          {
+            error: `Publishing job platform "${result.platform}" cannot be auto-dispatched from the scheduler.`,
+          },
+          { status: 409 }
+        );
+      }
       return NextResponse.json({ job: result.job });
     }
 

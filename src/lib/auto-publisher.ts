@@ -398,7 +398,7 @@ async function tryDirectYouTubeOAuthUpload(
   if (!videoBuffer && input.video_url.startsWith('http')) {
     const safeCheck = validateSafeExternalUrl(input.video_url);
     if (safeCheck.valid) {
-      const dl = await fetch(input.video_url, { signal: AbortSignal.timeout(12000) }).catch(() => null);
+      const dl = await fetch(input.video_url, { signal: AbortSignal.timeout(45_000) }).catch(() => null);
       if (dl?.ok) {
         const ab = await dl.arrayBuffer();
         if (ab.byteLength > 1024) videoBuffer = Buffer.from(ab);
@@ -430,7 +430,7 @@ async function tryDirectYouTubeOAuthUpload(
             'X-Upload-Content-Length': String(videoBuffer.byteLength),
             'X-Upload-Content-Type': 'video/mp4',
           },
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(30_000),
           body: JSON.stringify({
             snippet: {
               title: input.title.slice(0, 100),
@@ -1106,7 +1106,7 @@ export async function executeAutoPublishPipeline(params: {
         skip_live_apis: Boolean(params.skipLiveApis),
       },
       privacyStatus,
-      scheduledAt: new Date(r.published_at),
+      scheduledAt: dbStatus === 'scheduled' ? new Date(r.published_at) : null,
       publishedUrl: r.url || null,
       status: dbStatus,
       idempotencyKey: r.idempotency_key,
@@ -1166,6 +1166,7 @@ const PLATFORM_ID_BY_DISPLAY_NAME: Record<string, ViralPlatformId> = {
   youtube: 'youtube',
   'youtube shorts': 'youtube_shorts',
   tiktok: 'tiktok',
+  instagram: 'instagram_reels',
   'instagram reels': 'instagram_reels',
   x: 'x',
   'x (twitter)': 'x',
@@ -1191,8 +1192,20 @@ function resolveScheduledPlatformId(
   ) {
     return raw as ViralPlatformId;
   }
+  const composioApp = typeof meta.composio_app === 'string' ? meta.composio_app.trim().toLowerCase() : '';
+  if (composioApp && PLATFORM_ID_BY_DISPLAY_NAME[composioApp]) {
+    return PLATFORM_ID_BY_DISPLAY_NAME[composioApp];
+  }
   const normalizedLabel = platformLabel.trim().toLowerCase();
-  return PLATFORM_ID_BY_DISPLAY_NAME[normalizedLabel] || null;
+  if (PLATFORM_ID_BY_DISPLAY_NAME[normalizedLabel]) {
+    return PLATFORM_ID_BY_DISPLAY_NAME[normalizedLabel];
+  }
+  const composioPrefixMatch = /^composio\s*·\s*([a-z0-9_]+)/i.exec(normalizedLabel);
+  if (composioPrefixMatch?.[1]) {
+    const matched = PLATFORM_ID_BY_DISPLAY_NAME[composioPrefixMatch[1].toLowerCase()];
+    if (matched) return matched;
+  }
+  return null;
 }
 
 async function resolveScheduledVideoUrl(meta: ScheduledPublishMeta): Promise<string> {
@@ -1385,7 +1398,9 @@ async function recoverStaleUploadingPublishingJobs(
 export type RequeueScheduledJobResult =
   | { status: 'requeued'; job: typeof publishingJobs.$inferSelect }
   | { status: 'not_found' }
-  | { status: 'invalid_status'; currentStatus: string };
+  | { status: 'invalid_status'; currentStatus: string }
+  | { status: 'quality_gate_failed'; error: string }
+  | { status: 'unsupported_platform'; platform: string };
 
 /**
  * Requeues a failed or OAuth-blocked publishing job owned by the given user.
@@ -1422,7 +1437,25 @@ export async function requeueScheduledPublishingJob(params: {
   }
 
   const meta = normalizeScheduledMeta(current.tagsJson);
-  const requeuedMeta: ScheduledPublishMeta = { ...meta, dispatch_attempts: 0 };
+  const resolvedPlatformId = resolveScheduledPlatformId(meta, current.platform);
+  if (!resolvedPlatformId) {
+    return { status: 'unsupported_platform', platform: current.platform };
+  }
+
+  // If the job previously failed the quality gate, verify the blockers are resolved
+  // before putting it back into the background worker queue.
+  if (typeof current.errorMessage === 'string' && current.errorMessage.startsWith('Quality gate failed:')) {
+    const qualityGate = await evaluateProjectQualityGate(current.projectId);
+    if (!qualityGate.passed) {
+      return { status: 'quality_gate_failed', error: qualityGateErrorMessage(qualityGate) };
+    }
+  }
+
+  const requeuedMeta: ScheduledPublishMeta = {
+    ...meta,
+    platform_id: resolvedPlatformId,
+    dispatch_attempts: 0,
+  };
   delete requeuedMeta.dispatch_claimed_at;
   delete requeuedMeta.dispatch_last_error;
   delete requeuedMeta.dispatch_next_retry_at;
@@ -1474,10 +1507,14 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
   dispatchedCount: number;
   failedCount: number;
   retriedCount: number;
+  blockedCount: number;
+  qualityGateFailedCount: number;
 }> {
   const recovered = await recoverStaleUploadingPublishingJobs(userUid);
   let failedCount = recovered.failedCount;
   let retriedCount = recovered.retriedCount;
+  let blockedCount = 0;
+  let qualityGateFailedCount = 0;
 
   const dueJobs = await db
     .select()
@@ -1508,7 +1545,10 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
             and(eq(publishingJobs.id, row.id), eq(publishingJobs.status, 'scheduled'))
           )
           .returning({ id: publishingJobs.id });
-        if (updatedRows.length > 0) failedCount++;
+        if (updatedRows.length > 0) {
+          failedCount++;
+          qualityGateFailedCount++;
+        }
         continue;
       }
 
@@ -1629,7 +1669,10 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
           output.error || 'Platform authorization is required before publishing.',
           claimToken
         );
-        if (blocked) failedCount++;
+        if (blocked) {
+          failedCount++;
+          blockedCount++;
+        }
       } else {
         const permanent = !isRetryablePublishFailure(output);
         const outcome = await markScheduledDispatchFailure(
@@ -1686,6 +1729,8 @@ export async function dispatchDueScheduledPublishingJobs(userUid: string): Promi
     dispatchedCount,
     failedCount,
     retriedCount,
+    blockedCount,
+    qualityGateFailedCount,
   };
 }
 
@@ -1697,6 +1742,8 @@ export async function dispatchAllDueScheduledPublishingJobs(): Promise<{
   dispatchedCount: number;
   failedCount: number;
   retriedCount: number;
+  blockedCount: number;
+  qualityGateFailedCount: number;
 }> {
   const dueUsers = await db
     .selectDistinct({ userUid: publishingJobs.userUid })
@@ -1715,12 +1762,16 @@ export async function dispatchAllDueScheduledPublishingJobs(): Promise<{
   let dispatchedCount = 0;
   let failedCount = 0;
   let retriedCount = 0;
+  let blockedCount = 0;
+  let qualityGateFailedCount = 0;
   for (const row of dueUsers) {
     try {
       const summary = await dispatchDueScheduledPublishingJobs(row.userUid);
       dispatchedCount += summary.dispatchedCount;
       failedCount += summary.failedCount;
       retriedCount += summary.retriedCount;
+      blockedCount += summary.blockedCount;
+      qualityGateFailedCount += summary.qualityGateFailedCount;
     } catch (error) {
       // Continue dispatching other users even if one user's queue fails.
       console.error(
@@ -1730,5 +1781,12 @@ export async function dispatchAllDueScheduledPublishingJobs(): Promise<{
     }
   }
 
-  return { usersChecked: dueUsers.length, dispatchedCount, failedCount, retriedCount };
+  return {
+    usersChecked: dueUsers.length,
+    dispatchedCount,
+    failedCount,
+    retriedCount,
+    blockedCount,
+    qualityGateFailedCount,
+  };
 }

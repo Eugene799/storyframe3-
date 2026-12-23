@@ -7,7 +7,7 @@ import {
   normalizeVideoRoutingMode,
   planSmartMixedVideoScenes,
 } from './smart-video-router';
-import { sanitizeVideoGenBaseUrl } from './env-config';
+import { getServerEnvConfig, sanitizeVideoGenBaseUrl } from './env-config';
 
 describe('sanitizeVideoGenBaseUrl', () => {
   it('defaults to https://api.videogen.io for empty or unsafe URLs', () => {
@@ -182,5 +182,114 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
     assert.equal(stretchPlan.budgetStretchActivated, true);
     assert.equal(stretchPlan.providerCounts.videogen, 0);
     assert.equal(stretchPlan.providerCounts.everypixel_video, 0);
+    assert.equal(stretchPlan.providerCounts.leonardo_motion, 0);
+  });
+
+  it('supports leonardo_first, cloudflare_flux_first, pexels_first, and json2video_first routing modes', () => {
+    assert.equal(normalizeVideoRoutingMode('leonardo'), 'leonardo_first');
+    assert.equal(normalizeVideoRoutingMode('leonardo_first'), 'leonardo_first');
+    assert.equal(normalizeVideoRoutingMode('cloudflare_flux_first'), 'cloudflare_flux_first');
+    assert.equal(normalizeVideoRoutingMode('pexels_first'), 'pexels_first');
+    assert.equal(normalizeVideoRoutingMode('json2video_first'), 'json2video_first');
+
+    const leoPlan = planSmartMixedVideoScenes({
+      sceneCount: 6,
+      budgetCapUsd: 4.0,
+      routingMode: 'leonardo_first',
+      available: {
+        videogen: true,
+        everypixel: true,
+        cloudflareAi: true,
+        leonardo: true,
+        pexels: true,
+        json2video: true,
+      },
+    });
+    assert.equal(leoPlan.slots[0].videoChoice, 'leonardo_motion');
+    assert.equal(leoPlan.slots[0].enableLeonardoMotion, true);
+    assert.ok(leoPlan.providerCounts.leonardo_motion >= 2);
+
+    const fluxPlan = planSmartMixedVideoScenes({
+      sceneCount: 6,
+      budgetCapUsd: 2.0,
+      routingMode: 'cloudflare_flux_first',
+      available: {
+        videogen: true,
+        everypixel: true,
+        cloudflareAi: true,
+        leonardo: true,
+        pexels: true,
+      },
+    });
+    assert.equal(fluxPlan.slots[0].videoChoice, 'ffmpeg_motion');
+    assert.equal(fluxPlan.slots[0].imageChoice, 'cloudflare_workers_ai');
+    assert.equal(fluxPlan.providerCounts.videogen, 0);
+
+    const pexelsPlan = planSmartMixedVideoScenes({
+      sceneCount: 6,
+      budgetCapUsd: 2.0,
+      routingMode: 'pexels_first',
+      available: {
+        videogen: true,
+        everypixel: true,
+        cloudflareAi: true,
+        leonardo: true,
+        pexels: true,
+      },
+    });
+    assert.equal(pexelsPlan.slots[0].videoChoice, 'pexels_video');
+    assert.ok(pexelsPlan.providerCounts.pexels_video >= 4);
+
+    const j2vPlan = planSmartMixedVideoScenes({
+      sceneCount: 6,
+      budgetCapUsd: 3.5,
+      routingMode: 'json2video_first',
+      available: {
+        videogen: true,
+        everypixel: true,
+        cloudflareAi: true,
+        leonardo: true,
+        pexels: true,
+        json2video: true,
+      },
+    });
+    assert.equal(j2vPlan.preferCloudRender, true);
+    assert.ok(j2vPlan.rotationSummary.includes('JSON2Video'));
+  });
+
+  it('detects secret key aliases EVERPIXEL_CLIENT_ID, EVERPIXEL_SECRET_ID, and VIDEO_API_KEY in getServerEnvConfig', () => {
+    const keys = [
+      'EVERYPIXEL_API_KEY',
+      'EVERYPIXEL_CLIENT_ID',
+      'EVERYPIXEL_CLIENT_SECRET',
+      'EVERPIXEL_CLIENT_ID',
+      'EVERPIXEL_SECRET_ID',
+      'VIDEOGEN_API_KEY',
+      'VIDEO_API_KEY',
+      'STRIPE_PUBLISHABLE_KEY',
+      'STRIPE_PUBLISHABLE_API_KEY',
+    ] as const;
+    const prev: Record<string, string | undefined> = {};
+    for (const k of keys) prev[k] = process.env[k];
+    try {
+      for (const k of keys) delete process.env[k];
+      process.env.EVERPIXEL_CLIENT_ID = 'alias_ep_id';
+      process.env.EVERPIXEL_SECRET_ID = 'alias_ep_secret';
+      process.env.VIDEO_API_KEY = 'alias_vg_key';
+      process.env.STRIPE_PUBLISHABLE_API_KEY = 'pk_test_alias';
+
+      const cfg = getServerEnvConfig();
+      assert.equal(cfg.everypixel.configured, true);
+      assert.equal(cfg.everypixel.clientId, 'alias_ep_id');
+      assert.equal(cfg.everypixel.clientSecret, 'alias_ep_secret');
+      assert.equal(cfg.videogen.configured, true);
+      assert.equal(cfg.videogen.apiKey, 'alias_vg_key');
+      assert.equal(cfg.stripe.publishableKey, 'pk_test_alias');
+    } finally {
+      for (const k of keys) {
+        if (prev[k] === undefined) delete process.env[k];
+        else process.env[k] = prev[k];
+      }
+    }
   });
 });
