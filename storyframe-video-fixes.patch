@@ -1,0 +1,404 @@
+diff --git a/src/lib/media-compiler.ts b/src/lib/media-compiler.ts
+index 2a7cd98..7360c7a 100644
+--- a/src/lib/media-compiler.ts
++++ b/src/lib/media-compiler.ts
+@@ -29,6 +29,8 @@ export interface CompilerCaptionCue {
+   text: string;
+ }
+ 
++import { MAX_SCENES } from './scene-planner.ts';
++
+ export interface CompilerSceneInput {
+   sceneNumber: number;
+   title: string;
+@@ -460,6 +462,7 @@ export interface TimelineSubtitleSegment {
+   sceneDurationSec: number;
+   narrationText: string;
+   captionCues?: CompilerCaptionCue[] | null;
++  textOverlay?: string;
+ }
+ 
+ function emitAssPhraseEvents(params: {
+@@ -627,6 +630,26 @@ export function buildAssSubtitlesDocument(params: {
+   };
+ }
+ 
++function assTime(sec: number): string {
++  const cs = Math.round(sec * 100);
++  const p = (n: number) => String(n).padStart(2, '0');
++  return `${Math.floor(cs / 360000)}:${p(Math.floor(cs / 6000) % 60)}:${p(Math.floor(cs / 100) % 60)}.${p(cs % 100)}`;
++}
++
++export function buildHookOverlayEvents(
++  _width: number,
++  _height: number,
++  segments: TimelineSubtitleSegment[]
++): string[] {
++  return segments.flatMap((seg) => {
++    const text = (seg.textOverlay || '').replace(/[{}\\\r\n]+/g, ' ').trim().toUpperCase();
++    // "BEAT 07" is a placeholder label, not viewer-facing copy.
++    if (!text || /^BEAT \d+$/.test(text)) return [];
++    const end = seg.sceneStartSec + Math.min(2.5, seg.sceneDurationSec - 0.1);
++    return [`Dialogue: 1,${assTime(seg.sceneStartSec)},${assTime(end)},Hook,,0,0,0,,{\\fad(80,120)}${text}`];
++  });
++}
++
+ function escapeFFmpegFilterPath(filePath: string): string {
+   return filePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+ }
+@@ -651,7 +674,7 @@ export async function runPostRenderQaCheck(
+   const { stdout } = await execFileAsync(
+     'ffprobe',
+     ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+-    { timeout: 15000 }
++    { timeout: Math.max(15000, expectedMinDurationSec * 500) }
+   );
+   const parsed = JSON.parse(stdout || '{}');
+   const streams: Array<{
+@@ -707,7 +730,7 @@ export async function runPostRenderQaCheck(
+       'null',
+       '-',
+     ],
+-    { timeout: 15000 }
++    { timeout: Math.max(15000, expectedMinDurationSec * 500) }
+   ).catch(() => ({ stderr: '', stdout: '' }));
+ 
+   const maxVolMatch = audioAuditOut.match(/max_volume:\s*([-\d.]+)\s*dB/i);
+@@ -731,7 +754,7 @@ export async function runPostRenderQaCheck(
+       'null',
+       '-',
+     ],
+-    { timeout: 20000 }
++    { timeout: Math.max(20000, expectedMinDurationSec * 500) }
+   ).catch(() => ({ stderr: '', stdout: '' }));
+   const nearStaticScenesCount = (freezeAuditOut.match(/lavfi\.freezedetect\.freeze_start/g) || []).length;
+ 
+@@ -841,7 +864,7 @@ export async function compileRealMp4MasterFromScenes(params: {
+   const aspectRatio = params.aspectRatio || '9:16';
+   const inputScenes =
+     params.scenes.length > 0
+-      ? params.scenes.slice(0, 20)
++      ? params.scenes.slice(0, MAX_SCENES)
+       : [
+           {
+             sceneNumber: 1,
+@@ -873,7 +896,9 @@ export async function compileRealMp4MasterFromScenes(params: {
+ 
+   try {
+     const hasTransitions = inputScenes.length > 1;
+-    const crossfadeSec = 0.25;
++    // Long videos use hard cuts and the concat demuxer: an xfade graph with 150 inputs is too heavy.
++    const useHardCuts = inputScenes.length > 20;
++    const crossfadeSec = useHardCuts ? 0 : 0.25;
+     const voiceDelaySec = 0.08; // Guarantees crossfade tail overlaps pure silence & aligns clean fade-in
+ 
+     const segmentSpecs: Array<{
+@@ -884,6 +909,7 @@ export async function compileRealMp4MasterFromScenes(params: {
+       narrationText: string;
+       audioCue: string;
+       captionCues?: CompilerCaptionCue[] | null;
++      textOverlay?: string;
+     }> = new Array(inputScenes.length);
+ 
+     const renderSingleSegment = async (i: number) => {
+@@ -1087,6 +1113,7 @@ export async function compileRealMp4MasterFromScenes(params: {
+         narrationText: sanitizeNarrationForTts(sc.narrationText || ''),
+         audioCue: sc.audioCue || '',
+         captionCues: sc.captionCues || null,
++        textOverlay: sc.textOverlay,
+       };
+     };
+ 
+@@ -1111,6 +1138,7 @@ export async function compileRealMp4MasterFromScenes(params: {
+         sceneDurationSec: seg.dur,
+         narrationText: seg.narrationText,
+         captionCues: seg.captionCues,
++        textOverlay: seg.textOverlay,
+       });
+       timelineCursor = sceneStartSec + seg.dur;
+     }
+@@ -1127,8 +1155,15 @@ export async function compileRealMp4MasterFromScenes(params: {
+       captionStyle,
+     });
+     const assPath = path.join(tmpDir, 'subtitles.ass');
+-    if (shouldBurnSubtitles && dialogueCount > 0) {
+-      await fs.writeFile(assPath, assContent, 'utf8');
++    // Hook / re-hook text is burned in even when spoken-word subtitles are off.
++    const hooks = buildHookOverlayEvents(width, height, timelineSegments);
++    const captioned = shouldBurnSubtitles && dialogueCount > 0;
++    const burnAss = captioned || hooks.length > 0;
++    if (burnAss) {
++      const base = captioned ? assContent : assContent.split('\n').filter((l) => !l.startsWith('Dialogue:')).join('\n');
++      const hookStyle = `Style: Hook,Liberation Sans,${Math.round(Math.min(width, height) * 0.09)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0,0,1,5,2,8,60,60,${Math.round(height * 0.13)},1`;
++      const withStyle = base.replace('\n\n[Events]', `\n${hookStyle}\n\n[Events]`);
++      await fs.writeFile(assPath, `${withStyle.trimEnd()}\n${hooks.join('\n')}\n`, 'utf8');
+     }
+ 
+     // 5. Optional Ambient / Cinematic / Lo-Fi / Sci-Fi Music & Transition SFX Bed ducked -20dB under narration
+@@ -1157,16 +1192,20 @@ export async function compileRealMp4MasterFromScenes(params: {
+     const masterPath = path.join(tmpDir, 'master_compiled.mp4');
+     const finalArgs: string[] = ['-y', '-hide_banner', '-loglevel', 'error'];
+ 
+-    for (const seg of segmentSpecs) {
+-      finalArgs.push('-i', seg.path);
++    if (useHardCuts) {
++      const listPath = path.join(tmpDir, 'segments.txt');
++      await fs.writeFile(listPath, segmentSpecs.map((s) => `file '${s.path}'`).join('\n'), 'utf8');
++      finalArgs.push('-f', 'concat', '-safe', '0', '-i', listPath);
++    } else {
++      for (const seg of segmentSpecs) finalArgs.push('-i', seg.path);
+     }
+-    const musicInputIdx = segmentSpecs.length;
++    const musicInputIdx = useHardCuts ? 1 : segmentSpecs.length;
+     if (enableMusicBed) {
+       finalArgs.push('-i', musicBedPath);
+     }
+ 
+     const filterParts: string[] = [];
+-    for (let i = 0; i < segmentSpecs.length; i++) {
++    for (let i = 0; i < (useHardCuts ? 1 : segmentSpecs.length); i++) {
+       // Keep a constant frame rate after setpts so xfade accepts the stream on FFmpeg 7.0.2+.
+       filterParts.push(`[${i}:v]setpts=PTS-STARTPTS,fps=${fps}[v${i}]`);
+       filterParts.push(`[${i}:a]asetpts=PTS-STARTPTS[a${i}]`);
+@@ -1175,7 +1214,7 @@ export async function compileRealMp4MasterFromScenes(params: {
+     let currentVLabel = '[v0]';
+     let currentALabel = '[a0]';
+ 
+-    if (segmentSpecs.length > 1) {
++    if (!useHardCuts && segmentSpecs.length > 1) {
+       let runningDuration = segmentSpecs[0].dur;
+       for (let i = 1; i < segmentSpecs.length; i++) {
+         const offset = Number(Math.max(0.1, runningDuration - crossfadeSec).toFixed(3));
+@@ -1196,7 +1235,7 @@ export async function compileRealMp4MasterFromScenes(params: {
+     // Subtle dip-to-black tail + optional burned-in ASS subtitles on master video stream
+     const tailFadeOutStart = Math.max(0.2, Number((masterDurationSec - 0.3).toFixed(3)));
+     const assClause =
+-      shouldBurnSubtitles && dialogueCount > 0
++      burnAss
+         ? `,ass='${escapeFFmpegFilterPath(assPath)}'`
+         : '';
+     filterParts.push(
+@@ -1242,7 +1281,7 @@ export async function compileRealMp4MasterFromScenes(params: {
+       '-crf',
+       '21',
+       '-preset',
+-      'medium',
++      useHardCuts ? 'veryfast' : 'medium',
+       '-use_editlist',
+       '0',
+       '-movflags',
+@@ -1261,7 +1300,7 @@ export async function compileRealMp4MasterFromScenes(params: {
+       masterPath
+     );
+ 
+-    await execFileAsync('ffmpeg', finalArgs, { timeout: 90000 });
++    await execFileAsync('ffmpeg', finalArgs, { timeout: Math.max(90000, masterDurationSec * 2000) });
+ 
+     const qaReport = await runPostRenderQaCheck(masterPath, masterDurationSec * 0.85);
+     const mp4Buffer = await fs.readFile(masterPath);
+diff --git a/src/lib/multi-agent-engine.ts b/src/lib/multi-agent-engine.ts
+index 6e84e03..caecffa 100644
+--- a/src/lib/multi-agent-engine.ts
++++ b/src/lib/multi-agent-engine.ts
+@@ -22,13 +22,14 @@ import {
+   type VideoRoutingMode,
+ } from './smart-video-router.ts';
+ import {
+-  runOrchestrationReasoning,
++  runBatchedOrchestration,
+   generateSceneImageAsset,
+   generateSceneVideoClip,
+   generateVoiceoverNarration,
+   getStudioReferenceImage,
+   generateViralProductionPlan,
+ } from './provider-registry.ts';
++import { MAX_SCENES } from './scene-planner.ts';
+ import { buildDeterministicViralMetadata, cuesToSrt } from './viral-metadata.ts';
+ import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
+ import { persistSceneImageToR2 } from './crypto-and-storage.ts';
+@@ -104,9 +105,9 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
+     .returning();
+ 
+   // Bound LLM scene descriptions up to 12 scenes so 60s (10-scene) videos get bespoke narration for every scene
+-  const keyScenesToPrompt = Math.min(plan.sceneCount, 12);
++  const keyScenesToPrompt = Math.min(plan.sceneCount, MAX_SCENES);
+   const [orchestration, viralPlanResult] = await Promise.all([
+-    runOrchestrationReasoning({
++    runBatchedOrchestration({
+       title: input.title,
+       prompt: input.prompt,
+       formatType: input.formatType,
+@@ -245,7 +246,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
+     input.title.toLowerCase().includes('storyframe') && plan.sceneCount === 10;
+ 
+   // Build base scene blueprints (up to 25 interactive scenes in DB so UI timeline is fast and responsive)
+-  const maxDbScenes = Math.min(plan.sceneCount, 25);
++  const maxDbScenes = Math.min(plan.sceneCount, MAX_SCENES);
+   const sceneDrafts = Array.from({ length: maxDbScenes }, (_, idx) => {
+     const planSlot = plan.scenes[idx];
+     const templateScene = payload.scenes[idx % payload.scenes.length];
+diff --git a/src/lib/production-pipeline.ts b/src/lib/production-pipeline.ts
+index f4c529a..fc641eb 100644
+--- a/src/lib/production-pipeline.ts
++++ b/src/lib/production-pipeline.ts
+@@ -26,7 +26,7 @@ import {
+   type VideoRoutingMode,
+ } from './smart-video-router.ts';
+ import {
+-  runOrchestrationReasoning,
++  runBatchedOrchestration,
+   generateSceneImageAsset,
+   generateSceneVideoClip,
+   generateVoiceoverNarration,
+@@ -34,10 +34,11 @@ import {
+   generateViralProductionPlan,
+   type GeneratedStoryboardPayload,
+ } from './provider-registry.ts';
++import { MAX_SCENES } from './scene-planner.ts';
+ import { buildDeterministicViralMetadata, cuesToSrt, type ViralMetadata } from './viral-metadata.ts';
+ import { type ViralPlan } from './viral-planner.ts';
+ import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
+-import { persistSceneImageToR2 } from './crypto-and-storage.ts';
++import { persistSceneImageToR2, uploadMediaBufferToR2 } from './crypto-and-storage.ts';
+ import type { CreditOperationType } from './credit-ledger.ts';
+ import {
+   assertProjectQualityGate,
+@@ -616,7 +617,7 @@ function stageIndexOf(stage: string): number {
+ }
+ 
+ function plannedSceneCount(plan: ScenePlanAllocation): number {
+-  return Math.min(plan.sceneCount, 25);
++  return Math.min(plan.sceneCount, MAX_SCENES);
+ }
+ 
+ async function loadProjectJobs(projectId: number): Promise<Array<typeof generationJobs.$inferSelect>> {
+@@ -1169,9 +1170,9 @@ function buildSceneDrafts(params: {
+ }
+ 
+ async function handleCreativeBrief(ctx: StageContext): Promise<StageHandlerResult> {
+-  const sceneCountToGenerate = Math.min(ctx.plan.sceneCount, 12);
++  const sceneCountToGenerate = Math.min(ctx.plan.sceneCount, MAX_SCENES);
+   const [orchestration, viralPlanResult] = await Promise.all([
+-    runOrchestrationReasoning({
++    runBatchedOrchestration({
+       title: ctx.input.title,
+       prompt: ctx.input.prompt,
+       formatType: ctx.input.formatType,
+@@ -1897,6 +1898,19 @@ async function handleVoiceoverGeneration(ctx: StageContext): Promise<StageHandle
+   };
+ }
+ 
++/** Returns the R2 URL, or the provider URL if the copy fails so the render can still try it. */
++async function persistClipToR2(url: string, objectKey: string): Promise<string> {
++  try {
++    const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
++    if (!res.ok) return url;
++    const body = Buffer.from(await res.arrayBuffer());
++    const up = await uploadMediaBufferToR2({ objectKey, body, contentType: 'video/mp4', expiresInSec: 7 * 24 * 3600 });
++    return up.uploadedToR2 ? up.signedUrl : url;
++  } catch {
++    return url;
++  }
++}
++
+ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResult> {
+   const stage5 = await getStageOutput<Stage5Output>(ctx, 'asset_generation');
+   const smartMixPlan = stage5.smartMixPlan;
+@@ -2012,6 +2026,14 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
+           });
+           const clipCost = costForProvider(vidRes.providerUsed);
+ 
++          // AI provider links are temporary, so copy the MP4 to R2 before saving it.
++          if (vidRes.videoUrl?.startsWith('https://') && !vidRes.providerUsed.includes('pexels')) {
++            vidRes.videoUrl = await persistClipToR2(
++              vidRes.videoUrl,
++              `projects/${ctx.projectId}/clips/scene_${String(scene.sceneNumber).padStart(2, '0')}_clip.mp4`
++            );
++          }
++
+           await db
+             .update(scenes)
+             .set({
+@@ -2654,7 +2676,7 @@ async function executeStageJob(
+     formatType: project.formatType as 'short_form' | 'long_form',
+     qualityTier: project.qualityTier as ProductionRunInput['qualityTier'],
+   });
+-  const totalScenes = Math.min(plan.sceneCount, 25);
++  const totalScenes = Math.min(plan.sceneCount, MAX_SCENES);
+   const stageIndex = PIPELINE_STAGE_ORDER.indexOf(stage);
+   const sceneStage = SCENE_STAGES.has(stage);
+ 
+diff --git a/src/lib/provider-registry.ts b/src/lib/provider-registry.ts
+index 2d4ad1b..051b784 100644
+--- a/src/lib/provider-registry.ts
++++ b/src/lib/provider-registry.ts
+@@ -155,6 +155,41 @@ function buildVisualSearchQuery(rawPrompt: string, globalStyle?: GlobalStyleBibl
+  * Uses Ollama Cloud (`OLLAMA_API_KEY`) when configured, with deterministic structured synthesizer fallback.
+  * Validates every narration sentence and rejects/repairs any stage-cue pollution or truncated fragments.
+  */
++/**
++ * Scripts long videos in parts of 12 scenes. Part 1 sets the story bible; later parts run 3 at a time.
++ */
++export async function runBatchedOrchestration(
++  params: Parameters<typeof runOrchestrationReasoning>[0]
++): ReturnType<typeof runOrchestrationReasoning> {
++  const SIZE = 12;
++  const total = params.sceneCountToGenerate;
++  if (total <= SIZE) return runOrchestrationReasoning(params);
++  const parts = Math.ceil(total / SIZE);
++  const run = (part: number, bible?: unknown) => {
++    const count = Math.min(SIZE, total - part * SIZE);
++    return runOrchestrationReasoning({
++      ...params,
++      sceneCountToGenerate: count,
++      targetDurationSec: Math.round((params.targetDurationSec * count) / total),
++      partNote:
++        ` This is part ${part + 1} of ${parts} of one continuous ${params.targetDurationSec}s video.` +
++        ` Cover only this part of the arc${part > 0 ? ', with no new introduction' : ''}${part < parts - 1 ? ' and no ending' : ''}.` +
++        (bible ? ` Keep this story bible: ${JSON.stringify(bible)}.` : ''),
++    });
++  };
++  const first = await run(0);
++  const scenes = [...first.payload.scenes];
++  for (let start = 1; start < parts; start += 3) {
++    const group = Array.from({ length: Math.min(3, parts - start) }, (_, i) => start + i);
++    const results = await Promise.all(group.map((p) => run(p, first.payload.story_bible)));
++    for (const r of results) scenes.push(...r.payload.scenes);
++  }
++  return {
++    ...first,
++    payload: { ...first.payload, scenes: scenes.map((s, i) => ({ ...s, sceneNumber: i + 1 })) },
++  };
++}
++
+ export async function runOrchestrationReasoning(params: {
+   title: string;
+   prompt: string;
+@@ -165,6 +200,7 @@ export async function runOrchestrationReasoning(params: {
+   targetPlatform: string;
+   sceneCountToGenerate: number;
+   skipLiveApis?: boolean;
++  partNote?: string;
+ }): Promise<{ payload: GeneratedStoryboardPayload; providerUsed: string; modelUsed: string; latencyMs: number }> {
+   const start = Date.now();
+   const cfg = getServerEnvConfig();
+@@ -632,7 +668,7 @@ export async function runOrchestrationReasoning(params: {
+                 },
+                 {
+                   role: 'user',
+-                  content: `Create a ${params.targetDurationSec}s ${params.formatType} (${params.aspectRatio}) video production plan for "${params.title}" targeting ${params.targetPlatform} in "${baseStoryBible.canonical_visual_style}" style. Brief: ${params.prompt}. Canonical Story Bible baseline: ${JSON.stringify(baseStoryBible)}. Global Visual Bible baseline: ${JSON.stringify(baseGlobalStyle)}. Generate exactly ${params.sceneCountToGenerate} distinct non-repeating scenes.${correctionHint}`,
++                  content: `Create a ${params.targetDurationSec}s ${params.formatType} (${params.aspectRatio}) video production plan for "${params.title}" targeting ${params.targetPlatform} in "${baseStoryBible.canonical_visual_style}" style. Brief: ${params.prompt}. Canonical Story Bible baseline: ${JSON.stringify(baseStoryBible)}. Global Visual Bible baseline: ${JSON.stringify(baseGlobalStyle)}. Generate exactly ${params.sceneCountToGenerate} distinct non-repeating scenes.${params.partNote || ''}${correctionHint}`,
+                 },
+               ],
+             }),
+diff --git a/src/lib/scene-planner.ts b/src/lib/scene-planner.ts
+index d0aff42..0356136 100644
+--- a/src/lib/scene-planner.ts
++++ b/src/lib/scene-planner.ts
+@@ -130,3 +130,6 @@ export function buildCaptionCues(narrationText: string, sceneDurationSec: number
+     };
+   });
+ }
++
++/** 900s long-form ceiling at ~6s per scene. */
++export const MAX_SCENES = 150;
