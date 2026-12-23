@@ -155,6 +155,41 @@ function buildVisualSearchQuery(rawPrompt: string, globalStyle?: GlobalStyleBibl
  * Uses Ollama Cloud (`OLLAMA_API_KEY`) when configured, with deterministic structured synthesizer fallback.
  * Validates every narration sentence and rejects/repairs any stage-cue pollution or truncated fragments.
  */
+/**
+ * Scripts long videos in parts of 12 scenes. Part 1 sets the story bible; later parts run 3 at a time.
+ */
+export async function runBatchedOrchestration(
+  params: Parameters<typeof runOrchestrationReasoning>[0]
+): ReturnType<typeof runOrchestrationReasoning> {
+  const SIZE = 12;
+  const total = params.sceneCountToGenerate;
+  if (total <= SIZE) return runOrchestrationReasoning(params);
+  const parts = Math.ceil(total / SIZE);
+  const run = (part: number, bible?: unknown) => {
+    const count = Math.min(SIZE, total - part * SIZE);
+    return runOrchestrationReasoning({
+      ...params,
+      sceneCountToGenerate: count,
+      targetDurationSec: Math.round((params.targetDurationSec * count) / total),
+      partNote:
+        ` This is part ${part + 1} of ${parts} of one continuous ${params.targetDurationSec}s video.` +
+        ` Cover only this part of the arc${part > 0 ? ', with no new introduction' : ''}${part < parts - 1 ? ' and no ending' : ''}.` +
+        (bible ? ` Keep this story bible: ${JSON.stringify(bible)}.` : ''),
+    });
+  };
+  const first = await run(0);
+  const scenes = [...first.payload.scenes];
+  for (let start = 1; start < parts; start += 3) {
+    const group = Array.from({ length: Math.min(3, parts - start) }, (_, i) => start + i);
+    const results = await Promise.all(group.map((p) => run(p, first.payload.story_bible)));
+    for (const r of results) scenes.push(...r.payload.scenes);
+  }
+  return {
+    ...first,
+    payload: { ...first.payload, scenes: scenes.map((s, i) => ({ ...s, sceneNumber: i + 1 })) },
+  };
+}
+
 export async function runOrchestrationReasoning(params: {
   title: string;
   prompt: string;
@@ -165,6 +200,7 @@ export async function runOrchestrationReasoning(params: {
   targetPlatform: string;
   sceneCountToGenerate: number;
   skipLiveApis?: boolean;
+  partNote?: string;
 }): Promise<{ payload: GeneratedStoryboardPayload; providerUsed: string; modelUsed: string; latencyMs: number }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
@@ -632,7 +668,7 @@ export async function runOrchestrationReasoning(params: {
                 },
                 {
                   role: 'user',
-                  content: `Create a ${params.targetDurationSec}s ${params.formatType} (${params.aspectRatio}) video production plan for "${params.title}" targeting ${params.targetPlatform} in "${baseStoryBible.canonical_visual_style}" style. Brief: ${params.prompt}. Canonical Story Bible baseline: ${JSON.stringify(baseStoryBible)}. Global Visual Bible baseline: ${JSON.stringify(baseGlobalStyle)}. Generate exactly ${params.sceneCountToGenerate} distinct non-repeating scenes.${correctionHint}`,
+                  content: `Create a ${params.targetDurationSec}s ${params.formatType} (${params.aspectRatio}) video production plan for "${params.title}" targeting ${params.targetPlatform} in "${baseStoryBible.canonical_visual_style}" style. Brief: ${params.prompt}. Canonical Story Bible baseline: ${JSON.stringify(baseStoryBible)}. Global Visual Bible baseline: ${JSON.stringify(baseGlobalStyle)}. Generate exactly ${params.sceneCountToGenerate} distinct non-repeating scenes.${params.partNote || ''}${correctionHint}`,
                 },
               ],
             }),
