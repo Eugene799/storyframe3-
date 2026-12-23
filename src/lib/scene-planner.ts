@@ -130,3 +130,6 @@ export function buildCaptionCues(narrationText: string, sceneDurationSec: number
     };
   });
 }
+
+/** 900s long-form ceiling at ~6s per scene. */
+export const MAX_SCENES = 150;

@@ -26,7 +26,7 @@ import {
   type VideoRoutingMode,
 } from './smart-video-router.ts';
 import {
-  runOrchestrationReasoning,
+  runBatchedOrchestration,
   generateSceneImageAsset,
   generateSceneVideoClip,
   generateVoiceoverNarration,
@@ -34,10 +34,11 @@ import {
   generateViralProductionPlan,
   type GeneratedStoryboardPayload,
 } from './provider-registry.ts';
+import { MAX_SCENES } from './scene-planner.ts';
 import { buildDeterministicViralMetadata, cuesToSrt, type ViralMetadata } from './viral-metadata.ts';
 import { type ViralPlan } from './viral-planner.ts';
 import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
-import { persistSceneImageToR2 } from './crypto-and-storage.ts';
+import { persistSceneImageToR2, uploadMediaBufferToR2 } from './crypto-and-storage.ts';
 import type { CreditOperationType } from './credit-ledger.ts';
 import {
   assertProjectQualityGate,
@@ -616,7 +617,7 @@ function stageIndexOf(stage: string): number {
 }
 
 function plannedSceneCount(plan: ScenePlanAllocation): number {
-  return Math.min(plan.sceneCount, 25);
+  return Math.min(plan.sceneCount, MAX_SCENES);
 }
 
 async function loadProjectJobs(projectId: number): Promise<Array<typeof generationJobs.$inferSelect>> {
@@ -1169,9 +1170,9 @@ function buildSceneDrafts(params: {
 }
 
 async function handleCreativeBrief(ctx: StageContext): Promise<StageHandlerResult> {
-  const sceneCountToGenerate = Math.min(ctx.plan.sceneCount, 12);
+  const sceneCountToGenerate = Math.min(ctx.plan.sceneCount, MAX_SCENES);
   const [orchestration, viralPlanResult] = await Promise.all([
-    runOrchestrationReasoning({
+    runBatchedOrchestration({
       title: ctx.input.title,
       prompt: ctx.input.prompt,
       formatType: ctx.input.formatType,
@@ -1897,6 +1898,19 @@ async function handleVoiceoverGeneration(ctx: StageContext): Promise<StageHandle
   };
 }
 
+/** Returns the R2 URL, or the provider URL if the copy fails so the render can still try it. */
+async function persistClipToR2(url: string, objectKey: string): Promise<string> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+    if (!res.ok) return url;
+    const body = Buffer.from(await res.arrayBuffer());
+    const up = await uploadMediaBufferToR2({ objectKey, body, contentType: 'video/mp4', expiresInSec: 7 * 24 * 3600 });
+    return up.uploadedToR2 ? up.signedUrl : url;
+  } catch {
+    return url;
+  }
+}
+
 async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResult> {
   const stage5 = await getStageOutput<Stage5Output>(ctx, 'asset_generation');
   const smartMixPlan = stage5.smartMixPlan;
@@ -2011,6 +2025,14 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
             convertImagesToVideos: ctx.input.convertImagesToVideos !== false,
           });
           const clipCost = costForProvider(vidRes.providerUsed);
+
+          // AI provider links are temporary, so copy the MP4 to R2 before saving it.
+          if (vidRes.videoUrl?.startsWith('https://') && !vidRes.providerUsed.includes('pexels')) {
+            vidRes.videoUrl = await persistClipToR2(
+              vidRes.videoUrl,
+              `projects/${ctx.projectId}/clips/scene_${String(scene.sceneNumber).padStart(2, '0')}_clip.mp4`
+            );
+          }
 
           await db
             .update(scenes)
@@ -2654,7 +2676,7 @@ async function executeStageJob(
     formatType: project.formatType as 'short_form' | 'long_form',
     qualityTier: project.qualityTier as ProductionRunInput['qualityTier'],
   });
-  const totalScenes = Math.min(plan.sceneCount, 25);
+  const totalScenes = Math.min(plan.sceneCount, MAX_SCENES);
   const stageIndex = PIPELINE_STAGE_ORDER.indexOf(stage);
   const sceneStage = SCENE_STAGES.has(stage);
 

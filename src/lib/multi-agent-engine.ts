@@ -22,13 +22,14 @@ import {
   type VideoRoutingMode,
 } from './smart-video-router.ts';
 import {
-  runOrchestrationReasoning,
+  runBatchedOrchestration,
   generateSceneImageAsset,
   generateSceneVideoClip,
   generateVoiceoverNarration,
   getStudioReferenceImage,
   generateViralProductionPlan,
 } from './provider-registry.ts';
+import { MAX_SCENES } from './scene-planner.ts';
 import { buildDeterministicViralMetadata, cuesToSrt } from './viral-metadata.ts';
 import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
 import { persistSceneImageToR2 } from './crypto-and-storage.ts';
@@ -104,9 +105,9 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     .returning();
 
   // Bound LLM scene descriptions up to 12 scenes so 60s (10-scene) videos get bespoke narration for every scene
-  const keyScenesToPrompt = Math.min(plan.sceneCount, 12);
+  const keyScenesToPrompt = Math.min(plan.sceneCount, MAX_SCENES);
   const [orchestration, viralPlanResult] = await Promise.all([
-    runOrchestrationReasoning({
+    runBatchedOrchestration({
       title: input.title,
       prompt: input.prompt,
       formatType: input.formatType,
@@ -245,7 +246,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     input.title.toLowerCase().includes('storyframe') && plan.sceneCount === 10;
 
   // Build base scene blueprints (up to 25 interactive scenes in DB so UI timeline is fast and responsive)
-  const maxDbScenes = Math.min(plan.sceneCount, 25);
+  const maxDbScenes = Math.min(plan.sceneCount, MAX_SCENES);
   const sceneDrafts = Array.from({ length: maxDbScenes }, (_, idx) => {
     const planSlot = plan.scenes[idx];
     const templateScene = payload.scenes[idx % payload.scenes.length];

@@ -29,6 +29,8 @@ export interface CompilerCaptionCue {
   text: string;
 }
 
+import { MAX_SCENES } from './scene-planner.ts';
+
 export interface CompilerSceneInput {
   sceneNumber: number;
   title: string;
@@ -460,6 +462,7 @@ export interface TimelineSubtitleSegment {
   sceneDurationSec: number;
   narrationText: string;
   captionCues?: CompilerCaptionCue[] | null;
+  textOverlay?: string;
 }
 
 function emitAssPhraseEvents(params: {
@@ -627,6 +630,26 @@ export function buildAssSubtitlesDocument(params: {
   };
 }
 
+function assTime(sec: number): string {
+  const cs = Math.round(sec * 100);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${Math.floor(cs / 360000)}:${p(Math.floor(cs / 6000) % 60)}:${p(Math.floor(cs / 100) % 60)}.${p(cs % 100)}`;
+}
+
+export function buildHookOverlayEvents(
+  _width: number,
+  _height: number,
+  segments: TimelineSubtitleSegment[]
+): string[] {
+  return segments.flatMap((seg) => {
+    const text = (seg.textOverlay || '').replace(/[{}\\\r\n]+/g, ' ').trim().toUpperCase();
+    // "BEAT 07" is a placeholder label, not viewer-facing copy.
+    if (!text || /^BEAT \d+$/.test(text)) return [];
+    const end = seg.sceneStartSec + Math.min(2.5, seg.sceneDurationSec - 0.1);
+    return [`Dialogue: 1,${assTime(seg.sceneStartSec)},${assTime(end)},Hook,,0,0,0,,{\\fad(80,120)}${text}`];
+  });
+}
+
 function escapeFFmpegFilterPath(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
 }
@@ -651,7 +674,7 @@ export async function runPostRenderQaCheck(
   const { stdout } = await execFileAsync(
     'ffprobe',
     ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
-    { timeout: 15000 }
+    { timeout: Math.round(Math.max(15000, expectedMinDurationSec * 500)) }
   );
   const parsed = JSON.parse(stdout || '{}');
   const streams: Array<{
@@ -707,7 +730,7 @@ export async function runPostRenderQaCheck(
       'null',
       '-',
     ],
-    { timeout: 15000 }
+    { timeout: Math.round(Math.max(15000, expectedMinDurationSec * 500)) }
   ).catch(() => ({ stderr: '', stdout: '' }));
 
   const maxVolMatch = audioAuditOut.match(/max_volume:\s*([-\d.]+)\s*dB/i);
@@ -731,7 +754,7 @@ export async function runPostRenderQaCheck(
       'null',
       '-',
     ],
-    { timeout: 20000 }
+    { timeout: Math.round(Math.max(20000, expectedMinDurationSec * 500)) }
   ).catch(() => ({ stderr: '', stdout: '' }));
   const nearStaticScenesCount = (freezeAuditOut.match(/lavfi\.freezedetect\.freeze_start/g) || []).length;
 
@@ -841,7 +864,7 @@ export async function compileRealMp4MasterFromScenes(params: {
   const aspectRatio = params.aspectRatio || '9:16';
   const inputScenes =
     params.scenes.length > 0
-      ? params.scenes.slice(0, 20)
+      ? params.scenes.slice(0, MAX_SCENES)
       : [
           {
             sceneNumber: 1,
@@ -873,7 +896,9 @@ export async function compileRealMp4MasterFromScenes(params: {
 
   try {
     const hasTransitions = inputScenes.length > 1;
-    const crossfadeSec = 0.25;
+    // Long videos use hard cuts and the concat demuxer: an xfade graph with 150 inputs is too heavy.
+    const useHardCuts = inputScenes.length > 20;
+    const crossfadeSec = useHardCuts ? 0 : 0.25;
     const voiceDelaySec = 0.08; // Guarantees crossfade tail overlaps pure silence & aligns clean fade-in
 
     const segmentSpecs: Array<{
@@ -884,6 +909,7 @@ export async function compileRealMp4MasterFromScenes(params: {
       narrationText: string;
       audioCue: string;
       captionCues?: CompilerCaptionCue[] | null;
+      textOverlay?: string;
     }> = new Array(inputScenes.length);
 
     const renderSingleSegment = async (i: number) => {
@@ -1087,6 +1113,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         narrationText: sanitizeNarrationForTts(sc.narrationText || ''),
         audioCue: sc.audioCue || '',
         captionCues: sc.captionCues || null,
+        textOverlay: sc.textOverlay,
       };
     };
 
@@ -1111,6 +1138,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         sceneDurationSec: seg.dur,
         narrationText: seg.narrationText,
         captionCues: seg.captionCues,
+        textOverlay: seg.textOverlay,
       });
       timelineCursor = sceneStartSec + seg.dur;
     }
@@ -1127,8 +1155,15 @@ export async function compileRealMp4MasterFromScenes(params: {
       captionStyle,
     });
     const assPath = path.join(tmpDir, 'subtitles.ass');
-    if (shouldBurnSubtitles && dialogueCount > 0) {
-      await fs.writeFile(assPath, assContent, 'utf8');
+    // Hook / re-hook text is burned in even when spoken-word subtitles are off.
+    const hooks = buildHookOverlayEvents(width, height, timelineSegments);
+    const captioned = shouldBurnSubtitles && dialogueCount > 0;
+    const burnAss = captioned || hooks.length > 0;
+    if (burnAss) {
+      const base = captioned ? assContent : assContent.split('\n').filter((l) => !l.startsWith('Dialogue:')).join('\n');
+      const hookStyle = `Style: Hook,Liberation Sans,${Math.round(Math.min(width, height) * 0.09)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0,0,1,5,2,8,60,60,${Math.round(height * 0.13)},1`;
+      const withStyle = base.replace('\n\n[Events]', `\n${hookStyle}\n\n[Events]`);
+      await fs.writeFile(assPath, `${withStyle.trimEnd()}\n${hooks.join('\n')}\n`, 'utf8');
     }
 
     // 5. Optional Ambient / Cinematic / Lo-Fi / Sci-Fi Music & Transition SFX Bed ducked -20dB under narration
@@ -1157,16 +1192,20 @@ export async function compileRealMp4MasterFromScenes(params: {
     const masterPath = path.join(tmpDir, 'master_compiled.mp4');
     const finalArgs: string[] = ['-y', '-hide_banner', '-loglevel', 'error'];
 
-    for (const seg of segmentSpecs) {
-      finalArgs.push('-i', seg.path);
+    if (useHardCuts) {
+      const listPath = path.join(tmpDir, 'segments.txt');
+      await fs.writeFile(listPath, segmentSpecs.map((s) => `file '${s.path}'`).join('\n'), 'utf8');
+      finalArgs.push('-f', 'concat', '-safe', '0', '-i', listPath);
+    } else {
+      for (const seg of segmentSpecs) finalArgs.push('-i', seg.path);
     }
-    const musicInputIdx = segmentSpecs.length;
+    const musicInputIdx = useHardCuts ? 1 : segmentSpecs.length;
     if (enableMusicBed) {
       finalArgs.push('-i', musicBedPath);
     }
 
     const filterParts: string[] = [];
-    for (let i = 0; i < segmentSpecs.length; i++) {
+    for (let i = 0; i < (useHardCuts ? 1 : segmentSpecs.length); i++) {
       // Keep a constant frame rate after setpts so xfade accepts the stream on FFmpeg 7.0.2+.
       filterParts.push(`[${i}:v]setpts=PTS-STARTPTS,fps=${fps}[v${i}]`);
       filterParts.push(`[${i}:a]asetpts=PTS-STARTPTS[a${i}]`);
@@ -1175,7 +1214,7 @@ export async function compileRealMp4MasterFromScenes(params: {
     let currentVLabel = '[v0]';
     let currentALabel = '[a0]';
 
-    if (segmentSpecs.length > 1) {
+    if (!useHardCuts && segmentSpecs.length > 1) {
       let runningDuration = segmentSpecs[0].dur;
       for (let i = 1; i < segmentSpecs.length; i++) {
         const offset = Number(Math.max(0.1, runningDuration - crossfadeSec).toFixed(3));
@@ -1196,7 +1235,7 @@ export async function compileRealMp4MasterFromScenes(params: {
     // Subtle dip-to-black tail + optional burned-in ASS subtitles on master video stream
     const tailFadeOutStart = Math.max(0.2, Number((masterDurationSec - 0.3).toFixed(3)));
     const assClause =
-      shouldBurnSubtitles && dialogueCount > 0
+      burnAss
         ? `,ass='${escapeFFmpegFilterPath(assPath)}'`
         : '';
     filterParts.push(
@@ -1242,7 +1281,7 @@ export async function compileRealMp4MasterFromScenes(params: {
       '-crf',
       '21',
       '-preset',
-      'medium',
+      useHardCuts ? 'veryfast' : 'medium',
       '-use_editlist',
       '0',
       '-movflags',
@@ -1261,7 +1300,7 @@ export async function compileRealMp4MasterFromScenes(params: {
       masterPath
     );
 
-    await execFileAsync('ffmpeg', finalArgs, { timeout: 90000 });
+    await execFileAsync('ffmpeg', finalArgs, { timeout: Math.round(Math.max(90000, masterDurationSec * 2000)) });
 
     const qaReport = await runPostRenderQaCheck(masterPath, masterDurationSec * 0.85);
     const mp4Buffer = await fs.readFile(masterPath);
