@@ -13,6 +13,7 @@
     "build": "rm -rf .next && NODE_ENV=production NODE_OPTIONS=--max-old-space-size=1536 next build && node scripts/prepare-standalone.mjs",
     "start": "PORT=${PORT:-8080} HOSTNAME=0.0.0.0 NODE_ENV=production node .next/standalone/server.js",
     "lint": "eslint .",
+    "check:no-google-fonts": "node scripts/check-no-google-fonts.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:e2e": "playwright test",
     "verify:standalone": "node scripts/verify-standalone-startup.mjs",
