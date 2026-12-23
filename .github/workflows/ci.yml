@@ -7,6 +7,15 @@ on:
     # Run every Monday at 04:17 UTC so the version checks run without a new push.
     - cron: '17 4 * * 1'
 
+# The workflow only reads the repository. No other token access is needed.
+permissions:
+  contents: read
+
+# A new run on the same branch cancels the older run on that branch.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-26.04
