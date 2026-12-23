@@ -49,7 +49,7 @@ test('publishing Requeue button calls the requeue handler on click', () => {
 
   const button = findButton(card);
   assert.ok(button);
-  assert.equal(button.props.children, 'Requeue');
+  assert.equal(button.props.children, 'Requeue & Retry Now');
   button.props.onClick?.();
   assert.equal(requeueCalls, 1);
 });
@@ -83,7 +83,7 @@ test('blocked YouTube OAuth card shows Reconnect YouTube action', () => {
   const reconnectButton = findButton(busyCard, 'Opening YouTube...');
   assert.ok(reconnectButton);
   assert.equal(reconnectButton.props.disabled, true);
-  assert.ok(findButton(busyCard, 'Requeue'));
+  assert.ok(findButton(busyCard, 'Requeue & Retry Now'));
 
   const readyCard = PublishingJobCard({
     job: blockedJob,
@@ -91,7 +91,7 @@ test('blocked YouTube OAuth card shows Reconnect YouTube action', () => {
     onRequeue: () => {},
     onReconnect,
   });
-  const readyButton = findButton(readyCard, 'Reconnect YouTube');
+  const readyButton = findButton(readyCard, 'Reconnect YouTube & Refresh Token');
   assert.ok(readyButton);
   readyButton.props.onClick?.();
   assert.equal(reconnectCalls, 1);
