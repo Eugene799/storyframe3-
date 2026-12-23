@@ -31,6 +31,7 @@ import {
   type CaptionStylePreset,
   type VoiceEnergyLevel,
 } from '@/src/lib/production-presets.ts';
+import { analyzeScriptRetention } from '@/src/lib/retention-and-publish-diagnostics.ts';
 
 export interface SceneItem {
   id: number;
@@ -72,6 +73,15 @@ export interface SceneRegenerateOptions {
 export interface EditorExportRenderOptions {
   captionStyle: CaptionStylePreset;
   audioBedPreset: AudioBedPreset;
+  aspectRatio?: '9:16' | '16:9' | '1:1';
+}
+
+export interface SceneVisualVariant {
+  id: string;
+  label: string;
+  imageUrl: string;
+  providerUsed: string;
+  seed: number;
 }
 
 function formatBlockerMessage(message: string, sceneNumber: number | null): string {
@@ -101,6 +111,7 @@ interface VideoEditorProps {
   onUpdateScene: (sceneId: number, updates: Record<string, unknown>) => Promise<void>;
   onSplitScene: (sceneId: number) => Promise<void>;
   onRegenerateScene: (sceneId: number, options?: SceneRegenerateOptions) => Promise<void>;
+  onGenerateVariants?: (sceneId: number, imagePrompt?: string) => Promise<SceneVisualVariant[]>;
   onReorderScenes: (orderedIds: number[]) => Promise<void>;
   onExportRender: (options?: EditorExportRenderOptions) => Promise<void>;
   qualityGate: QualityGateReport | null;
@@ -114,6 +125,7 @@ export default function VideoEditorCanvas({
   onUpdateScene,
   onSplitScene,
   onRegenerateScene,
+  onGenerateVariants,
   onReorderScenes,
   onExportRender,
   qualityGate,
@@ -152,6 +164,20 @@ export default function VideoEditorCanvas({
   );
   const [audioBedPreset, setAudioBedPreset] = useState<AudioBedPreset>(() =>
     normalizeAudioBedPreset(savedRenderPrefs?.audioBedPreset)
+  );
+  const [sceneVariants, setSceneVariants] = useState<SceneVisualVariant[]>([]);
+  const [loadingVariants, setLoadingVariants] = useState(false);
+  const [repurposingFormat, setRepurposingFormat] = useState<string | null>(null);
+
+  const retentionReport = React.useMemo(
+    () =>
+      analyzeScriptRetention({
+        title: project.title,
+        scenes: sortedScenes,
+        targetDurationSec: project.targetDurationSec,
+        aspectRatio: project.aspectRatio,
+      }),
+    [project.title, project.targetDurationSec, project.aspectRatio, sortedScenes]
   );
   const [editTitle, setEditTitle] = useState(selectedScene?.title || '');
   const [editVisualDescription, setEditVisualDescription] = useState(selectedScene?.visualDescription || '');
@@ -825,6 +851,36 @@ export default function VideoEditorCanvas({
               ))}
             </select>
           </label>
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            <span
+              className="px-2 py-1 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-emerald-300"
+              title={retentionReport.recommendations[0]}
+            >
+              Retention {retentionReport.overallScore}/100 · Hook {retentionReport.hookScore}
+            </span>
+            {(['16:9', '9:16', '1:1'] as const)
+              .filter((r) => r !== project.aspectRatio)
+              .map((ratio) => (
+                <button
+                  key={ratio}
+                  type="button"
+                  disabled={repurposingFormat !== null || (qualityGate !== null && !qualityGate.passed)}
+                  onClick={async () => {
+                    setRepurposingFormat(ratio);
+                    setStatusMessage(`Repurposing master MP4 into ${ratio} with reframed captions...`);
+                    try {
+                      await onExportRender({ captionStyle, audioBedPreset, aspectRatio: ratio });
+                      setStatusMessage(`Repurposed ${ratio} MP4 master exported cleanly.`);
+                    } finally {
+                      setRepurposingFormat(null);
+                    }
+                  }}
+                  className="px-2 py-1 rounded bg-slate-900 border border-slate-700 hover:border-amber-500/50 text-[11px] font-semibold text-slate-200 hover:text-amber-200 disabled:opacity-40 cursor-pointer"
+                >
+                  {repurposingFormat === ratio ? `Compiling ${ratio}...` : `Repurpose ${ratio}`}
+                </button>
+              ))}
+          </div>
         </div>
       </div>
 
@@ -1110,6 +1166,27 @@ export default function VideoEditorCanvas({
                       <Volume2 className="w-3 h-3 text-sky-400" />
                       Re-Voice
                     </button>
+                    {onGenerateVariants && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setLoadingVariants(true);
+                          setStatusMessage(`Generating 3 alternate frames for Scene ${selectedScene.sceneNumber}...`);
+                          try {
+                            const variants = await onGenerateVariants(selectedScene.id);
+                            setSceneVariants(variants);
+                            setStatusMessage(`3 alternate frames ready for Scene ${selectedScene.sceneNumber} — click your favorite to lock it in.`);
+                          } finally {
+                            setLoadingVariants(false);
+                          }
+                        }}
+                        disabled={loadingVariants || busySceneId === selectedScene.id}
+                        className="px-2 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-500/30 rounded flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Sparkles className={`w-3 h-3 text-amber-400 ${loadingVariants ? 'animate-spin' : ''}`} />
+                        {loadingVariants ? 'Generating 3...' : '3 Variants'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={async () => {
@@ -1131,6 +1208,54 @@ export default function VideoEditorCanvas({
                     </button>
                   </div>
                 </div>
+
+                {sceneVariants.length > 0 && (
+                  <div className="rounded border border-amber-500/30 bg-slate-950/80 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-amber-300">
+                        Pick Your Favorite Frame for Scene #{selectedScene.sceneNumber}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSceneVariants([])}
+                        className="text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {sceneVariants.map((variant) => (
+                        <button
+                          key={variant.id}
+                          type="button"
+                          disabled={busySceneId === selectedScene.id}
+                          onClick={async () => {
+                            setBusySceneId(selectedScene.id);
+                            try {
+                              await onUpdateScene(selectedScene.id, { imageUrl: variant.imageUrl });
+                              setSceneVariants([]);
+                              setStatusMessage(`Locked ${variant.label} onto Scene ${selectedScene.sceneNumber}.`);
+                            } finally {
+                              setBusySceneId(null);
+                            }
+                          }}
+                          className="overflow-hidden rounded border border-slate-700 hover:border-amber-400 text-left cursor-pointer"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={variant.imageUrl}
+                            alt={variant.label}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-20 object-cover"
+                          />
+                          <div className="px-1.5 py-1 bg-slate-900 text-[10px] font-medium text-slate-200 truncate">
+                            {variant.label}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block text-xs text-slate-300">
@@ -1254,6 +1379,42 @@ export default function VideoEditorCanvas({
                     className="mt-1 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-slate-100 text-xs leading-relaxed"
                   />
                 </label>
+
+                {selectedScene.sceneNumber === 1 && retentionReport.alternateHooks.length > 0 && (
+                  <div className="rounded border border-slate-800 bg-slate-950/75 p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-amber-300">
+                        Alternate 3-Second Hooks (Click to Swap &amp; Re-Voice)
+                      </span>
+                      <span className="font-mono text-slate-400">Hook {retentionReport.hookScore}/100</span>
+                    </div>
+                    {retentionReport.alternateHooks.map((hook) => (
+                      <button
+                        key={hook.id}
+                        type="button"
+                        disabled={busySceneId === selectedScene.id}
+                        onClick={async () => {
+                          setEditNarration(hook.text);
+                          setBusySceneId(selectedScene.id);
+                          setStatusMessage(`Applying ${hook.label} and re-voicing Scene 1...`);
+                          try {
+                            await onRegenerateScene(selectedScene.id, {
+                              regenerateMode: 'voice_only',
+                              narrationText: hook.text,
+                            });
+                            setStatusMessage(`${hook.label} applied and re-voiced on Scene 1.`);
+                          } finally {
+                            setBusySceneId(null);
+                          }
+                        }}
+                        className="w-full text-left rounded border border-slate-800 bg-slate-900/90 hover:border-amber-500/40 px-2.5 py-1.5 text-[11px] transition-colors cursor-pointer"
+                      >
+                        <span className="font-bold text-amber-300 mr-1.5">{hook.label}:</span>
+                        <span className="text-slate-200">{hook.text}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <div className="text-xs text-slate-400 bg-slate-950/70 p-2.5 rounded border border-slate-800/80">
                   <span className="text-slate-300 font-medium">Agent 9 QA Audit:</span>{' '}

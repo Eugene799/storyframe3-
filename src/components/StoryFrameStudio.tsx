@@ -546,8 +546,16 @@ export default function StoryFrameStudio() {
             setProfile(null);
             return;
           }
+          const contentType = res.headers.get('content-type') || '';
+          if (!res.ok || !contentType.includes('application/json')) {
+            if (attempt < 2) {
+              await new Promise((r) => window.setTimeout(r, 900));
+              continue;
+            }
+            return;
+          }
           const data = await res.json();
-          if (res.ok && data.profile) {
+          if (data?.profile) {
             const loadedProjects: ProjectRecord[] = Array.isArray(data.projects) ? data.projects : [];
             setProfile(data.profile);
             setProjects(loadedProjects);
@@ -580,7 +588,9 @@ export default function StoryFrameStudio() {
             return;
           }
         } catch (err) {
-          console.error('Error loading studio workspace:', err);
+          if (attempt === 2) {
+            console.error('Error loading studio workspace:', err);
+          }
         }
         if (attempt < 2) {
           await new Promise((r) => window.setTimeout(r, 900));
@@ -3431,6 +3441,30 @@ export default function StoryFrameStudio() {
                   });
                   await fetchStudioWorkspace(idToken);
                 }}
+                onGenerateVariants={async (sceneId, imagePrompt) => {
+                  const res = await fetch('/api/scenes', {
+                    method: 'PATCH',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${idToken}`,
+                    },
+                    body: JSON.stringify({
+                      action: 'generate_variants',
+                      sceneId,
+                      aspectRatio: activeProject.aspectRatio,
+                      ...(imagePrompt ? { imagePrompt } : {}),
+                    }),
+                  });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) {
+                    setActionBanner({
+                      type: 'error',
+                      message: data.error || 'Could not generate 3 visual variants.',
+                    });
+                    return [];
+                  }
+                  return Array.isArray(data.variants) ? data.variants : [];
+                }}
                 onReorderScenes={async (orderedSceneIds) => {
                   await fetch('/api/scenes', {
                     method: 'PATCH',
@@ -5004,6 +5038,8 @@ export default function StoryFrameStudio() {
                       refreshWorkspace={fetchStudioWorkspace}
                       reconnecting={isConnectingYoutubeOAuth}
                       onReconnect={handleConnectYouTubeOAuth}
+                      onOpenEditor={() => setActiveTab('video_editor')}
+                      onOpenProviders={() => setActiveTab('settings_providers')}
                     />
                   </div>
                 </div>

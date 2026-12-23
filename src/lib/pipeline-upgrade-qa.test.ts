@@ -52,6 +52,22 @@ import {
   normalizeSceneAudioControl,
 } from './production-presets.ts';
 import { buildAutopilotProductionSpec } from './autopilot-engine.ts';
+import {
+  buildNextEpisodeDraft,
+  extractStudioLibraryFromBrandKit,
+  injectCastLockIntoPrompt,
+  normalizeChannelPresetBundle,
+  normalizeCharacterCastCard,
+} from './studio-cast-and-presets.ts';
+import {
+  analyzeScriptRetention,
+  diagnosePublishingJobFailure,
+} from './retention-and-publish-diagnostics.ts';
+import {
+  buildSrtFromScenes,
+  buildZipArchive,
+  burnThumbnailCoverJpg,
+} from './zip-and-thumbnail-kit.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -1185,4 +1201,134 @@ test('9. Production presets: caption styles, explicit Ken Burns directions, hybr
     if (prevEleven !== undefined) process.env.ELEVENLABS_API_KEY = prevEleven;
   }
 });
+
+test('10. Character Cast Cards, Next Episode chaining, Channel Presets, Retention/Hook swaps, Publishing Diagnostics, Burned Cover JPG, and ZIP Kit', async () => {
+  // 1) Character Cast Card normalization, prompt lock injection, and Episode N+1 chaining
+  const card = normalizeCharacterCastCard({
+    name: 'Mara',
+    role: 'Deep-Space Explorer',
+    outfitLock: 'weathered ochre-yellow spacesuit with black chest harness and round matte-dark visor helmet',
+    worldSetting: 'misty basalt crater with glowing cyan beacon towers',
+    colorGrade: 'cinematic teal dusk and warm amber rim lighting',
+  });
+  assert.ok(card);
+  assert.equal(card.name, 'Mara');
+
+  const lockedPrompt = injectCastLockIntoPrompt('She approaches the pulsing beacon ridge.', card, 2);
+  assert.ok(lockedPrompt.includes('Episode 2 continuation featuring Mara'));
+  assert.ok(lockedPrompt.includes('weathered ochre-yellow spacesuit'));
+  assert.equal(injectCastLockIntoPrompt('Standalone scene prompt.', null), 'Standalone scene prompt.');
+
+  const nextEp = buildNextEpisodeDraft({
+    previousProjectId: 42,
+    previousTitle: 'Signal Across the Basalt Crater',
+    previousPrompt: 'Mara discovers the buried cyan signal tower.',
+    previousLastNarration: 'The tower gate slides open into an endless glowing cavern.',
+    existingCard: card,
+  });
+  assert.equal(nextEp.episodeNumber, 2);
+  assert.ok(nextEp.nextTitle.includes('Episode 2'));
+  assert.ok(nextEp.nextPrompt.includes('Mara'));
+  assert.ok(nextEp.nextPrompt.includes('weathered ochre-yellow spacesuit'));
+
+  // 2) Channel Preset normalization & brandKit extraction
+  const preset = normalizeChannelPresetBundle({
+    name: 'Sci-Fi Shorts Master',
+    formatMode: 'short_form',
+    aspectOverride: '9:16',
+    sceneMotionMode: 'hybrid_hero',
+    captionStyle: 'kinetic_word_highlight',
+    audioBedPreset: 'sci_fi_tension',
+    characterCardId: card.id,
+  });
+  assert.ok(preset);
+  const extracted = extractStudioLibraryFromBrandKit({
+    characterCastLibrary: [card],
+    channelPresets: [preset],
+  });
+  assert.equal(extracted.characterCastLibrary.length, 1);
+  assert.equal(extracted.channelPresets.length, 1);
+  assert.equal(extracted.channelPresets[0].captionStyle, 'kinetic_word_highlight');
+
+  // 3) Retention Scorecard + 3 Alternate Hook Swaps
+  const retention = analyzeScriptRetention({
+    title: 'Signal Across the Basalt Crater',
+    targetDurationSec: 30,
+    aspectRatio: '9:16',
+    scenes: [
+      {
+        sceneNumber: 1,
+        narrationText: 'Mara hears an impossible warning pulse beneath the dark crater floor.',
+        durationSec: 5,
+        imageUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
+        cameraMovement: 'Slow Dolly In',
+      },
+      {
+        sceneNumber: 2,
+        narrationText: 'Every step forward shakes loose silver dust from the ancient ridge.',
+        durationSec: 5,
+        imageUrl: '/assets/images/scene_oceanic_observatory_1796698006023.jpg',
+        cameraMovement: 'Pan Left to Right',
+      },
+    ],
+  });
+  assert.ok(retention.overallScore >= 75 && retention.overallScore <= 100);
+  assert.equal(retention.alternateHooks.length, 3);
+  assert.ok(retention.alternateHooks[0].text.includes('Mara'));
+
+  // 4) Publishing failure auto-diagnostics
+  const oauthDiag = diagnosePublishingJobFailure({
+    platform: 'YouTube Shorts',
+    status: 'blocked_oauth',
+    errorMessage: '401 invalid_grant token expired',
+  });
+  assert.equal(oauthDiag?.category, 'oauth_expired');
+  assert.equal(oauthDiag?.fixAction, 'reconnect_youtube');
+
+  const gateDiag = diagnosePublishingJobFailure({
+    platform: 'TikTok',
+    status: 'failed',
+    errorMessage: 'Blocked by quality gate: Scene #2 missing image',
+  });
+  assert.equal(gateDiag?.category, 'quality_gate');
+  assert.equal(gateDiag?.fixAction, 'open_editor');
+
+  // 5) Real FFmpeg burned click-ready thumbnail cover JPG + SRT + standard ZIP archive verification
+  const heroSrc = path.join(
+    process.cwd(),
+    'public',
+    'assets',
+    'images',
+    'scene_cyberpunk_laboratory_1796698003884.jpg'
+  );
+  const coverJpg = await burnThumbnailCoverJpg({
+    sourceImagePath: heroSrc,
+    titleText: 'THE SIGNAL AWOKE',
+    badgeText: 'EPISODE 1',
+    aspectRatio: '16:9',
+  });
+  assert.ok(coverJpg.byteLength > 8000, `Expected real JPEG cover > 8KB, got ${coverJpg.byteLength}`);
+  assert.equal(coverJpg[0], 0xff);
+  assert.equal(coverJpg[1], 0xd8);
+
+  const srt = buildSrtFromScenes([
+    { sceneNumber: 1, narrationText: 'Mara crosses the crater ridge.', durationSec: 4 },
+    { sceneNumber: 2, narrationText: 'A cyan beacon answers from the mist.', durationSec: 5 },
+  ]);
+  assert.ok(srt.includes('00:00:00,080 -->'));
+  assert.ok(srt.includes('Mara crosses the crater ridge.'));
+
+  const zipBuf = buildZipArchive([
+    { name: 'thumbnail_cover.jpg', data: coverJpg },
+    { name: 'captions.srt', data: Buffer.from(srt, 'utf8') },
+    { name: 'publishing_metadata.txt', data: Buffer.from('Title A: The Signal Awoke\n', 'utf8') },
+  ]);
+  // Verify ZIP local header signature PK\x03\x04 and EOCD signature PK\x05\x06
+  assert.equal(zipBuf.readUInt32LE(0), 0x04034b50);
+  assert.equal(zipBuf.readUInt32LE(zipBuf.length - 22), 0x06054b50);
+  assert.ok(zipBuf.includes(Buffer.from('thumbnail_cover.jpg')));
+  assert.ok(zipBuf.includes(Buffer.from('captions.srt')));
+  assert.ok(zipBuf.includes(Buffer.from('publishing_metadata.txt')));
+});
+
 

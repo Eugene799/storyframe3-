@@ -105,6 +105,71 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ updatedFirst, createdSecond });
     }
 
+    if (action === 'generate_variants') {
+      enforceRateLimit({
+        userUid: decoded.uid,
+        bucket: 'scene_variants',
+        maxRequests: 10,
+        windowMs: 60_000,
+        label: 'scene visual variant picker',
+      });
+
+      const [parentProject] = await db
+        .select({ aspectRatio: projects.aspectRatio })
+        .from(projects)
+        .where(eq(projects.id, existingScene.projectId))
+        .limit(1);
+
+      const aspectRatio = String(body.aspectRatio || parentProject?.aspectRatio || '9:16');
+      const basePrompt = String(body.imagePrompt || existingScene.imagePrompt || existingScene.visualDescription).trim();
+      const variantAngles = [
+        'cinematic primary framing, balanced depth of field',
+        'dramatic low-angle cinematic framing, heightened atmosphere',
+        'intimate medium-wide framing with crisp rim lighting',
+      ];
+      const baseSeed = Math.floor(Math.random() * 2000000000) + 101;
+      const excludeList = existingScene.imageUrl ? [existingScene.imageUrl] : [];
+
+      const generated = await Promise.all(
+        variantAngles.map(async (angleHint, idx) => {
+          const seed = baseSeed + idx * 7919;
+          const imgRes = await generateSceneImageAsset({
+            prompt: `${basePrompt}, ${angleHint}`,
+            aspectRatio,
+            fallbackIndex: existingScene.sceneNumber + idx + 1,
+            seed,
+            excludeUrls: excludeList,
+          });
+          let mediaUrl = imgRes.imageUrl;
+          if (!imgRes.isFallback) {
+            try {
+              const persisted = await persistSceneImageToR2({
+                imageUrl: imgRes.imageUrl,
+                objectKeyPrefix: `projects/${existingScene.projectId}/scenes/scene_${String(existingScene.sceneNumber).padStart(2, '0')}_var${idx + 1}_${Date.now()}`,
+              });
+              mediaUrl = persisted.mediaUrl;
+            } catch {
+              // keep generated URL
+            }
+          }
+          return {
+            id: `var_${idx + 1}_${seed}`,
+            label: idx === 0 ? 'Variant A · Balanced' : idx === 1 ? 'Variant B · Dramatic' : 'Variant C · Rim Lit',
+            imageUrl: mediaUrl,
+            providerUsed: imgRes.providerUsed,
+            isFallback: Boolean(imgRes.isFallback),
+            seed,
+          };
+        })
+      );
+
+      return NextResponse.json({
+        sceneId: existingScene.id,
+        sceneNumber: existingScene.sceneNumber,
+        variants: generated,
+      });
+    }
+
     if (action === 'regenerate_scene') {
       enforceRateLimit({
         userUid: decoded.uid,

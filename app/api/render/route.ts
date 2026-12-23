@@ -375,7 +375,7 @@ export async function POST(req: NextRequest) {
                 projectId,
                 renderProvider,
                 resolution: `${compiled.width}x${compiled.height}`,
-                aspectRatio: String(body.aspectRatio || '16:9'),
+                aspectRatio: targetAspect,
                 format: 'mp4',
                 status: 'completed',
                 progress: 100,

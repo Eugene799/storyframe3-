@@ -19,7 +19,7 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ['lucide-react'],
     devtoolSegmentExplorer: false,
-    webpackMemoryOptimizations: true,
+    webpackMemoryOptimizations: process.env.NODE_ENV === 'production',
   },
   outputFileTracingExcludes: {
     '*': [
@@ -117,9 +117,9 @@ const nextConfig: NextConfig = {
     if (dev) {
       // Avoid 11MB+ eval-source-map bundles that stall preview iframe loading over proxy
       config.devtool = false;
-      // Dev startup clears .next and HMR is disabled; disable persistent pack-file disk caching
-      // so asynchronous PackFileCacheStrategy writes cannot fail with ENOENT on 0.pack.gz.
-      config.cache = false;
+      // Use in-memory webpack caching in dev: avoids disk PackFileCacheStrategy ENOENT errors
+      // while keeping compiled server chunks & manifests stable across on-demand route compiles.
+      config.cache = { type: 'memory' };
     }
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modify—file watching is disabled to prevent flickering during agent edits.

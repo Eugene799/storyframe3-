@@ -16,6 +16,8 @@ interface PublishingLedgerProps {
   refreshWorkspace: (idToken: string) => Promise<void>;
   reconnecting?: boolean;
   onReconnect?: () => void;
+  onOpenEditor?: () => void;
+  onOpenProviders?: () => void;
 }
 
 export default function PublishingLedger({
@@ -27,14 +29,35 @@ export default function PublishingLedger({
   refreshWorkspace,
   reconnecting,
   onReconnect,
+  onOpenEditor,
+  onOpenProviders,
 }: PublishingLedgerProps) {
   const blockedYouTubeCount = countBlockedYouTubeJobs(jobs);
+  const failedCount = jobs.filter((j) => j.status === 'failed' || j.status === 'blocked_oauth').length;
   const bulkRequeuing =
     requeuingJobId !== null &&
     jobs.some((job) => job.id === requeuingJobId && isBlockedYouTubeJob(job));
 
   return (
     <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+      {failedCount > 0 && (
+        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 flex items-center justify-between gap-2">
+          <span>
+            Auto-Diagnostics: {failedCount} job(s) need attention — see exact fix actions below.
+          </span>
+          {blockedYouTubeCount > 0 && onReconnect && (
+            <button
+              type="button"
+              disabled={reconnecting}
+              onClick={onReconnect}
+              className="shrink-0 font-bold text-sky-300 hover:underline cursor-pointer"
+            >
+              {reconnecting ? 'Opening...' : 'Refresh YouTube'}
+            </button>
+          )}
+        </div>
+      )}
+
       {blockedYouTubeCount > 0 && (
         <button
           type="button"
@@ -60,6 +83,8 @@ export default function PublishingLedger({
           requeuing={requeuingJobId === job.id}
           reconnecting={reconnecting}
           onReconnect={onReconnect}
+          onOpenEditor={onOpenEditor}
+          onOpenProviders={onOpenProviders}
           onRequeue={() =>
             requeuePublishingJob({
               job,

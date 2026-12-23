@@ -1,7 +1,11 @@
 import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 
-rmSync('.next', { recursive: true, force: true });
+// Only wipe .next when stale production build artifacts exist (BUILD_ID / standalone),
+// avoiding deleting active dev manifests/chunks while a previous next-server instance exits.
+if (existsSync('.next/BUILD_ID') || existsSync('.next/standalone')) {
+  rmSync('.next', { recursive: true, force: true });
+}
 
 const next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev'], {
   stdio: 'inherit',
@@ -22,12 +26,23 @@ function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   for (const child of [next, worker]) {
-    if (!child.killed) {
+    if (!child.killed && child.exitCode === null) {
       child.kill('SIGTERM');
     }
   }
   process.exitCode = code;
-  const forceExit = setTimeout(() => process.exit(code), 1500);
+  const forceExit = setTimeout(() => {
+    for (const child of [next, worker]) {
+      if (!child.killed && child.exitCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }
+    process.exit(code);
+  }, 2000);
   forceExit.unref();
 }
 

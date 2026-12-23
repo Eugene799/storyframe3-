@@ -1,12 +1,20 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AUTOPILOT_STAGE_DEFINITIONS,
   analyzePromptReadiness,
   buildAutopilotProductionSpec,
   type AutopilotStageId,
 } from '@/src/lib/autopilot-engine.ts';
+import AutopilotCastPresetsBar, { type BatchQueueItem } from './AutopilotCastPresetsBar.tsx';
+import AutopilotFinishToolkit from './AutopilotFinishToolkit.tsx';
+import {
+  buildNextEpisodeDraft,
+  injectCastLockIntoPrompt,
+  type ChannelPresetBundle,
+  type CharacterCastCard,
+} from '@/src/lib/studio-cast-and-presets.ts';
 import type { QualityTrackId } from '@/src/lib/pricing-plans.ts';
 import type { VideoGenVisualPacing, VideoRoutingMode } from '@/src/lib/smart-video-router.ts';
 import {
@@ -173,10 +181,45 @@ export default function AutopilotStudioPanel({
 
   const [attachments, setAttachments] = useState<PromptFileAttachment[]>([]);
 
-  const composedPrompt = useMemo(
-    () => composePromptWithAttachments(prompt, attachments),
-    [prompt, attachments]
+  // Recurring Cast Library, Channel Presets, Reference Image Pin, and Batch Autopilot Queue
+  const [characterCards, setCharacterCards] = useState<CharacterCastCard[]>([]);
+  const [selectedCastId, setSelectedCastId] = useState<string | null>(null);
+  const [channelPresets, setChannelPresets] = useState<ChannelPresetBundle[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [pinnedReferenceImageUrl, setPinnedReferenceImageUrl] = useState<string | null>(null);
+  const [activeEpisodeNumber, setActiveEpisodeNumber] = useState<number | null>(null);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchItems, setBatchItems] = useState<BatchQueueItem[]>([]);
+  const [isBatchRunning, setIsBatchRunning] = useState(false);
+
+  useEffect(() => {
+    if (!idToken || !isAuthenticated) return;
+    let cancelled = false;
+    fetch('/api/studio/library', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setCharacterCards(Array.isArray(data.characterCastLibrary) ? data.characterCastLibrary : []);
+          setChannelPresets(Array.isArray(data.channelPresets) ? data.channelPresets : []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [idToken, isAuthenticated]);
+
+  const selectedCastCard = useMemo(
+    () => characterCards.find((c) => c.id === selectedCastId) || null,
+    [characterCards, selectedCastId]
   );
+
+  const composedPrompt = useMemo(() => {
+    const withFiles = composePromptWithAttachments(prompt, attachments);
+    return injectCastLockIntoPrompt(withFiles, selectedCastCard, activeEpisodeNumber);
+  }, [prompt, attachments, selectedCastCard, activeEpisodeNumber]);
 
   const effectiveTitleOverride = useMemo(
     () => titleOverride.trim() || getFirstAttachmentTitle(attachments) || undefined,
@@ -255,6 +298,214 @@ export default function AutopilotStudioPanel({
       };
     }
     setStageStates(next);
+  };
+
+  const handleSaveCastCard = async (card: Partial<CharacterCastCard>) => {
+    if (!idToken) return;
+    const res = await fetch('/api/studio/library', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ action: 'upsert_character_card', card }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      onShowBanner('error', data.error || 'Failed to save Character Cast Card.');
+      return;
+    }
+    setCharacterCards(data.characterCastLibrary || []);
+    if (data.card?.id) setSelectedCastId(data.card.id);
+    onShowBanner('success', `Saved Cast Card "${data.card?.name || card.name}" and locked for Autopilot.`);
+  };
+
+  const handleDeleteCastCard = async (cardId: string) => {
+    if (!idToken) return;
+    const res = await fetch('/api/studio/library', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ action: 'delete_character_card', cardId }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setCharacterCards(data.characterCastLibrary || []);
+      if (selectedCastId === cardId) setSelectedCastId(null);
+      onShowBanner('success', 'Removed Character Cast Card.');
+    }
+  };
+
+  const handleApplyChannelPreset = (preset: ChannelPresetBundle) => {
+    setSelectedPresetId(preset.id);
+    setFormatMode(preset.formatMode);
+    setDurationOverride(preset.durationOverride);
+    setAspectOverride(preset.aspectOverride);
+    setQualityTier(preset.qualityTier);
+    setVideoRouting(preset.videoRouting);
+    setVisualPacing(preset.visualPacing);
+    setSceneMotionMode(preset.sceneMotionMode);
+    setCaptionStyle(preset.captionStyle);
+    setAudioBedPreset(preset.audioBedPreset);
+    setCustomAiStyle(preset.customAiStyle || '');
+    setBudgetCapUsd(preset.budgetCapUsd);
+    if (preset.characterCardId && characterCards.some((c) => c.id === preset.characterCardId)) {
+      setSelectedCastId(preset.characterCardId);
+    }
+    onShowBanner('success', `Applied Channel Preset "${preset.name}".`);
+  };
+
+  const handleSaveCurrentAsPreset = async (name: string, description: string) => {
+    if (!idToken) return;
+    const res = await fetch('/api/studio/library', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        action: 'upsert_channel_preset',
+        preset: {
+          name,
+          description,
+          formatMode,
+          durationOverride,
+          aspectOverride,
+          qualityTier,
+          videoRouting,
+          visualPacing,
+          sceneMotionMode,
+          captionStyle,
+          audioBedPreset,
+          customAiStyle,
+          characterCardId: selectedCastId,
+          budgetCapUsd,
+        },
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      onShowBanner('error', data.error || 'Failed to save Channel Preset.');
+      return;
+    }
+    setChannelPresets(data.channelPresets || []);
+    if (data.preset?.id) setSelectedPresetId(data.preset.id);
+    onShowBanner('success', `Saved Channel Preset "${name}".`);
+  };
+
+  const handleDeleteChannelPreset = async (presetId: string) => {
+    if (!idToken) return;
+    const res = await fetch('/api/studio/library', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ action: 'delete_channel_preset', presetId }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setChannelPresets(data.channelPresets || []);
+      if (selectedPresetId === presetId) setSelectedPresetId(null);
+      onShowBanner('success', 'Deleted Channel Preset.');
+    }
+  };
+
+  const handleContinueAsNextEpisode = async () => {
+    if (!activeProject) return;
+    const ordered = [...activeProjectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
+    const lastNarration = ordered[ordered.length - 1]?.narrationText || '';
+    const heroImg = latestArtifact?.thumbnailUrl || ordered[0]?.imageUrl || null;
+    const draft = buildNextEpisodeDraft({
+      previousProjectId: activeProject.id,
+      previousTitle: activeProject.title,
+      previousPrompt: activeProject.description || prompt,
+      previousLastNarration: lastNarration,
+      existingCard: selectedCastCard,
+      heroThumbnailUrl: heroImg,
+    });
+    await handleSaveCastCard(draft.suggestedCastCard);
+    setActiveEpisodeNumber(draft.episodeNumber);
+    onChangeTitleOverride(draft.nextTitle);
+    onChangePrompt(draft.nextPrompt);
+    onShowBanner(
+      'success',
+      `Episode ${draft.episodeNumber} draft ready with "${draft.suggestedCastCard.name}" cast lock — press Run Autopilot whenever ready.`
+    );
+  };
+
+  const handleRunBatchQueue = async () => {
+    if (!isAuthenticated || !idToken) {
+      onShowBanner('error', 'Sign in with Google to run Batch Autopilot.');
+      onSignInRequested();
+      return;
+    }
+    setIsBatchRunning(true);
+    try {
+      const queue = [...batchItems];
+      let completedCount = 0;
+      for (let i = 0; i < queue.length; i++) {
+        const item = queue[i];
+        if (item.status === 'completed') continue;
+        queue[i] = { ...item, status: 'running', error: undefined };
+        setBatchItems([...queue]);
+
+        try {
+          const lockedPrompt = injectCastLockIntoPrompt(item.prompt, selectedCastCard, i + 1);
+          const res = await fetch('/api/studio/autopilot', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              prompt: lockedPrompt,
+              formatType: formatMode,
+              targetDurationSec: durationOverride > 0 ? durationOverride : undefined,
+              aspectRatio: aspectOverride,
+              qualityTier,
+              videoRoutingMode: videoRouting,
+              visualPacing,
+              budgetCapUsd,
+              customAiStyle: customAiStyle.trim() || undefined,
+              convertImagesToVideos: sceneMotionMode !== 'ken_burns_2x',
+              autoPublishConnected,
+              captionStyle,
+              audioBedPreset,
+              sceneMotionMode,
+              stream: false,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || `Batch item #${i + 1} failed.`);
+          }
+          queue[i] = {
+            ...item,
+            status: 'completed',
+            projectId: data.project?.id,
+            title: data.project?.title || item.prompt.slice(0, 48),
+            videoUrl: data.signedVideoUrl || data.project?.finalVideoUrl || '',
+          };
+          completedCount++;
+          setBatchItems([...queue]);
+          if (data.project?.id) onSelectProject(data.project.id);
+        } catch (itemErr) {
+          queue[i] = {
+            ...item,
+            status: 'failed',
+            error: itemErr instanceof Error ? itemErr.message : 'Batch render failed.',
+          };
+          setBatchItems([...queue]);
+        }
+      }
+      await onRefreshWorkspace();
+      onShowBanner('success', `Batch Autopilot finished: ${completedCount} video(s) compiled.`);
+    } finally {
+      setIsBatchRunning(false);
+    }
   };
 
   const handleRunAutopilot = async (e: React.FormEvent) => {
@@ -475,6 +726,29 @@ export default function AutopilotStudioPanel({
           onSubmit={handleRunAutopilot}
           className="lg:col-span-7 border border-slate-800 bg-slate-900/60 rounded-lg p-6 space-y-5"
         >
+          <AutopilotCastPresetsBar
+            characterCards={characterCards}
+            selectedCastId={selectedCastId}
+            onSelectCastId={setSelectedCastId}
+            onSaveCastCard={handleSaveCastCard}
+            onDeleteCastCard={handleDeleteCastCard}
+            channelPresets={channelPresets}
+            selectedPresetId={selectedPresetId}
+            onApplyPreset={handleApplyChannelPreset}
+            onSaveCurrentAsPreset={handleSaveCurrentAsPreset}
+            onDeletePreset={handleDeleteChannelPreset}
+            pinnedReferenceImageUrl={pinnedReferenceImageUrl}
+            onChangePinnedReferenceImage={setPinnedReferenceImageUrl}
+            batchMode={batchMode}
+            onToggleBatchMode={setBatchMode}
+            batchItems={batchItems}
+            onChangeBatchItems={setBatchItems}
+            isBatchRunning={isBatchRunning}
+            onRunBatchQueue={handleRunBatchQueue}
+            onSelectProject={onSelectProject}
+            disabled={isRunning || isBatchRunning}
+          />
+
           <PromptFileAttachmentBox
             id="autopilot-prompt"
             label="Video Prompt or Creative Brief"
@@ -1294,6 +1568,35 @@ export default function AutopilotStudioPanel({
                     </div>
                   )}
                 </div>
+              )}
+
+              {activeProject && (
+                <AutopilotFinishToolkit
+                  idToken={idToken}
+                  projectId={activeProject.id}
+                  projectTitle={activeProject.title}
+                  projectDescription={activeProject.description}
+                  aspectRatio={activeProject.aspectRatio}
+                  targetDurationSec={activeProject.targetDurationSec}
+                  signedVideoUrl={playableMp4Url || ''}
+                  thumbnailUrl={latestArtifact?.thumbnailUrl || activeProjectScenes[0]?.imageUrl || null}
+                  primaryTitle={latestArtifact?.primaryTitle || activeProject.title}
+                  abTitle={latestArtifact?.abTitle || `${activeProject.title} — Alternate Cut`}
+                  selectedTitleVariant={selectedTitleVariant === 'primary' ? 'A' : 'B'}
+                  thumbnailText={latestArtifact?.thumbnailText || activeProject.title}
+                  subtitlesSrt={latestArtifact?.subtitlesSrt || ''}
+                  scenes={activeProjectScenes}
+                  onThumbnailUpdated={(nextThumb) =>
+                    setLatestArtifact((prev) => (prev ? { ...prev, thumbnailUrl: nextThumb } : prev))
+                  }
+                  onVideoRepurposed={(nextUrl) =>
+                    setLatestArtifact((prev) => (prev ? { ...prev, signedVideoUrl: nextUrl } : prev))
+                  }
+                  onContinueNextEpisode={() => void handleContinueAsNextEpisode()}
+                  onRefreshWorkspace={onRefreshWorkspace}
+                  onNavigateTab={onNavigateTab}
+                  onShowBanner={onShowBanner}
+                />
               )}
             </div>
           )}
