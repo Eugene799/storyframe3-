@@ -19,7 +19,8 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # apt-get install ffmpeg can take many minutes. Keep enough time so the job does not time out.
+    timeout-minutes: 40
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
