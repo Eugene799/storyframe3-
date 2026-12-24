@@ -276,7 +276,11 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
           rawImagePrompt,
           globalStyle,
           mustMatchLighting,
-          storyBible
+          storyBible,
+          {
+            shotType: templateScene.shot_type,
+            entitiesInShot: templateScene.entities_in_shot,
+          }
         );
     const rawVideoPrompt = showcaseSpec
       ? showcaseSpec.videoPrompt
@@ -287,7 +291,11 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
           rawVideoPrompt,
           globalStyle,
           mustMatchLighting,
-          storyBible
+          storyBible,
+          {
+            shotType: templateScene.shot_type,
+            entitiesInShot: templateScene.entities_in_shot,
+          }
         );
     const stockQuery =
       templateScene.stock_query ||
@@ -295,7 +303,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         `${templateScene.visualDescription} ${input.title}`,
         globalStyle
       );
-    const audioCue = templateScene.audio_cue || 'subtle lo-fi piano, quiet room tone';
+    const audioCue = templateScene.audio_cue || 'subtle ambient underscore, quiet room tone';
 
     const roleBadge = viralBeat.role.toUpperCase();
     const toolLabel = viralBeat.rehook_tool
@@ -307,6 +315,8 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     return {
       idx,
       sceneNumber: idx + 1,
+      shotType: templateScene.shot_type,
+      entitiesInShot: templateScene.entities_in_shot,
       chapterTitle: showcaseSpec ? showcaseSpec.chapterTitle : planSlot.chapterTitle,
       title: showcaseSpec
         ? showcaseSpec.title
@@ -329,6 +339,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         : templateScene.transitionType || viralBeat.transition_out || 'Cross Dissolve',
       durationSec: rawDurationSec,
       requiresAiVisualMetaphor:
+        storyBible.media_strategy === 'ai_only' ||
         Boolean(templateScene.requiresAiVisualMetaphor) ||
         detectVisualMetaphorRequirement(rawImagePrompt, repairedNarration.narration),
       textOverlay: showcaseSpec
@@ -404,6 +415,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     budgetCapUsd: effectiveBudgetCap,
     qualityTier: input.qualityTier,
     routingMode: effectiveRoutingMode,
+    mediaStrategy: storyBible.media_strategy,
     available: {
       videogen: envCfg.videogen.configured,
       everypixel: envCfg.everypixel.configured,
@@ -448,15 +460,21 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         const slot = smartMixPlan.slots[draft.idx];
         const styledPrompt = input.customAiStyle
           ? buildSingleShotVisualPrompt({
+              shotType: draft.shotType,
+              entitiesInShot: draft.entitiesInShot,
               rawDescription: draft.imagePrompt,
               artStyle: input.customAiStyle,
               storyBible,
               globalStyle,
-              maxWords: 58,
+              maxWords: 85,
             })
           : draft.imagePrompt;
         const sceneSeed = ((project.id * 9973 + draft.sceneNumber * 7919 + Date.now()) % 2147483000) + 1;
-        const forceAiScene = Boolean(draft.requiresAiVisualMetaphor || storyBible.is_stylized_fiction);
+        const forceAiScene = Boolean(
+          draft.requiresAiVisualMetaphor ||
+            storyBible.media_strategy === 'ai_only' ||
+            storyBible.is_stylized_fiction
+        );
 
         // STEP 1: AUDIO-FIRST — generate sanitized TTS & measure exact duration via ffprobe
         const voiceRes = await generateVoiceoverNarration({
@@ -481,20 +499,24 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
             ? true
             : isHeroMotionSlot;
 
-        // STEP 2: Generate/fetch visuals matched to audio-driven duration + canonical Story Bible
+        // STEP 2: Generate/fetch visuals matched to audio-driven duration + locked single visual engine
         const [imgRes, vidRes] = await Promise.all([
           generateSceneImageAsset({
             prompt: styledPrompt,
             stockQuery: draft.stockQuery,
             globalStyle,
             storyBible,
+            mediaStrategy: storyBible.media_strategy,
+            preferredImageProvider: smartMixPlan.lockedImageEngine,
+            shotType: draft.shotType,
+            entitiesInShot: draft.entitiesInShot,
             aspectRatio: input.aspectRatio,
             fallbackIndex: draft.idx,
             preferFastStock: forceAiScene
               ? false
               : slot
               ? slot.preferFastStock
-              : draft.idx >= 3,
+              : false,
             forceAiGeneration: forceAiScene,
             seed: sceneSeed,
             excludeUrls: excludeSnapshot,

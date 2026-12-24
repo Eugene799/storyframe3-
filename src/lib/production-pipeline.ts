@@ -705,6 +705,7 @@ async function loadProjectById(projectId: number): Promise<typeof projects.$infe
 async function resolveSmartMixPlan(params: {
   input: ProductionRunInput;
   projectId: number;
+  mediaStrategy?: StoryBible['media_strategy'];
   savedPlan?: SmartMixedVideoPlan | null;
   settingsRow?: {
     maxBudgetPerProjectUsd: number;
@@ -747,6 +748,7 @@ async function resolveSmartMixPlan(params: {
     budgetCapUsd,
     qualityTier: params.input.qualityTier,
     routingMode,
+    mediaStrategy: params.mediaStrategy,
     available: {
       videogen: cfg.videogen.configured,
       everypixel: cfg.everypixel.configured,
@@ -1461,12 +1463,13 @@ async function handleScenePlan(ctx: StageContext): Promise<StageHandlerResult> {
 }
 
 async function handleAssetGeneration(ctx: StageContext): Promise<StageHandlerResult> {
-  const savedSmartMix = asRecord(ctx.project.creativeBriefJson).smartMixPlan as
-    | SmartMixedVideoPlan
-    | undefined;
+  const briefForPlan = asRecord(ctx.project.creativeBriefJson);
+  const savedSmartMix = briefForPlan.smartMixPlan as SmartMixedVideoPlan | undefined;
+  const savedStoryBible = briefForPlan.storyBible as StoryBible | undefined;
   const smartMixPlan = await resolveSmartMixPlan({
     input: ctx.input,
     projectId: ctx.projectId,
+    mediaStrategy: savedStoryBible?.media_strategy,
     savedPlan: savedSmartMix || null,
   });
   const scenesList = await loadProjectScenes(ctx.projectId);
@@ -1538,20 +1541,24 @@ async function handleAssetGeneration(ctx: StageContext): Promise<StageHandlerRes
                 artStyle: ctx.input.customAiStyle,
                 storyBible,
                 globalStyle,
-                maxWords: 58,
+                maxWords: 85,
               })
             : scene.imagePrompt ||
               buildSingleShotVisualPrompt({
                 rawDescription: ctx.input.title,
                 storyBible,
                 globalStyle,
-                maxWords: 56,
+                maxWords: 85,
               });
           const requiresAiMetaphor = detectVisualMetaphorRequirement(
             styledPrompt,
             scene.narrationText
           );
-          const forceAiScene = Boolean(requiresAiMetaphor || storyBible.is_stylized_fiction);
+          const forceAiScene = Boolean(
+            requiresAiMetaphor ||
+              storyBible.media_strategy === 'ai_only' ||
+              storyBible.is_stylized_fiction
+          );
           const stockQuery = extractCleanStockQuery(
             scene.visualDescription || scene.title || ctx.input.title,
             globalStyle
@@ -1563,13 +1570,15 @@ async function handleAssetGeneration(ctx: StageContext): Promise<StageHandlerRes
             stockQuery,
             globalStyle,
             storyBible,
+            mediaStrategy: storyBible.media_strategy,
+            preferredImageProvider: smartMixPlan.lockedImageEngine,
             aspectRatio: ctx.input.aspectRatio,
             fallbackIndex: scene.sceneNumber - 1,
             preferFastStock: forceAiScene
               ? false
               : slot
               ? slot.preferFastStock
-              : scene.sceneNumber > 3,
+              : false,
             forceAiGeneration: forceAiScene,
             seed,
             excludeUrls: excludeSnapshot,
@@ -1983,20 +1992,24 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
                 artStyle: ctx.input.customAiStyle,
                 storyBible,
                 globalStyle,
-                maxWords: 58,
+                maxWords: 85,
               })
             : scene.imagePrompt ||
               buildSingleShotVisualPrompt({
                 rawDescription: ctx.input.title,
                 storyBible,
                 globalStyle,
-                maxWords: 56,
+                maxWords: 85,
               });
           const requiresAiMetaphor = detectVisualMetaphorRequirement(
             styledPrompt,
             scene.narrationText
           );
-          const forceAiScene = Boolean(requiresAiMetaphor || storyBible.is_stylized_fiction);
+          const forceAiScene = Boolean(
+            requiresAiMetaphor ||
+              storyBible.media_strategy === 'ai_only' ||
+              storyBible.is_stylized_fiction
+          );
           const stockQuery = extractCleanStockQuery(
             scene.visualDescription || scene.title || ctx.input.title,
             globalStyle

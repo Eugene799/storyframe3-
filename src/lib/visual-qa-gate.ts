@@ -380,6 +380,8 @@ export function detectCollageGridAndOverlayMetrics(
     Math.max(1, cellMeans.length);
 
   // 3. Upper-frame floating sticker / logo / text banner detector (top 22% excluding outer edges)
+  // Tuned specifically for crisp binary graphic overlays/text badges so natural high-detail
+  // photography/AI art (trees, clouds, stars, buildings, portraits) does not false-positive.
   let upperOverlayContrastScore = 0;
   const topY0 = 8;
   const topY1 = Math.floor(height * 0.22);
@@ -397,13 +399,13 @@ export function detectCollageGridAndOverlayMetrics(
         boxSum += v;
         boxSumSq += v * v;
         totalBoxPixels++;
-        if (Math.abs(v - prev) >= 34) rowTransitions++;
+        if (Math.abs(v - prev) >= 65) rowTransitions++;
       }
-      if (rowTransitions >= 8) highStrokeRows++;
+      if (rowTransitions >= 12) highStrokeRows++;
     }
 
     // Compare box perimeter contrast vs surrounding smooth padding
-    if (highStrokeRows >= 7) {
+    if (highStrokeRows >= 12) {
       let surroundStep = 0;
       let surroundCount = 0;
       const sx0 = Math.max(4, tx - 8);
@@ -416,8 +418,8 @@ export function detectCollageGridAndOverlayMetrics(
       const avgSurroundStep = surroundStep / Math.max(1, surroundCount);
       const boxMean = boxSum / Math.max(1, totalBoxPixels);
       const boxStd = Math.sqrt(Math.max(0, boxSumSq / Math.max(1, totalBoxPixels) - boxMean * boxMean));
-      if (avgSurroundStep <= 7.5 && (Math.abs(boxMean - grandMean) >= 24 || boxStd >= 48)) {
-        upperOverlayContrastScore = Math.max(upperOverlayContrastScore, highStrokeRows / 7);
+      if (avgSurroundStep <= 4.5 && boxStd >= 65) {
+        upperOverlayContrastScore = Math.max(upperOverlayContrastScore, highStrokeRows / 12);
       }
     }
   }

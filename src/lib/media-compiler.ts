@@ -223,7 +223,7 @@ export function buildCameraMotionFilter(params: {
   const scaleBase = `${preCrop}scale=${workW}:${workH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${workW}:${workH}`;
 
   const progress = `min(1,on/${denom})`;
-  let zoomExpr = `1.00+0.06*${progress}`;
+  let zoomExpr = `1.00+0.12*${progress}`;
   let xExpr = `iw/2-(iw/zoom/2)`;
   let yExpr = `ih/2-(ih/zoom/2)`;
 
@@ -231,32 +231,32 @@ export function buildCameraMotionFilter(params: {
     // Explicit Static Hold: crisp locked frame with zero zoom/pan drift
     zoomExpr = `1.00`;
   } else if (lower.includes('pan left to right') || lower.includes('l->r')) {
-    zoomExpr = `1.06`;
+    zoomExpr = `1.12`;
     xExpr = `(iw-iw/zoom)*(0.15+0.70*${progress})`;
   } else if (lower.includes('pan right to left') || lower.includes('r->l')) {
-    zoomExpr = `1.06`;
+    zoomExpr = `1.12`;
     xExpr = `(iw-iw/zoom)*(0.85-0.70*${progress})`;
   } else if (lower.includes('tilt down')) {
-    zoomExpr = `1.06`;
+    zoomExpr = `1.12`;
     yExpr = `(ih-ih/zoom)*(0.22+0.56*${progress})`;
   } else if (lower.includes('tilt up')) {
-    zoomExpr = `1.06`;
+    zoomExpr = `1.12`;
     yExpr = `(ih-ih/zoom)*(0.78-0.56*${progress})`;
   } else if (lower.includes('zoom in')) {
-    zoomExpr = `1.00+0.06*${progress}`;
+    zoomExpr = `1.00+0.12*${progress}`;
   } else if (lower.includes('out') || lower.includes('pull')) {
-    // Smooth slow zoom-out: 1.06 -> 1.00
-    zoomExpr = `1.06-0.06*${progress}`;
+    // Visibly smooth slow zoom-out: 1.12 -> 1.00
+    zoomExpr = `1.12-0.12*${progress}`;
   } else if (lower.includes('orbital') || lower.includes('pan') || lower.includes('track')) {
-    // Subtle horizontal pan at gentle 1.06 crop (alternates L->R / R->L by sceneIndex)
-    zoomExpr = `1.06`;
+    // Smooth horizontal pan at 1.12 base zoom (alternates L->R / R->L by sceneIndex)
+    zoomExpr = `1.12`;
     xExpr =
       idx % 2 === 0
         ? `(iw-iw/zoom)*(0.15+0.70*${progress})`
         : `(iw-iw/zoom)*(0.85-0.70*${progress})`;
   } else if (lower.includes('crane') || lower.includes('ascend') || lower.includes('tilt')) {
-    // Subtle vertical pan at gentle 1.06 crop
-    zoomExpr = `1.06`;
+    // Smooth vertical pan at 1.12 base zoom
+    zoomExpr = `1.12`;
     yExpr =
       idx % 2 === 0
         ? `(ih-ih/zoom)*(0.78-0.56*${progress})`
@@ -265,18 +265,18 @@ export function buildCameraMotionFilter(params: {
     // Alternate motion patterns across scenes so consecutive stills never feel repetitive
     const pattern = idx % 4;
     if (pattern === 0) {
-      // Slow zoom-in: 1.00 -> 1.06
-      zoomExpr = `1.00+0.06*${progress}`;
+      // Smooth zoom-in: 1.00 -> 1.12
+      zoomExpr = `1.00+0.12*${progress}`;
     } else if (pattern === 1) {
-      // Slow zoom-out: 1.06 -> 1.00
-      zoomExpr = `1.06-0.06*${progress}`;
+      // Smooth zoom-out: 1.12 -> 1.00
+      zoomExpr = `1.12-0.12*${progress}`;
     } else if (pattern === 2) {
-      // Subtle horizontal pan L -> R
-      zoomExpr = `1.06`;
+      // Smooth horizontal pan L -> R at 1.12 base zoom
+      zoomExpr = `1.12`;
       xExpr = `(iw-iw/zoom)*(0.15+0.70*${progress})`;
     } else {
-      // Subtle vertical pan bottom -> top
-      zoomExpr = `1.06`;
+      // Smooth vertical pan bottom -> top at 1.12 base zoom
+      zoomExpr = `1.12`;
       yExpr = `(ih-ih/zoom)*(0.78-0.56*${progress})`;
     }
   }

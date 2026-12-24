@@ -1,3 +1,40 @@
+export type PlannerGenreMode =
+  | 'narrative_fiction'
+  | 'stylized_animation'
+  | 'documentary_explainer'
+  | 'cinematic_essay';
+
+export type MediaStrategy = 'ai_only' | 'stock_plus_ai' | 'stock_only';
+
+export type ShotType =
+  | 'establishing'
+  | 'subject_closeup'
+  | 'subject_medium'
+  | 'detail_insert'
+  | 'action_wide';
+
+export const VALID_SHOT_TYPES: readonly ShotType[] = [
+  'establishing',
+  'subject_closeup',
+  'subject_medium',
+  'detail_insert',
+  'action_wide',
+] as const;
+
+export interface EntityBibleEntry {
+  id: string;
+  name: string;
+  /** Strictly capped at <= 12 concrete visual words */
+  visual_lock: string;
+}
+
+export interface GenreAndMediaStrategy {
+  mode: PlannerGenreMode;
+  media_strategy: MediaStrategy;
+  isFictionMode: boolean;
+  reason: string;
+}
+
 export interface GlobalStyleBible {
   time_of_day: string;
   palette: string;
@@ -7,6 +44,8 @@ export interface GlobalStyleBible {
   is_dark_night_mood: boolean;
   is_stylized_fiction?: boolean;
   canonical_visual_style?: string;
+  mode?: PlannerGenreMode;
+  media_strategy?: MediaStrategy;
 }
 
 export type VehicleFamily =
@@ -19,6 +58,9 @@ export type VehicleFamily =
   | 'none';
 
 export interface StoryBible {
+  mode: PlannerGenreMode;
+  media_strategy: MediaStrategy;
+  entities: EntityBibleEntry[];
   protagonist: string;
   protagonistName?: string;
   protagonistKeyNoun: string;
@@ -38,6 +80,8 @@ export interface StructuredSceneSpec {
   sceneNumber: number;
   chapterTitle: string;
   title: string;
+  shot_type: ShotType;
+  entities_in_shot: string[];
   narration: string;
   audio_cue: string;
   visual_prompt: string;
@@ -104,94 +148,18 @@ const STAGE_DIRECTION_PHRASES = [
 ];
 
 const HANGING_END_WORDS = new Set([
-  'a',
-  'an',
-  'the',
-  'and',
-  'or',
-  'but',
-  'so',
-  'yet',
-  'for',
-  'nor',
-  'of',
-  'in',
-  'on',
-  'at',
-  'to',
-  'from',
-  'by',
-  'with',
-  'without',
-  'into',
-  'onto',
-  'through',
-  'during',
-  'while',
-  'because',
-  'since',
-  'if',
-  'when',
-  'where',
-  'that',
-  'which',
-  'who',
-  'whom',
-  'whose',
-  'as',
-  'than',
-  'is',
-  'are',
-  'was',
-  'were',
-  'my',
-  'your',
-  'our',
-  'their',
-  'his',
-  'her',
-  'its',
-  'this',
-  'these',
+  'a', 'an', 'the', 'and', 'or', 'but', 'so', 'yet', 'for', 'nor', 'of', 'in', 'on', 'at', 'to',
+  'from', 'by', 'with', 'without', 'into', 'onto', 'through', 'during', 'while', 'because',
+  'since', 'if', 'when', 'where', 'that', 'which', 'who', 'whom', 'whose', 'as', 'than', 'is',
+  'are', 'was', 'were', 'my', 'your', 'our', 'their', 'his', 'her', 'its', 'this', 'these',
   'those',
 ]);
 
 const SUBTITLE_CLAUSE_START_WORDS = new Set([
-  'and',
-  'but',
-  'or',
-  'so',
-  'yet',
-  'when',
-  'while',
-  'where',
-  'until',
-  'before',
-  'after',
-  'because',
-  'since',
-  'if',
-  'that',
-  'which',
-  'in',
-  'on',
-  'at',
-  'to',
-  'for',
-  'from',
-  'with',
-  'without',
-  'into',
-  'onto',
-  'through',
-  'across',
-  'under',
-  'over',
-  'around',
-  'against',
-  'inside',
-  'behind',
-  'beneath',
+  'and', 'but', 'or', 'so', 'yet', 'when', 'while', 'where', 'until', 'before', 'after',
+  'because', 'since', 'if', 'that', 'which', 'in', 'on', 'at', 'to', 'for', 'from', 'with',
+  'without', 'into', 'onto', 'through', 'across', 'under', 'over', 'around', 'against',
+  'inside', 'behind', 'beneath',
 ]);
 
 const BANNED_TRAILING_FILLER_ADVERBS = new Set([
@@ -206,36 +174,16 @@ const BANNED_TRAILING_FILLER_ADVERBS = new Set([
 
 const TRAILING_ADVERB_UNSAFE_PREDECESSORS = new Set([
   ...Array.from(HANGING_END_WORDS),
-  'be',
-  'been',
-  'being',
-  'become',
-  'becomes',
-  'became',
-  'stay',
-  'stays',
-  'stayed',
-  'feel',
-  'feels',
-  'felt',
-  'seem',
-  'seems',
-  'seemed',
-  'appear',
-  'appears',
-  'rise',
-  'rises',
-  'look',
-  'looks',
-  'Wait',
-  'wait',
+  'be', 'been', 'being', 'become', 'becomes', 'became', 'stay', 'stays', 'stayed', 'feel',
+  'feels', 'felt', 'seem', 'seems', 'seemed', 'appear', 'appears', 'rise', 'rises', 'look',
+  'looks', 'wait',
 ]);
 
 const BANNED_NARRATION_META_REGEX =
-  /\b(?:the camera|camera pulls|pulls away|morphs into|warm amber|deep navy|navy|final loop|frame|scene|visual|visuals|dolly in|rack focus|zoompan|lighting lock|global style|stock footage)\b/i;
+  /\b(?:the camera|camera pulls|camera pans|camera zooms|pulls away|morphs into|warm amber|deep navy|navy|final loop|frame|scene|visual|visuals|dolly in|rack focus|zoompan|lighting lock|global style|stock footage|shot type|close-up shot|wide shot|cut to|fade in|fade out)\b/i;
 
 const BANNED_MICRO_ACTION_REGEX =
-  /\b(?:the developer smiles|developer smiles|smiles warmly|pulses with hope|rocket launches from (?:the )?tallest tower|tallest tower|the empty street|tears of joy|frowns at the screen|nods approvingly)\b/i;
+  /\b(?:smiles warmly|pulses with hope|tears of joy|frowns at the screen|nods approvingly|winks knowingly)\b/i;
 
 const BROKEN_TELEGRAPHIC_REGEX =
   /(?:^here,\s+(?:[a-z]+\s+){1,5}(?:morphs|dissolves|fades|cuts|reveals|glows)\b|\breveals the practical shift behind\b|\bbehind back to\b|\bto back to\b|^here,\s+(?:single|dark|warm|cold|bright)\s+[a-z]+\s+[a-z]+)/i;
@@ -257,7 +205,9 @@ const REPETITION_IGNORE_WORDS = new Set([
   'when', 'what', 'where', 'which', 'while', 'they', 'them', 'their', 'there', 'here',
   'have', 'been', 'will', 'would', 'could', 'should', 'does', 'just', 'only', 'even',
   'more', 'most', 'some', 'such', 'each', 'very', 'much', 'still', 'back', 'down',
-  'your', 'ours', 'hers', 'about', 'after', 'before', 'between', 'through',
+  'your', 'ours', 'hers', 'about', 'after', 'before', 'between', 'through', 'every',
+  'across', 'around', 'against', 'without', 'within', 'during', 'behind', 'beneath',
+  'above', 'below', 'until', 'since', 'because', 'other', 'first', 'never', 'always',
 ]);
 
 const CAPPED_MOTIF_SPECS: Array<{
@@ -276,6 +226,359 @@ const CAPPED_MOTIF_SPECS: Array<{
     replacements: ['quiet pause', 'steady cadence', 'calm beat'],
   },
 ];
+
+const STOCK_STOP_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'but', 'with', 'from', 'into', 'onto', 'over', 'under',
+  'through', 'during', 'for', 'this', 'that', 'these', 'those', 'very', 'really', 'just',
+  'subtle', 'cinematic', 'editorial', 'filmable', 'framing', 'frame', 'shot', 'shots',
+  'angle', 'camera', 'movement', 'dolly', 'orbital', 'tracking', 'crane', 'ascending',
+  'zoom', 'macro', 'rack', 'focus', 'lighting', 'light', 'shadows', 'highlights', 'aspect',
+  'ratio', 'vertical', 'portrait', 'landscape', 'scene', 'beat', 'style', 'visual',
+  'composition', 'palette', 'negative', 'avoid', 'no', 'not', 'never', 'leica', '35mm',
+  'anamorphic', 'shallow', 'depth', 'field', 'high', 'contrast', 'detail', 'morphs',
+  'pulls', 'amber', 'navy', 'loop', 'bright', 'daylight', 'beige', 'single', 'unified',
+  'continuous', 'full', 'clean',
+]);
+
+export const ANTI_COLLAGE_NEGATIVE_PROMPT =
+  'collage, grid, split screen, tiled panels, moodboard, poster mosaic, sticker overlay, floating logo, duplicate characters, extra character, multiple views, text, signage, letters, words, watermark, newspaper, billboard, banners, blurry, deformed, cropped face, floating torso, missing legs, amputated, duplicate person, deformed hands, fused fingers, extra limbs, black and white, monochrome, unrelated text';
+
+// Generic medium/genre classification patterns (zero hardcoded character or story specifics)
+const STYLIZED_ANIMATION_MEDIUM_REGEX =
+  /\b(3d\s+animat\w*|2d\s+animat\w*|animat(?:ed|ion)|anime|manga|cartoon|storybook|fable|pixar|ghibli|disney|claymation|stop[\s-]?motion|paper[\s-]?cut|papercraft|cel[\s-]?shaded|watercolor|gouache|illustrated|illustration|picture\s+book|hand[\s-]?drawn|painterly|low[\s-]?poly|comic\s+art|whimsical|talking\s+animal|mascot|plush|fantasy\s+creature|dragon|fairy|gnome|elf)\b/i;
+
+const NARRATIVE_FICTION_GENRE_REGEX =
+  /\b(short\s+film|story\s+about|follows\s+a|discovers\s+a|sci[\s-]?fi|science\s+fiction|fantasy|cyberpunk|steampunk|dystopian|post[\s-]?apocalyptic|exoplanet|starship|alien|spacesuit|astronaut|magic|wizard|sorcerer|kingdom|quest|mystery|detective|thriller|horror|ghost|haunted|noir\s+story|survivor|odyssey|fictional|novel|tale\s+of|legend\s+of|time\s+travel|parallel\s+world|myth|protagonist)\b/i;
+
+const DOCUMENTARY_EXPLAINER_GENRE_REGEX =
+  /\b(how\s+(?:does|do|did|to|it|they)|why\s+(?:does|do|did|is|are)|explained|explainer|documentary|science\s+of|history\s+of|engineering|architecture|technology|biology|physics|chemistry|economics|finance|anatomy|geology|marine|wildlife|nature|renewable|energy|turbine|bridge|concrete|infrastructure|tutorial|breakdown|step[\s-]?by[\s-]?step|facts?\s+about|deep\s+dive|case\s+study|mini[\s-]?doc|behind\s+the\s+scenes)\b/i;
+
+const EXPLICIT_STOCK_ONLY_REGEX =
+  /\b(stock\s+only|real\s+footage\s+only|b[\s-]?roll\s+only|archival\s+footage\s+only|pexels\s+only|no\s+ai\s+images)\b/i;
+
+const COMMON_NON_NAME_CAPS = new Set([
+  'The', 'In', 'On', 'At', 'An', 'As', 'By', 'To', 'For', 'Of', 'And', 'But', 'Or', 'How', 'Why',
+  'What', 'When', 'Where', 'Who', 'Create', 'Make', 'Generate', 'Write', 'Build', 'Scene', 'City',
+  'Time', 'Night', 'Late', 'One', 'Two', 'Three', 'Short', 'Vertical', 'Film', 'Story', 'Chapter',
+  'Blue', 'Red', 'Yellow', 'Green', 'Dark', 'Light', 'Moody', 'Cinematic', 'Sci', 'Fi', 'Style',
+  'Focus', 'Deep', 'Sunny', 'Modern', 'Ancient', 'Secret', 'Inside', 'Behind', 'Documentary',
+  'Explainer', 'Animated', 'Animation', 'Cartoon', 'Watercolor', 'Essay', 'Portrait', 'Journey',
+]);
+
+const VEHICLE_CONFLICT_LEXICON: Record<VehicleFamily, RegExp> = {
+  car: /\b(bike|bikes|bicycle|bicycles|tricycle|unicycle|handlebars|kickstand|bicycle bell|bike lane|motorcycle|motorbike|scooter|pedaling)\b/i,
+  bike: /\b(sedan|coupe|roadster|steering wheel|car door|car hood|windshield|glovebox|dashboard)\b/i,
+  motorcycle: /\b(sedan|bicycle|tricycle|steering wheel|car door)\b/i,
+  train: /\b(bicycle|handlebars|motorcycle|sailboat)\b/i,
+  boat: /\b(bicycle|handlebars|steering wheel|asphalt|highway)\b/i,
+  aircraft: /\b(bicycle|handlebars|subway|train track)\b/i,
+  none: /$^/,
+};
+
+const CAR_VEHICLE_REGEX =
+  /\b(?:(?:vintage|classic|shiny|tiny|small|old|open[\s-]?top|red|blue|yellow|green|white|black|silver|electric|compact|sports)\s+){0,3}(?:[a-z]{4,14}\s+)?(?:sedan|coupe|roadster|hatchback|truck|jeep|taxi|van|car)\b/i;
+
+const BIKE_VEHICLE_REGEX =
+  /\b(?:vintage\s+|small\s+|red\s+|blue\s+|yellow\s+){0,2}(?:bicycle|tricycle|unicycle|bike)\b/i;
+
+const MOTO_VEHICLE_REGEX =
+  /\b(?:vintage\s+|small\s+|red\s+|blue\s+){0,2}(?:motorcycle|motorbike|vespa|scooter|moped)\b/i;
+
+const BOAT_VEHICLE_REGEX =
+  /\b(?:wooden\s+|small\s+|old\s+|fishing\s+|sailing\s+|steam\s+){0,2}(?:sailboat|trawler|schooner|ferry|boat|ship|vessel|yacht|kayak|canoe)\b/i;
+
+const TRAIN_VEHICLE_REGEX =
+  /\b(?:steam\s+|freight\s+|commuter\s+|high[\s-]?speed\s+|vintage\s+){0,2}(?:locomotive|train|tram|streetcar)\b/i;
+
+const AIRCRAFT_VEHICLE_REGEX =
+  /\b(?:biplane|glider|airship|zeppelin|helicopter|seaplane|aircraft|airplane|jet|starship|spacecraft)\b/i;
+
+/**
+ * Stage 1 — Universal Genre & Media Strategy Classifier.
+ * Classifies ANY user prompt into one of 4 production modes and locks the corresponding
+ * `media_strategy` (`ai_only` for fiction/animation/sci-fi/fantasy — NEVER mixing stock footage).
+ */
+export function classifyPromptGenreAndMediaStrategy(params: {
+  prompt: string;
+  title?: string;
+  visualStyle?: string;
+  llmMode?: string | null;
+  llmMediaStrategy?: string | null;
+}): GenreAndMediaStrategy {
+  const combined = `${params.prompt || ''} ${params.title || ''} ${params.visualStyle || ''}`.trim();
+  const validModes: PlannerGenreMode[] = [
+    'narrative_fiction',
+    'stylized_animation',
+    'documentary_explainer',
+    'cinematic_essay',
+  ];
+  const validStrategies: MediaStrategy[] = ['ai_only', 'stock_plus_ai', 'stock_only'];
+
+  const isStylizedAnim = STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined);
+  const isNarrativeFiction = NARRATIVE_FICTION_GENRE_REGEX.test(combined);
+  const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(combined);
+  const wantsStockOnly = EXPLICIT_STOCK_ONLY_REGEX.test(combined);
+
+  let mode: PlannerGenreMode;
+  const normalizedLlmMode = String(params.llmMode || '').trim().toLowerCase() as PlannerGenreMode;
+
+  if (validModes.includes(normalizedLlmMode)) {
+    mode = normalizedLlmMode;
+    // Safety override: explicit stylized animation keywords in user prompt cannot be downgraded to documentary stock
+    if (isStylizedAnim && (mode === 'documentary_explainer' || mode === 'cinematic_essay')) {
+      mode = 'stylized_animation';
+    }
+  } else if (isStylizedAnim) {
+    mode = 'stylized_animation';
+  } else if (isNarrativeFiction && !isDocExplainer) {
+    mode = 'narrative_fiction';
+  } else if (isDocExplainer) {
+    mode = 'documentary_explainer';
+  } else if (isNarrativeFiction) {
+    mode = 'narrative_fiction';
+  } else {
+    mode = 'cinematic_essay';
+  }
+
+  let mediaStrategy: MediaStrategy;
+  const normalizedLlmStrategy = String(params.llmMediaStrategy || '')
+    .trim()
+    .toLowerCase() as MediaStrategy;
+
+  if (mode === 'stylized_animation' || mode === 'narrative_fiction') {
+    // Hard platform invariant: fiction/animation/sci-fi/fantasy NEVER mix stock footage
+    mediaStrategy = 'ai_only';
+  } else if (wantsStockOnly) {
+    mediaStrategy = 'stock_only';
+  } else if (validStrategies.includes(normalizedLlmStrategy)) {
+    mediaStrategy = normalizedLlmStrategy;
+  } else {
+    mediaStrategy = 'stock_plus_ai';
+  }
+
+  const reason =
+    mode === 'stylized_animation'
+      ? 'Stylized/animated art medium detected -> locked to ai_only cohesive generation.'
+      : mode === 'narrative_fiction'
+      ? 'Narrative fiction/world-building prompt detected -> locked to ai_only continuity.'
+      : mode === 'documentary_explainer'
+      ? `Real-world documentary/explainer prompt detected -> ${mediaStrategy}.`
+      : `Cinematic essay/editorial prompt detected -> ${mediaStrategy}.`;
+
+  return {
+    mode,
+    media_strategy: mediaStrategy,
+    isFictionMode: mode === 'narrative_fiction' || mode === 'stylized_animation',
+    reason,
+  };
+}
+
+/**
+ * Normalizes any entity `visual_lock` string to <= 12 concrete, clean visual words.
+ */
+export function normalizeEntityVisualLock(rawLock: string, maxWords = 12): string {
+  const cleaned = stripCollageAndTextTriggers(String(rawLock || ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, Math.max(1, Math.min(12, maxWords)))
+    .join(' ')
+    .replace(/[,;:\s]+$/, '')
+    .trim();
+}
+
+export function normalizeShotType(raw: unknown, fallback: ShotType = 'subject_medium'): ShotType {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (s === 'establishing' || s === 'wide_establishing' || s === 'environment') return 'establishing';
+  if (s === 'subject_closeup' || s === 'closeup' || s === 'close_up' || s === 'portrait') {
+    return 'subject_closeup';
+  }
+  if (s === 'subject_medium' || s === 'medium' || s === 'medium_shot') return 'subject_medium';
+  if (s === 'detail_insert' || s === 'insert' || s === 'detail' || s === 'macro_detail') {
+    return 'detail_insert';
+  }
+  if (s === 'action_wide' || s === 'wide' || s === 'action') return 'action_wide';
+  return fallback;
+}
+
+export function shotTypeToFramingLabel(shotType: ShotType): string {
+  switch (shotType) {
+    case 'establishing':
+      return 'Wide atmospheric establishing shot';
+    case 'subject_closeup':
+      return 'Centered close-up portrait with generous headroom';
+    case 'subject_medium':
+      return 'Medium eye-level shot';
+    case 'detail_insert':
+      return 'Focused tactile detail insert shot';
+    case 'action_wide':
+      return 'Dynamic wide action shot';
+  }
+}
+
+/**
+ * Stage 2 Shot Plan Diversity Enforcer:
+ * - Guarantees every scene has a valid `shot_type` and `entities_in_shot: string[]`.
+ * - Guarantees at least 20-30% of scenes are pure environment/object shots (`establishing` or
+ *   `detail_insert` with `entities_in_shot: []`).
+ * - Guarantees no `shot_type` repeats more than twice consecutively.
+ */
+export function enforceShotPlanDiversity<
+  T extends {
+    sceneNumber: number;
+    shot_type?: ShotType | string;
+    entities_in_shot?: string[];
+  },
+>(
+  scenes: T[],
+  entities: EntityBibleEntry[] = []
+): {
+  scenes: Array<T & { shot_type: ShotType; entities_in_shot: string[] }>;
+  adjustments: string[];
+} {
+  const adjustments: string[] = [];
+  if (scenes.length === 0) return { scenes: [], adjustments };
+
+  const validEntityIds = new Set(entities.map((e) => e.id));
+  const entityNameToId = new Map<string, string>();
+  for (const e of entities) {
+    entityNameToId.set(e.id.toLowerCase(), e.id);
+    entityNameToId.set(e.name.toLowerCase(), e.id);
+  }
+  const primaryEntityId = entities[0]?.id || null;
+
+  const defaultPattern: ShotType[] = [
+    'establishing',
+    'subject_medium',
+    'detail_insert',
+    'action_wide',
+    'subject_closeup',
+    'subject_medium',
+    'detail_insert',
+    'action_wide',
+    'establishing',
+    'subject_closeup',
+  ];
+
+  // Step 1: Normalize shot_type and entities_in_shot
+  const normalized = scenes.map((sc, idx) => {
+    const fallbackShot = defaultPattern[idx % defaultPattern.length];
+    const shot_type = sc.shot_type ? normalizeShotType(sc.shot_type, fallbackShot) : fallbackShot;
+
+    let entities_in_shot: string[] = [];
+    if (Array.isArray(sc.entities_in_shot)) {
+      entities_in_shot = sc.entities_in_shot
+        .map((ref) => {
+          const cleanRef = String(ref || '').trim();
+          if (!cleanRef) return '';
+          if (validEntityIds.has(cleanRef)) return cleanRef;
+          return entityNameToId.get(cleanRef.toLowerCase()) || cleanRef;
+        })
+        .filter(Boolean);
+    } else if (
+      primaryEntityId &&
+      shot_type !== 'establishing' &&
+      shot_type !== 'detail_insert'
+    ) {
+      entities_in_shot = [primaryEntityId];
+    }
+
+    return {
+      ...sc,
+      shot_type,
+      entities_in_shot: Array.from(new Set(entities_in_shot)),
+    };
+  });
+
+  // Step 2: Ensure >= 20-30% pure environment/object shots (establishing or detail_insert with entities_in_shot: [])
+  const minPureEnvShots =
+    normalized.length >= 3 ? Math.max(1, Math.ceil(normalized.length * 0.25)) : 0;
+
+  const isPureEnvOrDetail = (s: { shot_type: ShotType; entities_in_shot: string[] }) =>
+    (s.shot_type === 'establishing' || s.shot_type === 'detail_insert') &&
+    s.entities_in_shot.length === 0;
+
+  let pureCount = normalized.filter(isPureEnvOrDetail).length;
+
+  // First clear entities from existing establishing/detail_insert shots if needed
+  if (pureCount < minPureEnvShots) {
+    for (let i = 0; i < normalized.length && pureCount < minPureEnvShots; i++) {
+      if (
+        (normalized[i].shot_type === 'establishing' ||
+          normalized[i].shot_type === 'detail_insert') &&
+        normalized[i].entities_in_shot.length > 0
+      ) {
+        normalized[i].entities_in_shot = [];
+        pureCount += 1;
+        adjustments.push(
+          `Scene ${normalized[i].sceneNumber}: cleared entities_in_shot on ${normalized[i].shot_type} shot for clean world/object breathing room.`
+        );
+      }
+    }
+  }
+
+  // Next convert well-spaced slots (Scene 1 establishing, middle/late detail_insert) until >= 25% pure shots
+  if (pureCount < minPureEnvShots) {
+    const candidateIndices: number[] = [];
+    if (normalized.length > 0) candidateIndices.push(0);
+    const step = Math.max(2, Math.floor(normalized.length / Math.max(1, minPureEnvShots)));
+    for (let i = step; i < normalized.length; i += step) {
+      if (!candidateIndices.includes(i)) candidateIndices.push(i);
+    }
+    for (let i = 1; i < normalized.length; i++) {
+      if (!candidateIndices.includes(i)) candidateIndices.push(i);
+    }
+
+    let toggleDetail = false;
+    for (const idx of candidateIndices) {
+      if (pureCount >= minPureEnvShots) break;
+      if (isPureEnvOrDetail(normalized[idx])) continue;
+      const targetShot: ShotType = idx === 0 ? 'establishing' : toggleDetail ? 'establishing' : 'detail_insert';
+      toggleDetail = !toggleDetail;
+      normalized[idx].shot_type = targetShot;
+      normalized[idx].entities_in_shot = [];
+      pureCount += 1;
+      adjustments.push(
+        `Scene ${normalized[idx].sceneNumber}: assigned pure ${targetShot} shot (entities_in_shot: []) to maintain natural shot diversity.`
+      );
+    }
+  }
+
+  // Step 3: Never repeat the same shot_type more than twice in a row
+  const subjectShots: ShotType[] = ['subject_medium', 'action_wide', 'subject_closeup'];
+  const envShots: ShotType[] = ['establishing', 'detail_insert'];
+
+  for (let i = 2; i < normalized.length; i++) {
+    if (
+      normalized[i].shot_type === normalized[i - 1].shot_type &&
+      normalized[i].shot_type === normalized[i - 2].shot_type
+    ) {
+      const current = normalized[i].shot_type;
+      const wasPure = isPureEnvOrDetail(normalized[i]);
+      const nextPool = wasPure ? envShots : subjectShots;
+      const replacement =
+        nextPool.find((candidate) => candidate !== current) ||
+        (current === 'establishing' ? 'detail_insert' : 'action_wide');
+      normalized[i].shot_type = replacement;
+      if (replacement === 'establishing' || replacement === 'detail_insert') {
+        normalized[i].entities_in_shot = [];
+      } else if (normalized[i].entities_in_shot.length === 0 && primaryEntityId) {
+        normalized[i].entities_in_shot = [primaryEntityId];
+      }
+      adjustments.push(
+        `Scene ${normalized[i].sceneNumber}: diversified 3x repeated shot_type "${current}" -> "${replacement}".`
+      );
+    }
+  }
+
+  return { scenes: normalized, adjustments };
+}
 
 /**
  * Fixes awkward phrasing ("alone silhouette" -> "lone silhouette", duplicate adjacent words)
@@ -301,7 +604,6 @@ export function detectAndFixNarrationRepetitionAndGrammar(rawText: string): {
     issues.push('Removed duplicate adjacent function word.');
   }
 
-  // Repair ALL extra same-line "alone / lone / lonely" root repetitions so <= 1 remains per line
   const aloneRootMatches = text.match(/\b(?:alone|lone|lonely)\b/gi);
   if (aloneRootMatches && aloneRootMatches.length > 1) {
     let seenAloneRoot = 0;
@@ -315,10 +617,11 @@ export function detectAndFixNarrationRepetitionAndGrammar(rawText: string): {
     issues.push('Eliminated same-line "alone / lone" root word repetition.');
   }
 
-  // Fix article "An" before non-silent consonant sounds introduced by edits (e.g. "An solitary" -> "A solitary")
-  text = text.replace(/\b([Aa])n\s+(?!(?:[aeiouAEIOU]|hour|honest|honor|heir)\b)([bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ])/g, '$1 $2');
+  text = text.replace(
+    /\b([Aa])n\s+(?!(?:[aeiouAEIOU]|hour|honest|honor|heir)\b)([bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ])/g,
+    '$1 $2'
+  );
 
-  // Repair same-line repeated content word (4+ letters, excluding proper names/stop words)
   const wordTokens = text.match(/\b[a-zA-Z]{4,}\b/g) || [];
   const seen = new Map<string, number>();
   for (const tok of wordTokens) {
@@ -338,88 +641,6 @@ export function detectAndFixNarrationRepetitionAndGrammar(rawText: string): {
   };
 }
 
-const STOCK_STOP_WORDS = new Set([
-  'a',
-  'an',
-  'the',
-  'and',
-  'or',
-  'but',
-  'with',
-  'from',
-  'into',
-  'onto',
-  'over',
-  'under',
-  'through',
-  'during',
-  'for',
-  'this',
-  'that',
-  'these',
-  'those',
-  'very',
-  'really',
-  'just',
-  'subtle',
-  'cinematic',
-  'editorial',
-  'filmable',
-  'framing',
-  'frame',
-  'shot',
-  'shots',
-  'angle',
-  'camera',
-  'movement',
-  'dolly',
-  'orbital',
-  'tracking',
-  'crane',
-  'ascending',
-  'zoom',
-  'macro',
-  'rack',
-  'focus',
-  'lighting',
-  'light',
-  'shadows',
-  'highlights',
-  'aspect',
-  'ratio',
-  'vertical',
-  'portrait',
-  'landscape',
-  'scene',
-  'beat',
-  'style',
-  'visual',
-  'composition',
-  'palette',
-  'negative',
-  'avoid',
-  'no',
-  'not',
-  'never',
-  'leica',
-  '35mm',
-  'anamorphic',
-  'shallow',
-  'depth',
-  'field',
-  'high',
-  'contrast',
-  'detail',
-  'morphs',
-  'pulls',
-  'amber',
-  'navy',
-  'loop',
-  'bright',
-  'daylight',
-  'beige',
-]);
-
 /**
  * Deterministic sanitizer run immediately before TTS (and during script validation).
  * Strips brackets, parentheses, asterisks, ellipses-only cues, prefixed labels,
@@ -429,19 +650,14 @@ export function sanitizeNarrationForTts(rawText: string): string {
   if (!rawText) return '';
 
   let cleaned = String(rawText)
-    // Remove bracketed/parenthesized/braced/angle stage directions
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\([^)]*\)/g, ' ')
     .replace(/\{[^}]*\}/g, ' ')
     .replace(/<[^>]*>/g, ' ')
-    // Remove markdown asterisk actions e.g. *soft wind* or *sighs*
     .replace(/\*[^*]{1,80}\*/g, ' ')
-    // Remove speaker/cue prefixes like "Narrator:" / "SFX:" / "Music:" / "Audio Cue:"
     .replace(/^(?:narrator|voiceover|vo|audio(?:\s+cue)?|music|sfx|sound|camera|visual)\s*:\s*/gim, '')
-    // Remove inline labeled cues like "SFX: soft wind;" or "Music: lo-fi piano."
     .replace(/\b(?:sfx|music|audio\s*cue|sound\s*effect|bgm|camera\s*note)\s*:\s*[^.!?\n]+[.!?]?/gi, ' ');
 
-  // Remove known stage/music/SFX phrases when isolated or separated by commas/dashes
   const escapedPhrases = STAGE_DIRECTION_PHRASES.map((p) =>
     p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   );
@@ -451,7 +667,6 @@ export function sanitizeNarrationForTts(rawText: string): string {
   );
   cleaned = cleaned.replace(isolatedCueRegex, ' ');
 
-  // Remove ellipses (standalone or trailing truncation markers)
   cleaned = cleaned
     .replace(/\.{3,}|…/g, ' ')
     .replace(/^[\s,;—–:-]+/, '')
@@ -459,7 +674,6 @@ export function sanitizeNarrationForTts(rawText: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Fix awkward double punctuation left behind by stripping
   cleaned = cleaned
     .replace(/\s+([.,!?])/g, '$1')
     .replace(/([.,!?]){2,}/g, '$1')
@@ -470,8 +684,7 @@ export function sanitizeNarrationForTts(rawText: string): string {
 
 /**
  * Strips forced padded trailing adverbs ("deeply", "silently", "brightly", "softly",
- * "still", "above", "tonight") when a sentence already stands cleanly without padding,
- * leaving crisp punchy spoken cadence before TTS.
+ * "still", "above", "tonight") when a sentence already stands cleanly without padding.
  */
 export function stripTrailingPaddingAdverbs(rawText: string): {
   text: string;
@@ -525,10 +738,8 @@ export function stripTrailingPaddingAdverbs(rawText: string): {
 }
 
 /**
- * Checks whether a sanitized narration string is a natural, complete, grammatical spoken sentence
- * with zero stage cues, zero meta/camera/style leakage, zero padded trailing filler adverbs,
- * zero telegraphic broken phrasing, zero unfilmable micro-action promises, and (in fiction mode)
- * zero productivity/self-help quote bleed or awkward repetition.
+ * Validates that a narration string is complete, grammatical, free of stage cues, camera/style
+ * leaks, padded trailing adverbs, and (in fiction mode) productivity/self-help quote bleed.
  */
 export function validateCompleteNarrationSentence(
   rawText: string,
@@ -613,7 +824,6 @@ export function validateCompleteNarrationSentence(
     }
   }
 
-  // Ensure no leftover stage cue vocabulary slipped through
   const lower = sanitized.toLowerCase();
   if (
     /\b(lo-?fi piano|instrumental build|soft wind|ambient pad|sub-bass drop|sound effect|fade in|cut to)\b/i.test(
@@ -633,7 +843,6 @@ export function validateCompleteNarrationSentence(
 
 /**
  * Pre-TTS grammar & naturalness rewrite/validation pass.
- * Rewrites fixable padding adverbs and awkward phrasing/repetition cleanly and validates grammar, cadence, and grounding.
  */
 export function rewriteAndValidateNarrationNaturalness(
   rawText: string,
@@ -648,7 +857,6 @@ export function rewriteAndValidateNarrationNaturalness(
   const { text: depadded, strippedWords } = stripTrailingPaddingAdverbs(rawText);
   const repFix = detectAndFixNarrationRepetitionAndGrammar(depadded);
   const cleaned = repFix.text
-    // Repair double spaces / stray commas from stripping
     .replace(/,\s*,+/g, ',')
     .replace(/\s+([.,!?])/g, '$1')
     .replace(/\s+/g, ' ')
@@ -667,70 +875,47 @@ export function rewriteAndValidateNarrationNaturalness(
   };
 }
 
-const NATURAL_FALLBACK_LINES = [
-  (subject: string) =>
-    `${subject} begins in the quiet hour when outside noise finally fades.`,
-  () =>
-    'Everything slows down until only the work right in front of you remains.',
-  () =>
-    'Small details surface quickly once the clutter clears from view.',
-  () =>
-    'Each careful choice builds momentum without rushing the next move.',
-  () =>
-    'Steady progress takes shape step by step when attention stays anchored.',
-  () =>
-    'Keep the rhythm measured and solve the single obstacle directly ahead.',
-  () =>
-    'Under pressure, clear observation holds steady when quick instincts fail.',
-  () =>
-    'Piece by piece, rough fragments lock into something durable and clear.',
-  () =>
-    'The decisive turn happens long before anyone else notices the shift.',
-  (subject: string) =>
-    `That quiet turning point defines ${subject.toLowerCase()} from start to finish.`,
+// Genre-neutral deterministic fallback builders (zero hardcoded sci-fi/productivity/animal clichés)
+const EXPLAINER_FALLBACK_LINES: Array<(subject: string) => string> = [
+  (subject) => `${subject} works because a few quiet design choices solve the hardest constraint first.`,
+  (subject) => `Look closer at ${subject.toLowerCase()}, and the underlying structure becomes clear right away.`,
+  () => 'Every visible layer depends on hidden mechanics balancing pressure, timing, and overall scale.',
+  () => 'Small, repeatable measurements make the real difference between fragile results and lasting reliability.',
+  () => 'When surrounding conditions shift abruptly, the core system adapts instead of breaking apart.',
+  () => 'Notice how each separate component connects straight to the next without wasted motion.',
+  () => 'Most observers overlook that quiet middle step, yet it carries the entire weight of the process.',
+  () => 'Under demanding real-world stress, simple geometry consistently outperforms complicated workarounds.',
+  () => 'Once those interlocking pieces align together, the whole system operates with surprising efficiency.',
+  (subject) => `That practical elegance makes ${subject.toLowerCase()} stand the test of time.`,
 ];
 
-const FICTION_STORY_FALLBACK_LINES: Array<(hero: string, setting: string) => string> = [
-  (hero, setting) =>
-    `${hero} steps out across ${setting}, tracking a faint signal through the haze.`,
-  (hero) =>
-    `${hero} pauses at the ridge and watches a distant beacon flicker against dark stone.`,
-  (hero) =>
-    `The terrain drops steeply ahead, yet ${hero} keeps moving toward the source.`,
-  (hero) =>
-    `A low blue pulse cuts across the ridge, pulling ${hero} closer to the buried relay.`,
-  (hero) =>
-    `Every marker along the path looks older than any map ${hero} has ever carried.`,
-  (hero) =>
-    `${hero} checks the wrist transponder as the frequency climbs stronger ahead.`,
-  (hero) =>
-    `Wind scrapes across the canyon wall while ${hero} crosses the last dark stretch.`,
-  (hero) =>
-    `At the base of the tower, ${hero} uncovers a glowing conduit humming beneath dust.`,
-  (hero) =>
-    `The signal answers at close range, confirming ${hero} did not travel this far in vain.`,
-  (hero) =>
-    `Standing under the open sky, ${hero} locks the beacon in and begins the long climb back.`,
+const NARRATIVE_FALLBACK_LINES: Array<(lead: string, world: string) => string> = [
+  (lead, world) => `${lead} arrives in ${world} just as an unexpected detail changes everything ahead.`,
+  (lead) => `${lead} studies the narrow path forward, weighing what might lie beyond the first turn.`,
+  () => 'Faint clues scattered along the route hint that someone else passed through not long ago.',
+  (lead) => `${lead} follows the quiet trail onward as the surrounding atmosphere begins to shift.`,
+  () => 'A sudden obstacle blocks the easy way through, forcing a much more deliberate choice.',
+  (lead) => `${lead} pauses beside a subtle mark, reading its meaning before taking the next step.`,
+  () => 'With every measured stride forward, the true stakes of the journey come into sharper view.',
+  (lead) => `${lead} commits fully to the crossing just as the decisive turning point finally arrives.`,
+  () => 'Everything that once seemed uncertain now clicks together in a single unmistakable realization.',
+  (lead) => `${lead} steps out into the open ahead, carrying the hard-won answer forward.`,
 ];
 
-/**
- * Cleans structural labels ("Scene 08 — Back to monitor") into a natural conversational subject.
- */
 function cleanTopicSubject(rawTitle: string): string {
   const stripped = sanitizeNarrationForTts(rawTitle)
     .replace(/^(?:scene|beat|step|chapter)\s*\d+\s*[:—–-]\s*/i, '')
     .replace(/^(?:back to monitor|title card|hook|bridge|payoff)\s*$/i, '')
     .trim();
   if (!stripped || stripped.split(/\s+/).length < 2) {
-    return 'this focused journey';
+    return 'this subject';
   }
   return stripped.split(/\s+/).slice(0, 6).join(' ');
 }
 
 /**
  * Repairs or deterministically regenerates an incomplete/cue-polluted/meta-leaked scene narration
- * so every scene speaks as natural human storytelling. Never splices raw visual_prompt fragments,
- * and NEVER injects productivity/self-help quotes in fiction/story mode.
+ * using genre-matched, topic-grounded phrasing without injecting unrelated clichés.
  */
 export function repairOrRegenerateSceneNarration(params: {
   rawNarration: string;
@@ -742,7 +927,10 @@ export function repairOrRegenerateSceneNarration(params: {
   storyBible?: StoryBible | null;
 }): { narration: string; wasRepaired: boolean; reasons: string[] } {
   const isFictionMode = Boolean(
-    params.storyBible?.is_narrative_fiction || params.storyBible?.is_stylized_fiction
+    params.storyBible?.mode === 'narrative_fiction' ||
+      params.storyBible?.mode === 'stylized_animation' ||
+      params.storyBible?.is_narrative_fiction ||
+      params.storyBible?.is_stylized_fiction
   );
   const naturalPass = rewriteAndValidateNarrationNaturalness(params.rawNarration, {
     isFictionMode,
@@ -751,119 +939,109 @@ export function repairOrRegenerateSceneNarration(params: {
     return {
       narration: naturalPass.text,
       wasRepaired: naturalPass.wasRewritten,
-      reasons: naturalPass.wasRewritten
-        ? ['Cleaned narration cadence and repetition before TTS.']
-        : [],
+      reasons: [],
     };
   }
 
-  const candidate = naturalPass.text;
+  let candidate = naturalPass.text;
+  const hasFatalCorruption =
+    !candidate ||
+    BANNED_NARRATION_META_REGEX.test(candidate) ||
+    BROKEN_TELEGRAPHIC_REGEX.test(candidate) ||
+    BANNED_MICRO_ACTION_REGEX.test(candidate) ||
+    (isFictionMode && BANNED_PRODUCTIVITY_QUOTE_REGEX.test(candidate));
 
-  // Attempt surgical sentence-boundary repair if candidate has clean narrative substance
-  if (
-    candidate &&
-    !BANNED_NARRATION_META_REGEX.test(candidate) &&
-    !BROKEN_TELEGRAPHIC_REGEX.test(candidate) &&
-    !BANNED_MICRO_ACTION_REGEX.test(candidate) &&
-    !(isFictionMode && BANNED_PRODUCTIVITY_QUOTE_REGEX.test(candidate))
-  ) {
-    const lastPeriodIdx = Math.max(
-      candidate.lastIndexOf('.'),
-      candidate.lastIndexOf('!'),
-      candidate.lastIndexOf('?')
-    );
-    if (lastPeriodIdx > 12) {
-      const prefix = candidate.slice(0, lastPeriodIdx + 1).trim();
-      const prefixPass = rewriteAndValidateNarrationNaturalness(prefix, { isFictionMode });
-      if (prefixPass.valid) {
-        return {
-          narration: prefixPass.text,
-          wasRepaired: true,
-          reasons: [...naturalPass.reasons, 'Trimmed trailing fragment to last complete sentence.'],
-        };
-      }
-    }
-
+  if (!hasFatalCorruption && candidate) {
     const words = candidate.split(/\s+/).filter(Boolean);
-    const lastWord = words[words.length - 1]?.replace(/[^a-zA-Z']/g, '').toLowerCase();
-    if (words.length >= 4 && lastWord && !HANGING_END_WORDS.has(lastWord)) {
-      const punctuated = `${candidate.replace(/[,;:\-]+$/, '').trim()}.`;
-      const pPass = rewriteAndValidateNarrationNaturalness(punctuated, { isFictionMode });
-      if (pPass.valid) {
-        return {
-          narration: pPass.text,
-          wasRepaired: true,
-          reasons: [...naturalPass.reasons, 'Closed sentence punctuation cleanly.'],
-        };
-      }
+    while (
+      words.length > 0 &&
+      HANGING_END_WORDS.has(words[words.length - 1].replace(/[^a-zA-Z']/g, '').toLowerCase())
+    ) {
+      words.pop();
+    }
+    while (
+      words.length > 3 &&
+      BANNED_TRAILING_FILLER_ADVERBS.has(
+        words[words.length - 1].replace(/[^a-zA-Z']/g, '').toLowerCase()
+      )
+    ) {
+      words.pop();
+    }
+    candidate = words.join(' ').replace(/[,;:\-]+$/, '').trim();
+    if (candidate && !/[.!?]$/.test(candidate)) {
+      candidate = `${candidate}.`;
+    }
+    const recheck = rewriteAndValidateNarrationNaturalness(candidate, { isFictionMode });
+    if (recheck.valid) {
+      return {
+        narration: recheck.text,
+        wasRepaired: true,
+        reasons: naturalPass.reasons,
+      };
     }
   }
 
-  // Deterministic storytelling fallback: story-grounded in fiction mode, NEVER productivity quotes
+  const subject = cleanTopicSubject(params.topicTitle);
+  const idx = Math.max(0, params.sceneNumber - 1);
   if (isFictionMode) {
-    const heroLabel =
+    const firstEntity = params.storyBible?.entities?.[0];
+    const leadLabel =
       params.storyBible?.protagonistName ||
-      (params.storyBible?.protagonistKeyNoun
-        ? `The ${params.storyBible.protagonistKeyNoun}`
-        : 'The traveler');
-    const shortSetting =
-      (params.storyBible?.setting || 'the quiet frontier')
-        .split(/\s+/)
-        .slice(0, 5)
-        .join(' ') || 'the quiet frontier';
-    const storyFn =
-      params.sceneNumber >= params.totalScenes
-        ? FICTION_STORY_FALLBACK_LINES[FICTION_STORY_FALLBACK_LINES.length - 1]
-        : FICTION_STORY_FALLBACK_LINES[
-            Math.max(0, params.sceneNumber - 1) % FICTION_STORY_FALLBACK_LINES.length
-          ];
-    const storyLine = storyFn(heroLabel, shortSetting);
-    const finalStoryCheck = validateCompleteNarrationSentence(storyLine, { isFictionMode: true });
+      firstEntity?.name ||
+      (params.storyBible?.protagonistKeyNoun ? `The ${params.storyBible.protagonistKeyNoun}` : 'The lead');
+    const settingText =
+      (params.storyBible?.setting || '').split(/\s+/).slice(0, 5).join(' ') || 'the scene';
+    let fallbackLine = NARRATIVE_FALLBACK_LINES[idx % NARRATIVE_FALLBACK_LINES.length](
+      leadLabel,
+      settingText
+    );
+    if (params.previousFallbackText && fallbackLine === params.previousFallbackText) {
+      fallbackLine = NARRATIVE_FALLBACK_LINES[(idx + 1) % NARRATIVE_FALLBACK_LINES.length](
+        leadLabel,
+        settingText
+      );
+    }
     return {
-      narration: finalStoryCheck.valid
-        ? finalStoryCheck.sanitized
-        : `${heroLabel} pushes forward toward the distant signal across the ridge.`,
+      narration: fallbackLine,
       wasRepaired: true,
-      reasons: [...naturalPass.reasons, 'Rewrote narration into seamless story-grounded dialogue.'],
+      reasons: naturalPass.reasons,
     };
   }
 
-  const cleanSubject = cleanTopicSubject(params.topicTitle);
-  const templateFn =
-    NATURAL_FALLBACK_LINES[
-      Math.max(0, params.sceneNumber - 1) % NATURAL_FALLBACK_LINES.length
-    ];
-  const candidateFallback =
-    params.sceneNumber >= params.totalScenes
-      ? NATURAL_FALLBACK_LINES[NATURAL_FALLBACK_LINES.length - 1](cleanSubject)
-      : templateFn(cleanSubject);
-
-  const finalCheck = validateCompleteNarrationSentence(candidateFallback);
+  let fallbackLine = EXPLAINER_FALLBACK_LINES[idx % EXPLAINER_FALLBACK_LINES.length](subject);
+  if (params.previousFallbackText && fallbackLine === params.previousFallbackText) {
+    fallbackLine = EXPLAINER_FALLBACK_LINES[(idx + 1) % EXPLAINER_FALLBACK_LINES.length](subject);
+  }
   return {
-    narration: finalCheck.valid
-      ? finalCheck.sanitized
-      : 'Each careful step builds clear momentum without rushing the next move.',
+    narration: fallbackLine,
     wasRepaired: true,
-    reasons: [...naturalPass.reasons, 'Rewrote broken narration into natural spoken storytelling.'],
+    reasons: naturalPass.reasons,
   };
 }
 
 /**
- * Splits spoken text on natural phrase & punctuation boundaries (never blindly mid-phrase)
- * so subtitles never break like "It is one in the" / "morning, the street lies silent".
+ * Splits spoken narration cleanly into natural, grammatically complete subtitle chunks
+ * (3-5 words max, max ~28 chars), NEVER stranding trailing articles/prepositions.
  */
 export function splitTextIntoSubtitlePhrases(
   rawText: string,
-  options?: { maxWordsPerLine?: number; maxCharsPerLine?: number }
+  maxWordsOrOptions:
+    | number
+    | { maxWordsPerLine?: number; maxCharsPerLine?: number } = 5,
+  maxCharsArg = 28
 ): string[] {
-  const clean = sanitizeNarrationForTts(rawText);
-  if (!clean) return [];
+  const maxWords =
+    typeof maxWordsOrOptions === 'number'
+      ? maxWordsOrOptions
+      : maxWordsOrOptions?.maxWordsPerLine ?? 5;
+  const maxChars =
+    typeof maxWordsOrOptions === 'number'
+      ? maxCharsArg
+      : maxWordsOrOptions?.maxCharsPerLine ?? maxCharsArg;
+  const sanitized = sanitizeNarrationForTts(rawText);
+  if (!sanitized) return [];
 
-  const maxWords = Math.max(3, options?.maxWordsPerLine ?? 5);
-  const maxChars = Math.max(18, options?.maxCharsPerLine ?? 30);
-
-  // Step 1: Split strictly on major & minor punctuation boundaries while keeping closing marks
-  const clauses = clean
+  const clauses = sanitized
     .split(/(?<=[.!?,;:—–])\s+/)
     .map((c) => c.trim())
     .filter(Boolean);
@@ -878,22 +1056,24 @@ export function splitTextIntoSubtitlePhrases(
       return [joined];
     }
 
-    // Search for the highest-scoring split point k (left = [0..k), right = [k..n))
     let bestIdx = -1;
-    let bestScore = -Infinity;
-    const mid = words.length / 2;
+    let bestScore = -1e9;
+    const minLeft = words.length >= 4 ? 2 : 1;
+    const maxLeft = Math.min(words.length - 1, maxWords);
 
-    for (let k = 1; k < words.length; k++) {
+    for (let k = minLeft; k <= maxLeft; k++) {
       const leftWords = words.slice(0, k);
       const rightWords = words.slice(k);
       const leftStr = leftWords.join(' ');
-      const rightStr = rightWords.join(' ');
+      if (leftStr.length > maxChars + 4 && k > minLeft) continue;
 
-      let score = -Math.abs(k - mid) * 2.5; // Favor balanced splits
-
-      if (leftWords.length > maxWords) score -= (leftWords.length - maxWords) * 35;
-      if (leftStr.length > maxChars) score -= (leftStr.length - maxChars) * 2.5;
-      if (rightWords.length === 1 && words.length >= 4) score -= 45; // Avoid single-word orphan
+      let score = 0;
+      const balanceDiff = Math.abs(leftWords.length - Math.min(rightWords.length, maxWords));
+      score -= balanceDiff * 6;
+      if (leftWords.length >= 3 && leftWords.length <= 5) score += 20;
+      if (rightWords.length === 1) score -= 45;
+      if (leftStr.length <= maxChars) score += 15;
+      else score -= (leftStr.length - maxChars) * 4;
 
       const leftEnd = leftWords[leftWords.length - 1]
         .replace(/[^a-zA-Z']/g, '')
@@ -903,10 +1083,10 @@ export function splitTextIntoSubtitlePhrases(
         .toLowerCase();
 
       if (HANGING_END_WORDS.has(leftEnd)) {
-        score -= 120; // Strongly forbid stranding articles/prepositions like "in the"
+        score -= 120;
       }
       if (SUBTITLE_CLAUSE_START_WORDS.has(rightStart)) {
-        score += 55; // Strongly reward breaking cleanly before "in", "when", "and", "under", etc.
+        score += 55;
       }
       if (/[,;:—–.!?]$/.test(leftWords[leftWords.length - 1])) {
         score += 90;
@@ -936,63 +1116,26 @@ export function splitTextIntoSubtitlePhrases(
 }
 
 /**
- * Detects when a scene explicitly requires an AI-generated keyframe/motion clip rather than generic B-roll
- * (e.g. surreal visual metaphors like code dissolving into a skyline).
+ * Detects when a scene explicitly requires an AI-generated visual rather than stock B-roll.
  */
 export function detectVisualMetaphorRequirement(
   visualPrompt: string,
   narration?: string
 ): boolean {
   const combined = `${visualPrompt || ''} ${narration || ''}`.toLowerCase();
-  return /\b(dissolv\w*|morph\w*|transform\w*|code into|skyline made of|constellation|floating|surreal|metaphor|hologram|particles|glowing lines rising|impossible|split-diopter)\b/i.test(
+  return /\b(dissolv\w*|morph\w*|transform\w*|constellation|floating|surreal|metaphor|hologram|particles|glowing lines rising|impossible|split-diopter|cross[\s-]?section|cutaway\s+diagram|microscopic\s+view)\b/i.test(
     combined
   );
 }
 
-export const ANTI_COLLAGE_NEGATIVE_PROMPT =
-  'collage, grid, split screen, tiled panels, moodboard, poster mosaic, sticker overlay, floating logo, duplicate characters, extra character, multiple views, text, signage, letters, words, watermark, newspaper, billboard, banners, blurry, deformed, cropped face, floating torso, missing legs, amputated, duplicate person, double helmet, detached floating helmet, deformed hands, fused fingers, claw hands, extra limbs, black and white, monochrome, unrelated text';
-
-const STYLIZED_FICTION_REGEX =
-  /\b(rabbit|bunny|fox|bear|squirrel|mouse|hedgehog|owl|duck|frog|turtle|cat|dog|wolf|raccoon|deer|dragon|fairy|gnome|elf|pixar|3d animated|cartoon|storybook|fable|talking animal|wearing a|yellow raincoat|illustrated|illustration|watercolor|gouache|whimsical|mascot|plush)\b/i;
-
-const NARRATIVE_FICTION_REGEX =
-  /\b(spacesuit|visor helmet|astronaut|explorer|salvage pilot|starship|exoplanet|alien|sci-?fi|20\d\d|21\d\d|beacon|monolith|wasteland|colony|expedition|detective|survivor|wanderer|nomad|odyssey|short film|story about|follows a|discovers a|quest)\b/i;
-
-const COMMON_NON_NAME_CAPS = new Set([
-  'The', 'In', 'On', 'At', 'An', 'As', 'By', 'To', 'For', 'Of', 'And', 'But', 'Or',
-  'Create', 'Make', 'Generate', 'Write', 'Build', 'Scene', 'City', 'Time', 'Night',
-  'Late', 'One', 'Two', 'Three', 'Short', 'Vertical', 'Film', 'Story', 'Chapter',
-  'Blue', 'Red', 'Yellow', 'Green', 'Dark', 'Light', 'Moody', 'Cinematic', 'Sci',
-  'Fi', 'Style', 'Focus', 'Deep', 'Sunny', 'Coast', 'Road', 'Street', 'Block',
-]);
-
-const CAR_VEHICLE_REGEX =
-  /\b(?:vintage\s+|classic\s+|tiny\s+|small\s+|shiny\s+|old\s+|red\s+|blue\s+|yellow\s+|green\s+|white\s+|black\s+){0,4}(?:open[\s-]?top\s+)?(?:two[\s-]?seat\s+)?(?:convertible(?:\s+car)?|sports\s+car|vintage\s+car|red\s+car|sedan|coupe|roadster|truck|jeep|taxi|van|car)\b/i;
-
-const BIKE_VEHICLE_REGEX =
-  /\b(?:vintage\s+|small\s+|red\s+|blue\s+|yellow\s+){0,3}(?:bicycle|tricycle|unicycle|bike)\b/i;
-
-const MOTO_VEHICLE_REGEX =
-  /\b(?:vintage\s+|small\s+|red\s+|blue\s+){0,3}(?:motorcycle|motorbike|vespa|scooter|moped)\b/i;
-
-const VEHICLE_CONFLICT_LEXICON: Record<VehicleFamily, RegExp> = {
-  car: /\b(bike|bikes|bicycle|bicycles|tricycle|unicycle|handlebars|kickstand|bicycle bell|bike lane|motorcycle|motorbike|scooter|pedaling)\b/i,
-  bike: /\b(convertible|sedan|coupe|roadster|steering wheel|car door|car hood|windshield|glovebox|dashboard)\b/i,
-  motorcycle: /\b(convertible|sedan|bicycle|tricycle|steering wheel|car door)\b/i,
-  train: /\b(convertible|bicycle|handlebars|motorcycle|sailboat)\b/i,
-  boat: /\b(convertible|bicycle|handlebars|steering wheel|asphalt|highway)\b/i,
-  aircraft: /\b(convertible|bicycle|handlebars|subway|train track)\b/i,
-  none: /$^/,
-};
-
 /**
- * Resolves ONE cohesive art style across all scenes depending on whether the prompt describes
- * stylized fiction (e.g. a rabbit in a yellow raincoat) or grounded documentary/realism.
+ * Resolves ONE cohesive art style across all scenes based on Stage 1 genre mode and visual style.
  */
 export function resolveCohesiveStoryVisualStyle(params: {
   prompt: string;
   title?: string;
   visualStyle?: string;
+  mode?: PlannerGenreMode;
 }): {
   is_stylized_fiction: boolean;
   canonical_visual_style: string;
@@ -1000,50 +1143,63 @@ export function resolveCohesiveStoryVisualStyle(params: {
 } {
   const combined = `${params.prompt} ${params.title || ''} ${params.visualStyle || ''}`;
   const lower = combined.toLowerCase();
-  const isStylized = STYLIZED_FICTION_REGEX.test(combined);
+  const isStylized =
+    params.mode === 'stylized_animation' || STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined);
 
   if (!isStylized) {
     const cleanStyle = stripCollageAndTextTriggers(params.visualStyle || '')
       .split(/\s+/)
-      .slice(0, 7)
+      .slice(0, 8)
       .join(' ');
     return {
       is_stylized_fiction: false,
       canonical_visual_style:
-        cleanStyle || 'clean 35mm documentary photograph, natural depth of field',
+        cleanStyle || 'cinematic 35mm film still, natural depth of field',
       medium_noun: 'photograph',
     };
   }
 
-  if (/\b(watercolor|gouache|storybook|2d|sketch|pencil|illustrated|illustration|picture book)\b/i.test(lower)) {
+  if (/\b(watercolor|gouache|storybook|2d|sketch|pencil|illustrated|illustration|picture book|hand[\s-]?drawn|anime|cel[\s-]?shaded)\b/i.test(lower)) {
+    const cleanStyle = stripCollageAndTextTriggers(params.visualStyle || '')
+      .split(/\s+/)
+      .slice(0, 8)
+      .join(' ');
     return {
       is_stylized_fiction: true,
       canonical_visual_style:
-        'clean cinematic storybook illustration, warm cohesive lighting, shallow depth of field',
+        cleanStyle ||
+        'cinematic storybook illustration, cohesive palette, soft atmospheric lighting',
       medium_noun: 'illustration',
+    };
+  }
+
+  if (/\b(claymation|stop[\s-]?motion|paper[\s-]?cut|papercraft)\b/i.test(lower)) {
+    return {
+      is_stylized_fiction: true,
+      canonical_visual_style:
+        'tactile handcrafted miniature stop-motion film still, soft studio lighting, shallow depth of field',
+      medium_noun: '3D animated film still',
     };
   }
 
   return {
     is_stylized_fiction: true,
     canonical_visual_style:
-      'stylized 3D animated film still, Pixar-inspired lighting, clean depth of field',
+      'stylized 3D animated film still, soft cinematic lighting, clean depth of field',
     medium_noun: '3D animated film still',
   };
 }
 
 function extractProtagonistNameFromText(text: string): string {
   if (!text) return '';
-  // Pattern 1: "salvage pilot Mara", "explorer Mara", "astronaut Elena", "detective Kael"
   const roleNameMatch = text.match(
-    /\b(?:salvage\s+pilot|pilot|explorer|astronaut|scout|traveler|wanderer|detective|survivor|engineer|scientist|captain|commander|named|called)\s+([A-Z][a-z]{2,14})\b/
+    /\b(?:named|called|protagonist|character|detective|captain|doctor|professor|pilot|explorer|chef|artist|inventor|guard|keeper|scout|traveler|wanderer|survivor|engineer|scientist|sailor|merchant|apprentice)\s+([A-Z][a-z]{2,14})\b/
   );
   if (roleNameMatch?.[1] && !COMMON_NON_NAME_CAPS.has(roleNameMatch[1])) {
     return roleNameMatch[1];
   }
-  // Pattern 2: "Mara, lone female explorer" or "Mara, a lone female explorer"
   const leadCommaMatch = text.match(
-    /\b([A-Z][a-z]{2,14}),\s+(?:a\s+|an\s+|the\s+)?(?:(?:lone|female|male|young|old|weathered|veteran|salvage|solo|stranded|brave|quiet)\s+){0,3}(?:explorer|pilot|astronaut|scout|traveler|survivor|engineer|scientist|rabbit|fox)\b/
+    /\b([A-Z][a-z]{2,14}),\s+(?:a\s+|an\s+|the\s+)?(?:(?:lone|young|old|retired|veteran|quiet|curious|clever|brave|small|tall)\s+){0,2}[a-z]{3,16}\b/
   );
   if (leadCommaMatch?.[1] && !COMMON_NON_NAME_CAPS.has(leadCommaMatch[1])) {
     return leadCommaMatch[1];
@@ -1054,23 +1210,30 @@ function extractProtagonistNameFromText(text: string): string {
 function extractOutfitLockFromText(text: string): string {
   if (!text) return '';
   const outfitMatch = text.match(
-    /\b(?:in|wearing)\s+((?:a\s+|an\s+)?[^.,;]{6,95}?(?:spacesuit|suit|raincoat|jacket|coat|cloak|armor|uniform|harness|helmet|visor)(?:\s+(?:with|and)\s+[^.,;]{3,65})?)/i
+    /\b(?:in|wearing)\s+((?:a\s+|an\s+)?[^.,;]{4,80}?(?:suit|spacesuit|coat|raincoat|jacket|cloak|robe|armor|uniform|apron|sweater|scarf|hat|helmet|vest|overalls|boots|glasses)(?:\s+(?:with|and)\s+[^.,;]{3,50})?)/i
   );
   if (outfitMatch?.[1]) {
-    return stripCollageAndTextTriggers(outfitMatch[1])
-      .replace(/^(?:a|an)\s+/i, '')
-      .split(/\s+/)
-      .slice(0, 16)
-      .join(' ')
-      .trim();
+    return normalizeEntityVisualLock(
+      outfitMatch[1].replace(/^(?:a|an)\s+/i, ''),
+      12
+    );
   }
   return '';
 }
 
+function slugifyEntityId(name: string, index: number): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24);
+  return slug || `entity_${index + 1}`;
+}
+
 /**
- * Extracts and locks the canonical Story Bible (`protagonist`, `protagonistName`, `outfit_lock`,
- * `canonical_character_token`, `primary_vehicle`, `setting`, `color_grade_lock`,
- * `canonical_visual_style`) before any scenes are finalized or rendered.
+ * Extracts and locks the generic Stage 2 Entity Bible + Story Bible (`mode`, `media_strategy`,
+ * `entities`, setting, vehicle, color grade, and cohesive visual style) with ZERO hardcoded
+ * character or topic defaults.
  */
 export function extractCanonicalStoryBible(params: {
   prompt: string;
@@ -1079,22 +1242,44 @@ export function extractCanonicalStoryBible(params: {
   globalStyle: GlobalStyleBible;
   llmStoryBible?: Partial<StoryBible> | null;
 }): StoryBible {
+  const llm = params.llmStoryBible || {};
+  const classification = classifyPromptGenreAndMediaStrategy({
+    prompt: params.prompt,
+    title: params.title,
+    visualStyle: params.visualStyle,
+    llmMode: llm.mode || params.globalStyle.mode,
+    llmMediaStrategy: llm.media_strategy || params.globalStyle.media_strategy,
+  });
+
   const styleResolved = resolveCohesiveStoryVisualStyle({
     prompt: params.prompt,
     title: params.title,
     visualStyle: params.visualStyle,
+    mode: classification.mode,
   });
 
   const combined = `${params.prompt} ${params.title || ''}`.replace(/\s+/g, ' ').trim();
-  const llm = params.llmStoryBible || {};
-  const isNarrativeFiction =
-    Boolean(llm.is_narrative_fiction) ||
-    styleResolved.is_stylized_fiction ||
-    NARRATIVE_FICTION_REGEX.test(combined);
+  const isNarrativeFiction = classification.mode === 'narrative_fiction';
 
-  // 1. Protagonist name + strict unchanging outfit/helmet token
+  // 1. Generic entities array (each visual_lock <= 12 words)
+  const entities: EntityBibleEntry[] = [];
+  const seenEntityIds = new Set<string>();
+  if (Array.isArray(llm.entities)) {
+    llm.entities.forEach((rawEnt, idx) => {
+      if (!rawEnt || typeof rawEnt !== 'object') return;
+      const name = stripCollageAndTextTriggers(String(rawEnt.name || '')).trim();
+      const visual_lock = normalizeEntityVisualLock(String(rawEnt.visual_lock || ''), 12);
+      if (!name || !visual_lock) return;
+      const id = slugifyEntityId(String(rawEnt.id || name), idx);
+      if (seenEntityIds.has(id)) return;
+      seenEntityIds.add(id);
+      entities.push({ id, name, visual_lock });
+    });
+  }
+
+  // 2. Protagonist / lead subject extraction purely from prompt or LLM output (NO hardcoded defaults)
   const rawLlmProtagonist = stripCollageAndTextTriggers(String(llm.protagonist || '').trim());
-  const rawLlmOutfit = stripCollageAndTextTriggers(String(llm.outfit_lock || '').trim());
+  const rawLlmOutfit = normalizeEntityVisualLock(String(llm.outfit_lock || ''), 12);
   const protagonistName =
     String(llm.protagonistName || '').trim() ||
     extractProtagonistNameFromText(rawLlmProtagonist) ||
@@ -1103,103 +1288,107 @@ export function extractCanonicalStoryBible(params: {
   let protagonist = rawLlmProtagonist;
   let protagonistKeyNoun = String(llm.protagonistKeyNoun || '').trim().toLowerCase();
 
-  if (!protagonist) {
-    const animalMatch = combined.match(
-      /\b(?:one\s+|a\s+|an\s+|the\s+)?((?:[a-z]+\s+){0,3}(?:rabbit|bunny|fox|bear|squirrel|mouse|owl|duck|cat|dog|frog|turtle|hedgehog|raccoon)(?:\s+(?:wearing|in|with)\s+(?:a\s+|an\s+|the\s+)?[a-z]+(?:\s+[a-z]+){0,3})?)/i
-    );
-    const humanMatch = combined.match(
-      /\b(?:one\s+|a\s+|an\s+|the\s+)?((?:[a-z-]+\s+){0,3}(?:explorer|astronaut|salvage\s+pilot|pilot|scout|survivor|wanderer|developer|engineer|founder|architect|chef|traveler|cyclist|runner|artist|driver|child|girl|boy)(?:\s+(?:wearing|in)\s+[^.,;]{3,75})?)/i
-    );
-    const picked = (animalMatch?.[1] || humanMatch?.[1] || '').trim();
-    if (picked) {
-      protagonist = picked.replace(/^(?:a|an|the)\s+/i, '');
-    }
+  if (!protagonist && entities.length > 0 && classification.isFictionMode) {
+    protagonist = `${entities[0].name}, ${entities[0].visual_lock}`;
   }
 
-  let outfitLock =
+  const outfitLock =
     rawLlmOutfit ||
     extractOutfitLockFromText(rawLlmProtagonist) ||
     extractOutfitLockFromText(combined);
 
-  // If sci-fi explorer/astronaut/pilot has no explicit outfit specified, lock one cohesive spacesuit token
-  if (
-    !outfitLock &&
-    /\b(explorer|astronaut|salvage\s+pilot|spacesuit|exoplanet|alien\s+world)\b/i.test(
-      `${protagonist} ${combined}`
-    )
-  ) {
-    outfitLock =
-      'weathered ochre-yellow spacesuit with black chest harness and round matte-dark visor helmet';
+  if (!protagonist && protagonistName) {
+    protagonist = outfitLock ? `${protagonistName} in ${outfitLock}` : protagonistName;
   }
 
-  if (protagonist) {
-    protagonist = protagonist
-      .replace(/^(?:exactly\s+one|only\s+one|one|a|an|the)\s+/i, '')
-      .trim();
-    if (protagonist && !protagonistName) {
-      protagonist = `one ${protagonist}`;
-    } else if (protagonist && protagonistName && !protagonist.toLowerCase().includes(protagonistName.toLowerCase())) {
-      protagonist = `${protagonistName}, ${protagonist}`;
+  // Generic unnamed lead-entity extractor for prompts like "story about one/a <subject> wearing/in <trait>"
+  if (!protagonist && classification.isFictionMode) {
+    const subjectClauseMatch = combined.match(
+      /\b(?:about|featuring|following|follows|starring)\s+(?:a|an|one|the)\s+([a-z0-9\-\s]{3,85}?)(?=\s+(?:driving|riding|flying|crossing|walking|searching|sailing|exploring|traveling|travelling|wandering|running|trying|who|that|down|through|across|toward|towards|into)\b|[.;!?]|$)/i
+    );
+    if (subjectClauseMatch?.[1]) {
+      const cleanedSubject = stripCollageAndTextTriggers(subjectClauseMatch[1]).trim();
+      if (cleanedSubject.length >= 3) {
+        protagonist = cleanedSubject;
+      }
     }
-    if (!protagonistKeyNoun) {
-      const nounMatch = protagonist.match(
-        /\b(rabbit|bunny|fox|bear|squirrel|mouse|owl|duck|cat|dog|frog|turtle|hedgehog|raccoon|explorer|astronaut|pilot|scout|survivor|wanderer|developer|engineer|founder|architect|chef|traveler|cyclist|runner|artist|driver|child|girl|boy)\b/i
-      );
-      protagonistKeyNoun = nounMatch?.[1]?.toLowerCase() || (protagonistName ? protagonistName.toLowerCase() : '');
-    }
-  } else if (protagonistName) {
-    protagonist = outfitLock
-      ? `${protagonistName}, lone explorer in a ${outfitLock}`
-      : `${protagonistName}, lone explorer`;
-    protagonistKeyNoun = 'explorer';
   }
 
-  // Build strict verbatim canonical character + outfit token
-  let canonicalCharacterToken = stripCollageAndTextTriggers(
-    String(llm.canonical_character_token || '').trim()
+  if (protagonist && !protagonistKeyNoun) {
+    protagonistKeyNoun = protagonistName
+      ? protagonistName.toLowerCase()
+      : protagonist.split(/\s+/).filter(Boolean)[0]?.toLowerCase() || '';
+  }
+
+  // Ensure primary entity exists in entities[] when protagonist is explicitly described
+  if (entities.length === 0 && (protagonist || outfitLock)) {
+    const leadName = protagonistName || protagonist.split(',')[0].split(/\s+/).slice(0, 3).join(' ').trim();
+    const leadLock = normalizeEntityVisualLock(
+      outfitLock && protagonist && !protagonist.toLowerCase().includes(outfitLock.toLowerCase().slice(0, 12))
+        ? `${protagonist}, ${outfitLock}`
+        : protagonist || outfitLock,
+      12
+    );
+    if (leadName && leadLock) {
+      const id = slugifyEntityId(leadName, 0);
+      seenEntityIds.add(id);
+      entities.push({ id, name: leadName, visual_lock: leadLock });
+    }
+  }
+
+  let canonicalCharacterToken = normalizeEntityVisualLock(
+    String(llm.canonical_character_token || '').trim(),
+    12
   );
-  if (!canonicalCharacterToken && protagonist) {
-    if (outfitLock && !protagonist.toLowerCase().includes(outfitLock.toLowerCase().slice(0, 14))) {
-      canonicalCharacterToken = `${protagonist} in a ${outfitLock}`;
-    } else {
-      canonicalCharacterToken = protagonist;
-    }
-  }
-  if (canonicalCharacterToken) {
-    canonicalCharacterToken = canonicalCharacterToken
-      .replace(/\s+/g, ' ')
-      .split(/\s+/)
-      .slice(0, 20)
-      .join(' ')
-      .trim();
+  if (!canonicalCharacterToken && entities.length > 0) {
+    canonicalCharacterToken = entities[0].visual_lock;
+  } else if (!canonicalCharacterToken && protagonist) {
+    canonicalCharacterToken = normalizeEntityVisualLock(protagonist, 12);
   }
 
-  // 2. Canonical primary_vehicle + strict vehicleFamily lock
+  // 3. Generic vehicle lock (only if mentioned in prompt or LLM story_bible)
   let rawVehicle = stripCollageAndTextTriggers(String(llm.primary_vehicle || '').trim());
   if (!rawVehicle || /^none$/i.test(rawVehicle)) {
-    const carMatch = combined.match(CAR_VEHICLE_REGEX);
-    const motoMatch = combined.match(MOTO_VEHICLE_REGEX);
-    const bikeMatch = combined.match(BIKE_VEHICLE_REGEX);
-    rawVehicle = (carMatch?.[0] || motoMatch?.[0] || bikeMatch?.[0] || '').trim();
+    const matched =
+      combined.match(CAR_VEHICLE_REGEX)?.[0] ||
+      combined.match(MOTO_VEHICLE_REGEX)?.[0] ||
+      combined.match(BIKE_VEHICLE_REGEX)?.[0] ||
+      combined.match(BOAT_VEHICLE_REGEX)?.[0] ||
+      combined.match(TRAIN_VEHICLE_REGEX)?.[0] ||
+      combined.match(AIRCRAFT_VEHICLE_REGEX)?.[0] ||
+      '';
+    rawVehicle = matched.trim();
   }
 
   let vehicleFamily: VehicleFamily = 'none';
   if (rawVehicle && !/^none$/i.test(rawVehicle)) {
     const vLower = rawVehicle.toLowerCase();
-    if (/\b(convertible|car|sedan|coupe|roadster|truck|jeep|taxi|van)\b/.test(vLower)) {
+    if (/\b(car|sedan|coupe|roadster|hatchback|truck|jeep|taxi|van)\b/.test(vLower)) {
       vehicleFamily = 'car';
     } else if (/\b(motorcycle|motorbike|vespa|scooter|moped)\b/.test(vLower)) {
       vehicleFamily = 'motorcycle';
     } else if (/\b(bicycle|tricycle|unicycle|bike)\b/.test(vLower)) {
       vehicleFamily = 'bike';
-    } else if (/\b(train|locomotive|tram)\b/.test(vLower)) {
+    } else if (/\b(train|locomotive|tram|streetcar)\b/.test(vLower)) {
       vehicleFamily = 'train';
-    } else if (/\b(boat|ship|sailboat|yacht)\b/.test(vLower)) {
+    } else if (/\b(boat|ship|sailboat|trawler|schooner|ferry|vessel|yacht|kayak|canoe)\b/.test(vLower)) {
       vehicleFamily = 'boat';
-    } else if (/\b(airplane|plane|jet|helicopter|rocket)\b/.test(vLower)) {
+    } else if (/\b(airplane|plane|jet|helicopter|biplane|glider|airship|zeppelin|seaplane|aircraft|starship|spacecraft)\b/.test(vLower)) {
       vehicleFamily = 'aircraft';
     }
     rawVehicle = rawVehicle.replace(/^(?:exactly\s+one|only\s+one|one|a|an|the)\s+/i, '').trim();
+
+    if (rawVehicle && !entities.some((e) => e.name.toLowerCase().includes(rawVehicle.toLowerCase()))) {
+      const vid = slugifyEntityId(rawVehicle, entities.length);
+      if (!seenEntityIds.has(vid)) {
+        seenEntityIds.add(vid);
+        entities.push({
+          id: vid,
+          name: rawVehicle,
+          visual_lock: normalizeEntityVisualLock(rawVehicle, 12),
+        });
+      }
+    }
   } else {
     rawVehicle = 'none';
   }
@@ -1210,10 +1399,10 @@ export function extractCanonicalStoryBible(params: {
       .split(/\s+/)
       .slice(0, 12)
       .join(' ') ||
-    'clean outdoor coastal road';
+    'grounded natural environment';
 
   const canonicalStyle =
-    styleResolved.is_stylized_fiction
+    classification.mode === 'stylized_animation'
       ? styleResolved.canonical_visual_style
       : stripCollageAndTextTriggers(String(llm.canonical_visual_style || '').trim()) ||
         styleResolved.canonical_visual_style;
@@ -1221,10 +1410,13 @@ export function extractCanonicalStoryBible(params: {
   const colorGradeLock =
     stripCollageAndTextTriggers(String(llm.color_grade_lock || '').trim()) ||
     (params.globalStyle.is_dark_night_mood
-      ? 'consistent deep slate and warm ochre color grade'
-      : 'consistent warm natural full color grade');
+      ? 'consistent low-key moody color grade'
+      : 'consistent natural full-color film grade');
 
   return {
+    mode: classification.mode,
+    media_strategy: classification.media_strategy,
+    entities,
     protagonist,
     protagonistName: protagonistName || undefined,
     protagonistKeyNoun,
@@ -1243,8 +1435,7 @@ export function extractCanonicalStoryBible(params: {
 
 /**
  * Strips collage/grid/multi-panel/text-banner triggers, accidental monochrome switches,
- * AND quoted sign strings before building any prompt sent to image generators so diffusion
- * models never render comic panels, moodboards, newspapers, posters, B&W drift, or garbled signage.
+ * and quoted sign strings before sending prompts to image generators.
  */
 export function stripCollageAndTextTriggers(rawText: string): string {
   if (!rawText) return '';
@@ -1252,10 +1443,8 @@ export function stripCollageAndTextTriggers(rawText: string): string {
     .replace(/\[Global Style Lock:[^\]]*\]/gi, ' ')
     .replace(/\[Avoid:[^\]]*\]/gi, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
-    // Strip quoted words like "SLOW DOWN" or 'STOP' that trigger text gibberish
     .replace(/["“”][^"“”]{1,48}["“”]/g, ' ')
     .replace(/'[A-Z0-9][A-Z0-9\s!?.,-]{1,36}'/g, ' ')
-    // Strip explicit anti-pattern trigger words (even when preceded by "no")
     .replace(
       /\b(?:no\s+)?(?:collage|collages|montage|storyboard|storyboards|sequence|multiple\s+(?:panels|frames|shots|views|characters)|multiple|newspaper|newspapers|posters|poster|signs|signage|billboard|billboards|split[\s-]?screen|tiled\s+panels|grid|moodboard|mosaic|sticker\s+overlay|stickers|floating\s+logo|logos|watermark|watermarks|comic\s+strip|comic\s+panels|garbled\s+text|words|letters|black[\s-]?and[\s-]?white|b&w|monochrome|grayscale|greyscale)\b/gi,
       ' '
@@ -1268,9 +1457,8 @@ export function stripCollageAndTextTriggers(rawText: string): string {
 }
 
 /**
- * Rewrites known AI image-breaker visual phrases (visor mirror reflections that cause double-helmet
- * ghosts, extreme macro gloved hands gripping rock that cause deformed/fused fingers) into clean,
- * readable cinematic alternatives.
+ * Rewrites universal AI-hostile visual tropes (mirrors/reflections that cause duplicate bodies,
+ * dense text signs/screens, extreme deformed-hand close-ups) into clean, single-frame imagery.
  */
 export function rewriteAiBreakerVisualPhrases(rawText: string): {
   text: string;
@@ -1280,23 +1468,30 @@ export function rewriteAiBreakerVisualPhrases(rawText: string): {
   let out = String(rawText);
   let wasRewritten = false;
 
-  const visorReflectionRegex =
-    /\b(?:(?:extreme\s+)?close[\s-]?up\s+of\s+)?(?:a\s+|her\s+|his\s+|the\s+)?(?:mirror\s+|mirrored\s+)?(?:reflections?\s+(?:in|inside|on|across)\s+(?:her\s+|his\s+|the\s+|a\s+)?(?:helmet\s+|dark\s+)?(?:visor|glass|helmet|faceplate)|(?:helmet\s+)?visor\s+(?:reflecting|mirroring)\s+[^,.]*)/gi;
-  if (visorReflectionRegex.test(out)) {
+  const mirrorReflectionRegex =
+    /\b(?:(?:extreme\s+)?close[\s-]?up\s+of\s+)?(?:a\s+|her\s+|his\s+|their\s+|the\s+)?(?:mirror\s+|mirrored\s+)?(?:reflections?\s+(?:in|inside|on|across)\s+(?:(?:a|an|her|his|their|the|dark|shiny|curved|tinted|glass|helmet)\s+){0,3}(?:mirror|visor|glass|window|helmet|faceplate|screen)|(?:mirror|visor|glass)\s+(?:reflecting|mirroring)\s+[^,.]*)/gi;
+  if (mirrorReflectionRegex.test(out)) {
     out = out.replace(
-      visorReflectionRegex,
-      'over-the-shoulder view looking toward a softly glowing beacon ahead'
+      mirrorReflectionRegex,
+      'over-the-shoulder view looking toward the focal point ahead'
     );
     wasRewritten = true;
   }
 
   const macroHandGripRegex =
-    /\b(?:(?:extreme\s+)?(?:macro|close[\s-]?up)\s+(?:shot\s+)?(?:of\s+|on\s+)?)?(?:a\s+|her\s+|his\s+|the\s+)?(?:gloved\s+)?(?:hands?|fingers?)\s+(?:gripping|clutching|grabbing|clawing|scraping|pressing\s+against)\s+(?:dark\s+|jagged\s+|rough\s+|wet\s+)?(?:rock|stone|cliff|ledge|metal|ridge|ground)[^,.]*/gi;
+    /\b(?:(?:extreme\s+)?(?:macro|close[\s-]?up)\s+(?:shot\s+)?(?:of\s+|on\s+)?)?(?:a\s+|her\s+|his\s+|their\s+|the\s+)?(?:gloved\s+)?(?:hands?|fingers?)\s+(?:gripping|clutching|grabbing|clawing|scraping|pressing\s+against)\s+[^,.]*/gi;
   if (macroHandGripRegex.test(out)) {
     out = out.replace(
       macroHandGripRegex,
-      'medium shot checking a softly glowing wrist light beside dark rocky terrain'
+      'clean medium shot framing the subject interacting with the environment'
     );
+    wasRewritten = true;
+  }
+
+  const textSignRegex =
+    /\b(?:dense\s+text|printed\s+text|neon\s+sign\s+reading|sign\s+that\s+says|banner\s+reading|headline\s+reading|page\s+of\s+text|wall\s+of\s+text|infographic\s+labels?)\b[^,.]*/gi;
+  if (textSignRegex.test(out)) {
+    out = out.replace(textSignRegex, 'clean atmospheric architectural surfaces');
     wasRewritten = true;
   }
 
@@ -1307,8 +1502,7 @@ export function rewriteAiBreakerVisualPhrases(rawText: string): {
 }
 
 /**
- * Ensures literal color/light cues mentioned in narration (e.g. "blue pulse", "amber glow",
- * "red beacon") appear explicitly in the matching scene visual prompt.
+ * Ensures literal color/light cues mentioned in narration appear explicitly in the scene visual prompt.
  */
 export function syncNarrationColorCuesToVisualPrompt(
   narration: string,
@@ -1322,7 +1516,7 @@ export function syncNarrationColorCuesToVisualPrompt(
     /\b(?:blue|cyan|azure)\s+(?:pulse|glow|beacon|light|flash|beam|signal)\b/.test(nLow) &&
     !/\b(?:cyan|blue)\b/.test(vLow)
   ) {
-    return `${visualText}, soft glowing cyan-blue light pulsing against dark rock`.replace(/^,\s*/, '');
+    return `${visualText}, soft glowing cyan-blue light`.replace(/^,\s*/, '');
   }
   if (
     /\b(?:amber|gold|golden|orange)\s+(?:pulse|glow|beacon|light|flash|beam|signal)\b/.test(nLow) &&
@@ -1334,7 +1528,7 @@ export function syncNarrationColorCuesToVisualPrompt(
     /\b(?:red|crimson|scarlet)\s+(?:pulse|glow|beacon|light|flash|warning|signal)\b/.test(nLow) &&
     !/\b(?:red|crimson|scarlet)\b/.test(vLow)
   ) {
-    return `${visualText}, soft pulsing crimson-red beacon light`.replace(/^,\s*/, '');
+    return `${visualText}, soft pulsing crimson-red light`.replace(/^,\s*/, '');
   }
   if (
     /\b(?:green|emerald)\s+(?:pulse|glow|beacon|light|flash|signal)\b/.test(nLow) &&
@@ -1346,12 +1540,20 @@ export function syncNarrationColorCuesToVisualPrompt(
 }
 
 /**
- * Rewrites ANY visual description into ONE concise, clean continuous camera shot (<= 60 words)
- * matching `[shot framing + verbatim character/outfit token + composition safeguard + single concrete action + setting + locked color grade + one art style]`
- * plus explicit full-frame anti-collage phrasing.
+ * Universal single-shot visual prompt builder (<= 85 words).
+ *
+ * Clean priority order so concrete scene action is NEVER truncated by boilerplate:
+ * `[shot_type framing + concrete scene action + lighting/color mood + active entity visual_locks + global art style]`
+ *
+ * Strict Entity Isolation:
+ * - Only injects `visual_lock` for entities listed in `entitiesInShot`.
+ * - Pure `establishing` and `detail_insert` shots with `entitiesInShot: []` have ZERO forced hero injection.
  */
 export function buildSingleShotVisualPrompt(params: {
+  shotType?: ShotType;
   shotFraming?: string;
+  entitiesInShot?: string[];
+  entities?: EntityBibleEntry[];
   subject?: string;
   action?: string;
   setting?: string;
@@ -1364,201 +1566,222 @@ export function buildSingleShotVisualPrompt(params: {
   maxWords?: number;
 }): string {
   const bible = params.storyBible;
-  const maxWords = Math.max(24, Math.min(60, params.maxWords ?? 58));
+  const maxWords = Math.max(24, Math.min(85, params.maxWords ?? 85));
+
+  const shotType = params.shotType
+    ? normalizeShotType(params.shotType)
+    : undefined;
+  const rawFraming =
+    stripCollageAndTextTriggers(params.shotFraming || '') ||
+    (shotType ? shotTypeToFramingLabel(shotType) : 'Medium eye-level shot');
   const framing =
-    stripCollageAndTextTriggers(params.shotFraming || '') || 'Medium wide eye-level shot';
+    shotType === 'subject_closeup' && !/headroom/i.test(rawFraming)
+      ? `${rawFraming} with generous headroom`
+      : rawFraming;
 
-  const canonicalHeroToken = (
-    bible?.canonical_character_token ||
-    bible?.protagonist ||
-    ''
-  ).trim();
-  let subjectPart = stripCollageAndTextTriggers(params.subject || '');
-  if (canonicalHeroToken) {
-    const heroPrefix =
-      /^one\s+/i.test(canonicalHeroToken) ? `exactly ${canonicalHeroToken}` : canonicalHeroToken;
-    const keyToken = (bible?.protagonistName || bible?.protagonistKeyNoun || '').toLowerCase();
-    if (!subjectPart) {
-      subjectPart = heroPrefix;
-    } else if (
-      !subjectPart.toLowerCase().includes(canonicalHeroToken.toLowerCase().slice(0, 16)) &&
-      (!keyToken || !subjectPart.toLowerCase().includes(keyToken) || Boolean(bible?.outfit_lock))
-    ) {
-      subjectPart = heroPrefix;
-    } else if (/^one\s+/i.test(subjectPart)) {
-      subjectPart = `exactly ${subjectPart}`;
-    }
+  const allEntities = params.entities ?? bible?.entities ?? [];
+  const entityMap = new Map<string, EntityBibleEntry>();
+  for (const ent of allEntities) {
+    entityMap.set(ent.id.toLowerCase(), ent);
+    entityMap.set(ent.name.toLowerCase(), ent);
   }
-  if (
-    bible?.primary_vehicle &&
-    bible.primary_vehicle !== 'none' &&
-    !/\b(no car|portrait only|inside café)\b/i.test(params.rawDescription || '')
-  ) {
-    const cleanVehicle = bible.primary_vehicle.replace(/^(?:one|only one)\s+/i, '');
-    const vehicleTail = cleanVehicle.split(/\s+/).slice(-1)[0]?.toLowerCase() || '';
-    if (vehicleTail && !subjectPart.toLowerCase().includes(vehicleTail)) {
-      subjectPart = subjectPart
-        ? `${subjectPart} with only one ${cleanVehicle}`
-        : `only one ${cleanVehicle}`;
-    }
+  if (allEntities.length > 0 && !entityMap.has('protagonist')) {
+    entityMap.set('protagonist', allEntities[0]);
   }
 
-  // Composition & anatomy safeguards matched to shot framing
-  const isCloseUp = /\b(close[\s-]?up|portrait|tight)\b/i.test(framing);
-  const hasHelmet = /\b(helmet|visor|spacesuit|astronaut)\b/i.test(
-    `${subjectPart} ${bible?.outfit_lock || ''}`
-  );
-  const hasHumanHero = Boolean(
-    canonicalHeroToken &&
-      !bible?.is_stylized_fiction &&
-      bible?.vehicleFamily === 'none'
-  );
-  const compositionSafeguard = isCloseUp
-    ? hasHelmet
-      ? 'centered portrait, full helmet and face inside frame with generous headroom'
-      : hasHumanHero
-      ? 'centered portrait, full head and face inside frame with generous headroom'
-      : ''
-    : hasHumanHero
-    ? 'standing firmly on ground, full body visible, realistic human proportions'
-    : '';
+  // Determine active entity locks strictly from entitiesInShot (ZERO injection on empty [])
+  const activeEntityLocks: string[] = [];
+  if (Array.isArray(params.entitiesInShot)) {
+    for (const ref of params.entitiesInShot) {
+      const cleanRef = String(ref || '').trim();
+      if (!cleanRef) continue;
+      const found = entityMap.get(cleanRef.toLowerCase());
+      if (found) {
+        const lock = normalizeEntityVisualLock(found.visual_lock, 12);
+        if (lock && !activeEntityLocks.includes(lock)) {
+          activeEntityLocks.push(lock);
+        }
+      }
+    }
+  } else {
+    // Legacy caller path (no explicit entitiesInShot passed):
+    // Never force hero into establishing / detail_insert shots
+    const isPureEnvShot = shotType === 'establishing' || shotType === 'detail_insert';
+    if (!isPureEnvShot) {
+      const explicitSubject = stripCollageAndTextTriggers(params.subject || '');
+      if (explicitSubject) {
+        activeEntityLocks.push(normalizeEntityVisualLock(explicitSubject, 12));
+      } else if (allEntities.length > 0 && (bible?.is_narrative_fiction || bible?.is_stylized_fiction)) {
+        const lock = normalizeEntityVisualLock(allEntities[0].visual_lock, 12);
+        if (lock) activeEntityLocks.push(lock);
+      }
+    }
+  }
 
+  // 1. Concrete scene action (first-class, never buried behind boilerplate)
   const rawActionSource = rewriteAiBreakerVisualPhrases(
     params.action || params.rawDescription || ''
   ).text;
   let actionPart = stripCollageAndTextTriggers(rawActionSource)
-    .replace(/^(?:medium|wide|close-up|low-angle|high-angle|over-the-shoulder)\s+(?:wide\s+)?(?:shot|view|angle|framing)\s+(?:of\s+)?/i, '')
+    .replace(
+      /^(?:wide\s+atmospheric\s+establishing|centered\s+close[\s-]?up\s+portrait|medium\s+eye[\s-]?level|focused\s+tactile\s+detail\s+insert|dynamic\s+wide\s+action|medium|wide|close[\s-]?up|low[\s-]?angle|high[\s-]?angle|over[\s-]?the[\s-]?shoulder)\s+(?:wide\s+)?(?:shot|view|angle|framing|portrait)\s*(?:of\s+)?/i,
+      ''
+    )
     .trim();
-  if (bible?.protagonistKeyNoun && actionPart.toLowerCase().includes(bible.protagonistKeyNoun)) {
-    actionPart = actionPart
-      .replace(new RegExp(`\\b(?:exactly\\s+)?(?:one|a|the)?\\s*(?:[a-z]+\\s+){0,3}${bible.protagonistKeyNoun}\\b`, 'gi'), '')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
+
   if (params.narration) {
     actionPart = syncNarrationColorCuesToVisualPrompt(params.narration, actionPart);
-  }
-  if (!actionPart) {
-    actionPart = 'moving steadily along an open path';
   }
 
   const settingPart = (
     stripCollageAndTextTriggers(params.setting || '') ||
     bible?.setting ||
     stripCollageAndTextTriggers(params.globalStyle?.setting_world || '') ||
-    'scenic environment'
+    ''
   )
     .split(/\s+/)
-    .slice(0, 7)
+    .filter(Boolean)
+    .slice(0, 10)
     .join(' ');
 
+  if (!actionPart) {
+    actionPart = settingPart || 'uncluttered atmospheric view';
+  } else if (
+    settingPart &&
+    !actionPart.toLowerCase().includes(settingPart.toLowerCase().split(/\s+/)[0] || '') &&
+    actionPart.split(/\s+/).length < 18
+  ) {
+    actionPart = `${actionPart}, set in ${settingPart}`;
+  }
+
+  // 2. Lighting / color mood
   const lightingPart = (
     stripCollageAndTextTriggers(params.lighting || '') ||
     bible?.color_grade_lock ||
     (params.globalStyle?.is_dark_night_mood
-      ? 'warm tungsten night light'
-      : 'soft natural golden light')
+      ? 'low-key moody practical lighting'
+      : 'natural cinematic lighting')
   )
     .split(/\s+/)
-    .slice(0, 6)
+    .filter(Boolean)
+    .slice(0, 10)
     .join(' ');
 
+  // 3. Active entity visual_locks (deduplicated against actionPart)
+  const actionLow = actionPart.toLowerCase();
+  const dedupedEntityLocks = activeEntityLocks.filter((lock) => {
+    const snippet = lock.toLowerCase().split(/\s+/).slice(0, 3).join(' ');
+    return snippet ? !actionLow.includes(snippet) : false;
+  });
+  const entityClause =
+    dedupedEntityLocks.length > 0 ? `featuring ${dedupedEntityLocks.join('; ')}` : '';
+
+  // 4. Global art style + clean single-frame closing
   const artStylePart = (
     stripCollageAndTextTriggers(params.artStyle || '') ||
     bible?.canonical_visual_style ||
     resolveCohesiveStoryVisualStyle({
       prompt: settingPart,
       visualStyle: params.globalStyle?.camera_style,
+      mode: bible?.mode,
     }).canonical_visual_style
   )
     .split(/\s+/)
-    .slice(0, 9)
+    .filter(Boolean)
+    .slice(0, 12)
     .join(' ');
 
   const medium =
     bible?.medium_noun ||
     (bible?.is_stylized_fiction ? '3D animated film still' : 'photograph');
-  const suffix = `single unified full-frame ${medium}, one coherent scene, clean negative space`;
+  const suffix = `single continuous full-frame ${medium}`;
 
-  const lead = subjectPart ? `${framing} of ${subjectPart}` : framing;
-  const requiredParts = [lead, compositionSafeguard, suffix].filter(Boolean);
-  const requiredWords = requiredParts.join(', ').split(/\s+/).filter(Boolean).length;
-  const remainingBudget = Math.max(4, maxWords - requiredWords);
-
-  // Allocate remaining word budget cleanly across action, lighting/color, setting, and art style
-  // so verbatim hero outfit + composition safeguard + single-frame suffix are NEVER clipped
-  const actionBudget = Math.max(4, Math.min(12, Math.floor(remainingBudget * 0.45)));
-  const lightBudget = Math.max(2, Math.min(6, Math.floor(remainingBudget * 0.2)));
-  const styleBudget = Math.max(2, Math.min(7, Math.floor(remainingBudget * 0.2)));
-  const settingBudget = Math.max(0, remainingBudget - actionBudget - lightBudget - styleBudget);
-
-  const trimmedAction = actionPart.split(/\s+/).filter(Boolean).slice(0, actionBudget).join(' ');
-  const trimmedSetting =
-    settingBudget >= 2
-      ? settingPart.split(/\s+/).filter(Boolean).slice(0, settingBudget).join(' ')
-      : '';
-  const trimmedLighting = lightingPart.split(/\s+/).filter(Boolean).slice(0, lightBudget).join(' ');
-  const trimmedArtStyle = artStylePart.split(/\s+/).filter(Boolean).slice(0, styleBudget).join(' ');
-
-  const assembled = [
-    `${lead} ${trimmedAction}`.replace(/\s+/g, ' ').trim(),
-    compositionSafeguard,
-    trimmedSetting,
-    trimmedLighting,
-    trimmedArtStyle,
+  // Assemble in strict priority order:
+  // [shot_type framing + concrete scene action + lighting/color mood + active entity visual_locks + global art style]
+  const orderedParts = [
+    `${framing}, ${actionPart}`.replace(/\s+/g, ' ').trim(),
+    lightingPart,
+    entityClause,
+    artStylePart,
     suffix,
   ]
     .map((p) => p.replace(/[,;.\s]+$/, '').trim())
-    .filter(Boolean)
-    .join(', ');
+    .filter(Boolean);
 
-  return assembled.split(/\s+/).slice(0, maxWords).join(' ').replace(/[,;:\s]+$/, '').trim();
+  const combined = orderedParts.join(', ');
+  const words = combined.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) {
+    return combined;
+  }
+
+  // If over 85 words, trim action gracefully while keeping framing, active locks, style, and suffix intact
+  const tailParts = [lightingPart, entityClause, artStylePart, suffix].filter(Boolean);
+  const tailText = tailParts.join(', ');
+  const tailWords = tailText.split(/\s+/).filter(Boolean).length;
+  const framingWords = framing.split(/\s+/).filter(Boolean).length;
+  const actionBudget = Math.max(10, maxWords - tailWords - framingWords);
+  const trimmedAction = actionPart.split(/\s+/).filter(Boolean).slice(0, actionBudget).join(' ');
+
+  return [`${framing}, ${trimmedAction}`, ...tailParts]
+    .map((p) => p.replace(/[,;.\s]+$/, '').trim())
+    .filter(Boolean)
+    .join(', ')
+    .split(/\s+/)
+    .slice(0, maxWords)
+    .join(' ')
+    .replace(/[,;:\s]+$/, '')
+    .trim();
 }
 
 /**
- * Strips extra adjectives/clutter when a visual failed the collage/overlay QA gate,
- * leaving only `[framing + locked core subject/outfit + simple action + background + style]` for retry.
+ * Strips clutter when a visual fails Vision QA, keeping `[framing + core scene + active entity locks + style]`.
  */
 export function simplifyVisualPromptForRetry(params: {
   rawPrompt: string;
+  shotType?: ShotType;
+  entitiesInShot?: string[];
   storyBible?: StoryBible | null;
   globalStyle?: GlobalStyleBible | null;
 }): string {
   const cleaned = stripCollageAndTextTriggers(rewriteAiBreakerVisualPhrases(params.rawPrompt).text);
   const bible = params.storyBible;
+  const shotType = params.shotType ? normalizeShotType(params.shotType) : undefined;
+  const framing = shotType ? shotTypeToFramingLabel(shotType) : 'Clean medium shot';
   const medium =
     bible?.medium_noun ||
     (bible?.is_stylized_fiction ? '3D animated film still' : 'photograph');
 
-  const heroToken = bible?.canonical_character_token || bible?.protagonist;
-  if (heroToken) {
-    const heroLead = /^one\s+/i.test(heroToken) ? `exactly ${heroToken}` : heroToken;
-    const vehicleClause =
-      bible?.primary_vehicle && bible.primary_vehicle !== 'none'
-        ? ` in only one ${bible.primary_vehicle.replace(/^(?:one|only one)\s+/i, '')}`
-        : '';
-    const standingClause =
-      !bible?.is_stylized_fiction && bible?.vehicleFamily === 'none'
-        ? ', standing firmly on ground, full body visible'
-        : '';
-    return `Medium shot of ${heroLead}${vehicleClause}${standingClause} in uncluttered ${(bible?.setting || 'open setting').split(/\s+/).slice(0, 4).join(' ')}, ${(bible?.canonical_visual_style || 'clean film still').split(/\s+/).slice(0, 5).join(' ')}, single unified full-frame ${medium}, one coherent scene`
-      .replace(/\s+/g, ' ')
-      .split(/\s+/)
-      .slice(0, 48)
-      .join(' ');
+  const activeLocks: string[] = [];
+  if (Array.isArray(params.entitiesInShot) && bible?.entities?.length) {
+    for (const ref of params.entitiesInShot) {
+      const found = bible.entities.find(
+        (e) => e.id.toLowerCase() === ref.toLowerCase() || e.name.toLowerCase() === ref.toLowerCase()
+      );
+      if (found) activeLocks.push(normalizeEntityVisualLock(found.visual_lock, 10));
+    }
   }
 
-  const coreWords = cleaned.split(/\s+/).filter(Boolean).slice(0, 20).join(' ');
+  const coreWords = cleaned.split(/\s+/).filter(Boolean).slice(0, 22).join(' ');
   const styleShort =
     bible?.canonical_visual_style ||
     (params.globalStyle?.is_dark_night_mood
-      ? 'moody dark night film still'
+      ? 'moody low-key film still'
       : 'clean natural film still');
-  return `Medium shot of ${coreWords || 'clean landscape view'}, ${styleShort}, single unified full-frame ${medium}, one coherent scene, clean negative space`
+
+  return [
+    `${framing}, ${coreWords || 'uncluttered subject in open setting'}`,
+    activeLocks.length > 0 ? `featuring ${activeLocks.join('; ')}` : '',
+    styleShort,
+    `single continuous full-frame ${medium}`,
+  ]
+    .filter(Boolean)
+    .join(', ')
     .replace(/\s+/g, ' ')
     .split(/\s+/)
-    .slice(0, 46)
-    .join(' ');
+    .slice(0, 56)
+    .join(' ')
+    .replace(/[,;:\s]+$/, '')
+    .trim();
 }
 
 function extractCoreActionSignature(text: string): {
@@ -1567,10 +1790,12 @@ function extractCoreActionSignature(text: string): {
 } {
   const low = text.toLowerCase();
   const verbMatch = low.match(
-    /\b(salut\w*|wav\w*|park\w*|steer\w*|driv\w*|cruis\w*|accelerat\w*|brak\w*|stop\w*|turn\w*|look\w*|check\w*|open\w*|adjust\w*|step\w*|climb\w*|celebrat\w*|laugh\w*|typ\w*|build\w*|run\w*|walk\w*|gaze\w*)\b/
+    /\b(salut\w*|wav\w*|park\w*|steer\w*|driv\w*|cruis\w*|accelerat\w*|brak\w*|stop\w*|turn\w*|look\w*|check\w*|open\w*|adjust\w*|step\w*|climb\w*|celebrat\w*|laugh\w*|typ\w*|build\w*|run\w*|walk\w*|gaze\w*|inspect\w*|sketch\w*|pour\w*|spin\w*|flow\w*)\b/
   );
   const stopWords = new Set([
-    'the', 'a', 'an', 'one', 'only', 'and', 'or', 'in', 'on', 'at', 'to', 'of', 'with', 'from', 'by', 'as', 'it', 'its', 'his', 'her', 'into', 'onto', 'over', 'under', 'across', 'down', 'up', 'shot', 'wide', 'close', 'medium', 'frame', 'scene',
+    'the', 'a', 'an', 'one', 'only', 'and', 'or', 'in', 'on', 'at', 'to', 'of', 'with', 'from',
+    'by', 'as', 'it', 'its', 'his', 'her', 'into', 'onto', 'over', 'under', 'across', 'down',
+    'up', 'shot', 'wide', 'close', 'medium', 'frame', 'scene',
   ]);
   const tokens = new Set(
     low
@@ -1586,72 +1811,69 @@ function extractCoreActionSignature(text: string): {
 
 function replaceConflictingVehicleText(text: string, storyBible: StoryBible): string {
   if (!text || storyBible.vehicleFamily === 'none') return text;
+  const vehicleShort =
+    storyBible.primary_vehicle.replace(/^(?:one|only one)\s+/i, '') || 'vehicle';
   if (storyBible.vehicleFamily === 'car') {
-    const vehicleShort =
-      storyBible.primary_vehicle.replace(/^(?:one|only one)\s+/i, '') || 'red convertible car';
     return text
-      .replace(/\b(?:his|her|the|a|red|shiny)?\s*(?:bicycle|bike|tricycle|unicycle|scooter|motorbike|motorcycle)\b/gi, `the ${vehicleShort}`)
+      .replace(
+        /\b(?:his|her|their|the|a)?\s*(?:bicycle|bike|tricycle|unicycle|scooter|motorbike|motorcycle)\b/gi,
+        `the ${vehicleShort}`
+      )
       .replace(/\bhandlebars\b/gi, 'steering wheel')
       .replace(/\bkickstand\b/gi, 'parking brake')
-      .replace(/\bbicycle bell\b/gi, 'brass car horn')
-      .replace(/\bbike lane\b/gi, 'sunlit road')
       .replace(/\bpedaling\b/gi, 'steering steadily');
   }
   if (storyBible.vehicleFamily === 'bike') {
-    const vehicleShort =
-      storyBible.primary_vehicle.replace(/^(?:one|only one)\s+/i, '') || 'bicycle';
     return text
-      .replace(/\b(?:the|a)?\s*(?:convertible|sedan|coupe|roadster|car)\b/gi, `the ${vehicleShort}`)
+      .replace(/\b(?:the|a)?\s*(?:sedan|coupe|roadster|hatchback|car)\b/gi, `the ${vehicleShort}`)
       .replace(/\bsteering wheel\b/gi, 'handlebars')
       .replace(/\bcar door\b/gi, 'frame');
   }
   return text;
 }
 
-const DISTINCT_STORY_PROGRESSION_BEATS = [
-  {
-    action: 'gripping the wheel and checking mirrors at the open road ahead',
-    narration: 'Hands steady on the wheel, the journey opens onto an unfamiliar bend.',
-  },
-  {
-    action: 'leaning forward while navigating around a gentle curve along tall trees',
-    narration: 'Each curve ahead demands calm balance instead of rushed speed.',
-  },
-  {
-    action: 'pausing beside an open overlook to study the sunlit horizon',
-    narration: 'A brief pause at the ridge turns uncertainty into clear direction.',
-  },
-  {
-    action: 'glancing down at a brass pocket compass before pulling smoothly forward',
-    narration: 'One small check keeps the whole route pointed in the right direction.',
-  },
-  {
-    action: 'cruising smoothly down a quiet sunlit lane past golden meadow grass',
-    narration: 'Momentum settles into an easy rhythm once the early nerves fade away.',
-  },
-  {
-    action: 'navigating past a weathered wooden bridge with focused eyes',
-    narration: 'Tricky crossings reward patience far more than sudden impulse.',
-  },
-  {
-    action: 'stopping cleanly at a scenic overlook bathed in warm late-day light',
-    narration: 'At the summit, every careful turn along the way finally pays off.',
-  },
+const GENERIC_PROGRESSION_VISUAL_BEATS: Array<{ shot_type: ShotType; action: string }> = [
+  { shot_type: 'establishing', action: 'wide atmospheric view revealing the full scale of the environment' },
+  { shot_type: 'detail_insert', action: 'focused close detail highlighting key texture and light' },
+  { shot_type: 'subject_medium', action: 'observing the immediate surroundings with focused poise' },
+  { shot_type: 'action_wide', action: 'moving forward through the central space as light shifts' },
+  { shot_type: 'subject_closeup', action: 'pausing thoughtfully as a new realization takes hold' },
+  { shot_type: 'detail_insert', action: 'tactile close view of a defining object in natural light' },
+  { shot_type: 'action_wide', action: 'advancing toward the far horizon in balanced composition' },
 ];
 
+const OVERUSED_WORD_SYNONYMS: Record<string, string[]> = {
+  quiet: ['calm', 'hushed', 'still', 'muted'],
+  silent: ['hushed', 'still', 'muted', 'unbroken'],
+  steady: ['measured', 'even', 'constant', 'firm'],
+  distant: ['far', 'remote', 'faraway', 'outer'],
+  ancient: ['weathered', 'aged', 'timeless', 'enduring'],
+  glowing: ['luminous', 'radiant', 'lit', 'bright'],
+  shadow: ['shade', 'gloom', 'dimness', 'silhouette'],
+  shadows: ['dimness', 'dark corners', 'silhouettes', 'shade'],
+  hidden: ['concealed', 'unseen', 'buried', 'tucked'],
+  broken: ['fractured', 'worn', 'cracked', 'weathered'],
+  moment: ['instant', 'beat', 'second', 'turn'],
+  journey: ['path', 'crossing', 'passage', 'voyage'],
+  horizon: ['skyline', 'ridgeline', 'far edge', 'distance'],
+};
+
 /**
- * Continuity validator run right after script generation:
- * 1) Kills productivity/self-help quote bleed in fiction mode, introduces protagonist's name in Scene 1,
- *    fixes awkward phrasing ("alone silhouette", "alone ... lone"), and caps recurring motifs ("heartbeat", "breath") to <= 1 per video.
- * 2) Rejects & repairs contradicting vehicle nouns (e.g., bike/handlebars when primary_vehicle is convertible car).
- * 3) Rejects & repairs duplicate consecutive scene actions/verbs (e.g., saluting twice in a row).
- * 4) Rewrites AI-breaker visual phrases (visor mirror reflection, macro gripping hands), syncs literal color cues
- *    from narration ("blue pulse" -> glowing cyan-blue light), injects the verbatim hero outfit token + anatomy safeguards,
- *    and enforces cohesive full-color single-shot framing <= 60 words.
+ * Stage 3 Deterministic Script & Storyboard Critic Companion.
+ * Enforces universal quality across ALL genres:
+ * 1) Kills productivity/self-help quote bleed in fiction mode, introduces named lead in Scene 1,
+ *    fixes awkward phrasing/repetition, caps poetic motifs (<=1x) and overused non-entity words (<=2x).
+ * 2) Enforces shot_type diversity (>=20-30% pure establishing/detail_insert with entities_in_shot: [],
+ *    never >2 consecutive same shot_type).
+ * 3) Repairs entity/vehicle contradictions and duplicate consecutive beats.
+ * 4) Rewrites AI-hostile visual tropes (mirrors/reflections, dense text signs, collages) and builds
+ *    clean <=85-word single-shot prompts injecting visual_lock ONLY for entities_in_shot.
  */
 export function validateStoryContinuityAndRepair<
   T extends {
     sceneNumber: number;
+    shot_type?: ShotType;
+    entities_in_shot?: string[];
     narration: string;
     visual_prompt: string;
     visualDescription?: string;
@@ -1662,21 +1884,29 @@ export function validateStoryContinuityAndRepair<
   scenes: T[];
   storyBible: StoryBible;
   globalStyle: GlobalStyleBible;
+  promptKeywords?: string[];
 }): {
-  scenes: T[];
+  scenes: Array<T & { shot_type: ShotType; entities_in_shot: string[] }>;
   repairsMade: string[];
 } {
   const { storyBible, globalStyle } = params;
   const repairsMade: string[] = [];
   const conflictRegex = VEHICLE_CONFLICT_LEXICON[storyBible.vehicleFamily];
   const isFictionMode = Boolean(
-    storyBible.is_narrative_fiction || storyBible.is_stylized_fiction
+    storyBible.mode === 'narrative_fiction' ||
+      storyBible.mode === 'stylized_animation' ||
+      storyBible.is_narrative_fiction ||
+      storyBible.is_stylized_fiction
   );
 
-  // Detect protagonist name from storyBible OR later scenes (in case LLM introduced it late in Scene 7)
+  // Enforce Stage 2 shot_type & entities_in_shot diversity first
+  const shotPlan = enforceShotPlanDiversity(params.scenes, storyBible.entities);
+  repairsMade.push(...shotPlan.adjustments);
+
+  // Detect protagonist name from storyBible OR later scenes (to introduce in Scene 1)
   let resolvedHeroName = storyBible.protagonistName || '';
-  if (!resolvedHeroName) {
-    for (const sc of params.scenes) {
+  if (!resolvedHeroName && isFictionMode) {
+    for (const sc of shotPlan.scenes) {
       const found = extractProtagonistNameFromText(sc.narration);
       if (found) {
         resolvedHeroName = found;
@@ -1685,36 +1915,50 @@ export function validateStoryContinuityAndRepair<
     }
   }
 
-  const shotAngles = [
-    'Medium wide eye-level shot',
-    'Over-the-shoulder tracking shot',
-    'Low-angle three-quarter shot',
-    'Wide scenic establishing shot',
-    'Close-up centered portrait',
-    'Medium side profile shot',
-  ];
+  // Build protected vocabulary (entity names + prompt keywords) excluded from >2x overused word capping
+  const protectedWords = new Set<string>();
+  for (const ent of storyBible.entities) {
+    for (const w of ent.name.toLowerCase().split(/[^a-z]+/)) {
+      if (w.length >= 3) protectedWords.add(w);
+    }
+  }
+  if (resolvedHeroName) protectedWords.add(resolvedHeroName.toLowerCase());
+  for (const kw of params.promptKeywords || []) {
+    for (const w of kw.toLowerCase().split(/[^a-z]+/)) {
+      if (w.length >= 3) protectedWords.add(w);
+    }
+  }
 
   let prevActionSig: { verb: string | null; tokens: Set<string> } | null = null;
   const motifCounts: Record<'heartbeat' | 'breath', number> = {
     heartbeat: 0,
     breath: 0,
   };
+  const globalWordCounts = new Map<string, number>();
 
-  const repairedScenes = params.scenes.map((scene, idx) => {
+  const repairedScenes = shotPlan.scenes.map((scene, idx) => {
     let narration = scene.narration;
     let visualDesc = scene.visualDescription || scene.visual_prompt;
 
-    // 0a. Kill productivity/self-help quote bleed in fiction mode + fix grammar/repetition
+    // 1. Grammar, stage-cue, trailing adverb & repetition repair
+    const naturalFix = rewriteAndValidateNarrationNaturalness(narration, { isFictionMode });
+    if (naturalFix.wasRewritten) {
+      narration = naturalFix.text;
+    }
     const repFix = detectAndFixNarrationRepetitionAndGrammar(narration);
     if (repFix.hadIssues) {
       narration = repFix.text;
       repairsMade.push(`Scene ${scene.sceneNumber}: ${repFix.issues.join(' ')}`);
     }
-    if (isFictionMode && BANNED_PRODUCTIVITY_QUOTE_REGEX.test(narration)) {
+
+    if (
+      (isFictionMode && BANNED_PRODUCTIVITY_QUOTE_REGEX.test(narration)) ||
+      BANNED_NARRATION_META_REGEX.test(narration)
+    ) {
       const fixedStory = repairOrRegenerateSceneNarration({
         rawNarration: narration,
         sceneNumber: scene.sceneNumber,
-        totalScenes: params.scenes.length,
+        totalScenes: shotPlan.scenes.length,
         topicTitle: storyBible.setting,
         storyBible: {
           ...storyBible,
@@ -1723,31 +1967,30 @@ export function validateStoryContinuityAndRepair<
       });
       narration = fixedStory.narration;
       repairsMade.push(
-        `Scene ${scene.sceneNumber}: replaced productivity/self-help quote bleed with story-grounded narration.`
+        `Scene ${scene.sceneNumber}: repaired meta-leaked or off-genre narration.`
       );
     }
 
-    // 0b. Introduce protagonist's name in Scene 1 if known from storyBible or later scenes
+    // 2. Introduce named protagonist in Scene 1 if known in fiction mode
     if (
       idx === 0 &&
+      isFictionMode &&
       resolvedHeroName &&
       !new RegExp(`\\b${resolvedHeroName}\\b`, 'i').test(narration)
     ) {
       const genericHeroRegex =
-        /\b(?:the\s+(?:lone\s+)?(?:explorer|pilot|salvage\s+pilot|astronaut|traveler|wanderer|survivor|figure)|a\s+lone\s+(?:explorer|pilot|figure|silhouette)|she|he)\b/i;
+        /\b(?:the\s+(?:lone\s+)?(?:explorer|pilot|astronaut|traveler|wanderer|survivor|detective|captain|figure|lead)|a\s+lone\s+(?:explorer|pilot|figure|silhouette)|she|he)\b/i;
       if (genericHeroRegex.test(narration)) {
         narration = narration.replace(genericHeroRegex, resolvedHeroName);
       } else {
-        narration = `${resolvedHeroName} moves ahead. ${narration}`
-          .replace(/\s+/g, ' ')
-          .trim();
+        narration = `${resolvedHeroName} steps forward. ${narration}`.replace(/\s+/g, ' ').trim();
       }
       repairsMade.push(
         `Scene 1: introduced protagonist "${resolvedHeroName}" in the opening beat.`
       );
     }
 
-    // 0c. Cap recurring poetic motifs ("heartbeat", "breath") to at most once per video
+    // 3. Cap recurring poetic motifs ("heartbeat", "breath") to <= 1 per video
     for (const motif of CAPPED_MOTIF_SPECS) {
       if (motif.regex.test(narration)) {
         motif.regex.lastIndex = 0;
@@ -1756,7 +1999,7 @@ export function validateStoryContinuityAndRepair<
             motif.replacements[(motifCounts[motif.key] - 1) % motif.replacements.length];
           narration = narration.replace(motif.regex, replacement);
           repairsMade.push(
-            `Scene ${scene.sceneNumber}: capped repeated motif "${motif.key}" (replaced with "${replacement}").`
+            `Scene ${scene.sceneNumber}: capped repeated motif "${motif.key}" -> "${replacement}".`
           );
         }
         motifCounts[motif.key] += 1;
@@ -1764,19 +2007,41 @@ export function validateStoryContinuityAndRepair<
       motif.regex.lastIndex = 0;
     }
 
-    // 1. Vehicle noun contradiction check
+    // 4. Cap overused adjectives/nouns (>2x across the short) using clean synonyms
+    const tokensInLine = narration.match(/\b[a-zA-Z]{5,}\b/g) || [];
+    for (const tok of tokensInLine) {
+      const low = tok.toLowerCase();
+      if (REPETITION_IGNORE_WORDS.has(low) || protectedWords.has(low)) continue;
+      const nextCount = (globalWordCounts.get(low) || 0) + 1;
+      globalWordCounts.set(low, nextCount);
+      if (nextCount > 2 && OVERUSED_WORD_SYNONYMS[low]) {
+        const synonyms = OVERUSED_WORD_SYNONYMS[low];
+        const syn = synonyms[(nextCount - 3) % synonyms.length];
+        const replacement = /^[A-Z]/.test(tok)
+          ? syn.charAt(0).toUpperCase() + syn.slice(1)
+          : syn;
+        narration = narration.replace(new RegExp(`\\b${tok}\\b`), replacement);
+        repairsMade.push(
+          `Scene ${scene.sceneNumber}: replaced overused word "${low}" (>2x) with "${replacement}".`
+        );
+      }
+    }
+
+    // 5. Vehicle / prop contradiction repair
     if (
       storyBible.vehicleFamily !== 'none' &&
-      (conflictRegex.test(narration) || conflictRegex.test(visualDesc) || conflictRegex.test(scene.visual_prompt))
+      (conflictRegex.test(narration) ||
+        conflictRegex.test(visualDesc) ||
+        conflictRegex.test(scene.visual_prompt))
     ) {
       narration = replaceConflictingVehicleText(narration, storyBible);
       visualDesc = replaceConflictingVehicleText(visualDesc, storyBible);
       repairsMade.push(
-        `Scene ${scene.sceneNumber}: replaced contradicting vehicle noun to stay locked to "${storyBible.primary_vehicle}".`
+        `Scene ${scene.sceneNumber}: repaired contradicting vehicle reference to match "${storyBible.primary_vehicle}".`
       );
     }
 
-    // 2. Duplicate consecutive action / verb check
+    // 6. Duplicate consecutive beat repair
     const curSig = extractCoreActionSignature(`${narration} ${visualDesc}`);
     let isDuplicateBeat = false;
     if (prevActionSig) {
@@ -1789,72 +2054,64 @@ export function validateStoryContinuityAndRepair<
         if (prevActionSig.tokens.has(tok)) sharedTokens++;
       }
       const overlapRatio =
-        curSig.tokens.size > 0 ? sharedTokens / Math.min(curSig.tokens.size, prevActionSig.tokens.size || 1) : 0;
+        curSig.tokens.size > 0
+          ? sharedTokens / Math.min(curSig.tokens.size, prevActionSig.tokens.size || 1)
+          : 0;
       if (sameVerb || overlapRatio >= 0.65) {
         isDuplicateBeat = true;
       }
     }
 
     if (isDuplicateBeat) {
-      const freshBeat =
-        DISTINCT_STORY_PROGRESSION_BEATS[idx % DISTINCT_STORY_PROGRESSION_BEATS.length];
-      visualDesc = freshBeat.action;
-      if (storyBible.vehicleFamily === 'bike') {
-        visualDesc = visualDesc
-          .replace(/gripping the wheel/gi, 'gripping the handlebars')
-          .replace(/wheel/gi, 'handlebars');
-      }
+      const fresh =
+        GENERIC_PROGRESSION_VISUAL_BEATS[idx % GENERIC_PROGRESSION_VISUAL_BEATS.length];
+      visualDesc = fresh.action;
       if (extractCoreActionSignature(narration).verb === prevActionSig?.verb) {
-        narration = isFictionMode
-          ? repairOrRegenerateSceneNarration({
-              rawNarration: '',
-              sceneNumber: scene.sceneNumber,
-              totalScenes: params.scenes.length,
-              topicTitle: storyBible.setting,
-              storyBible,
-            }).narration
-          : freshBeat.narration;
+        narration = repairOrRegenerateSceneNarration({
+          rawNarration: '',
+          sceneNumber: scene.sceneNumber,
+          totalScenes: shotPlan.scenes.length,
+          topicTitle: storyBible.setting,
+          storyBible,
+        }).narration;
       }
       repairsMade.push(
-        `Scene ${scene.sceneNumber}: replaced duplicate consecutive beat action ("${curSig.verb || 'repeated action'}").`
+        `Scene ${scene.sceneNumber}: diversified duplicate consecutive beat ("${curSig.verb || 'repeated action'}").`
       );
     }
 
     prevActionSig = extractCoreActionSignature(`${narration} ${visualDesc}`);
 
-    // 3. Rewrite AI-breaker visual phrases (visor mirror reflection, macro gripping hands)
-    //    and sync literal color cues from narration ("blue pulse" -> cyan-blue pulsing light)
+    // 7. Rewrite AI-hostile visual tropes & sync literal color cues
     const aiBreakerFix = rewriteAiBreakerVisualPhrases(visualDesc);
     if (aiBreakerFix.wasRewritten) {
       visualDesc = aiBreakerFix.text;
       repairsMade.push(
-        `Scene ${scene.sceneNumber}: replaced AI-breaker visual phrase (visor reflection / macro hand grip) with readable cinematic alternative.`
+        `Scene ${scene.sceneNumber}: rewrote AI-hostile visual trope into a clean single-frame composition.`
       );
     }
     const colorSyncedDesc = syncNarrationColorCuesToVisualPrompt(narration, visualDesc);
 
-    // 4. Build crisp single-shot <=60-word prompt with locked verbatim character/outfit token,
-    //    composition safeguards, consistent color grade, and zero collage/text/B&W triggers
-    const heroSubject =
-      storyBible.canonical_character_token ||
-      (storyBible.protagonist ? `exactly ${storyBible.protagonist}` : undefined);
+    // 8. Build clean <=85-word single-shot prompt injecting ONLY entities_in_shot
     const singleShotPrompt = buildSingleShotVisualPrompt({
-      shotFraming: shotAngles[idx % shotAngles.length],
-      subject: heroSubject,
+      shotType: scene.shot_type,
+      entitiesInShot: scene.entities_in_shot,
+      entities: storyBible.entities,
       action: stripCollageAndTextTriggers(colorSyncedDesc)
         .split(/\s+/)
-        .slice(0, 14)
+        .slice(0, 24)
         .join(' '),
       setting: storyBible.setting,
       lighting:
         scene.must_match_lighting ||
         storyBible.color_grade_lock ||
-        (globalStyle.is_dark_night_mood ? 'warm practical night light' : 'soft natural daylight'),
+        (globalStyle.is_dark_night_mood ? 'low-key moody practical light' : 'natural daylight'),
       artStyle: storyBible.canonical_visual_style,
       rawDescription: colorSyncedDesc,
       narration,
       storyBible,
       globalStyle,
+      maxWords: 85,
     });
 
     return {
@@ -1871,8 +2128,6 @@ export function validateStoryContinuityAndRepair<
 
 /**
  * Builds the locked Global Visual Bible (`global_style`) before generating any scene visuals.
- * Inherits explicit dark/night or daytime mood and detects stylized fiction vs realism so all
- * scenes share one cohesive lighting, setting, camera, and art style.
  */
 export function buildGlobalStyleBible(params: {
   prompt: string;
@@ -1882,14 +2137,22 @@ export function buildGlobalStyleBible(params: {
   llmGlobalStyle?: Partial<GlobalStyleBible> | null;
 }): GlobalStyleBible {
   const combined = `${params.prompt} ${params.title || ''} ${params.visualStyle}`.toLowerCase();
+  const classification = classifyPromptGenreAndMediaStrategy({
+    prompt: params.prompt,
+    title: params.title,
+    visualStyle: params.visualStyle,
+    llmMode: params.llmGlobalStyle?.mode,
+    llmMediaStrategy: params.llmGlobalStyle?.media_strategy,
+  });
   const styleLock = resolveCohesiveStoryVisualStyle({
     prompt: params.prompt,
     title: params.title,
     visualStyle: params.visualStyle,
+    mode: classification.mode,
   });
 
   const explicitNight =
-    /\b(night|late night|midnight|1\s*am|2\s*am|3\s*am|after dark|nocturnal|noir|neon|lamp|glowing monitor|moonlight|rain-streaked|dark room|candlelight)\b/i.test(
+    /\b(night|late night|midnight|1\s*am|2\s*am|3\s*am|after dark|nocturnal|noir|neon|lamp|moonlight|rain-streaked|dark room|candlelight|dusk|twilight)\b/i.test(
       combined
     );
   const explicitDay =
@@ -1899,19 +2162,19 @@ export function buildGlobalStyleBible(params: {
 
   const isDarkNightMood =
     explicitNight ||
-    (!explicitDay && !styleLock.is_stylized_fiction && /\b(dark|deep|shadow|cyberpunk|sci-fi|focus|coding|solo)\b/i.test(combined));
+    (!explicitDay &&
+      !styleLock.is_stylized_fiction &&
+      /\b(dark|shadow|cyberpunk|mystery|thriller|deep sea)\b/i.test(combined));
 
   const defaultTimeOfDay = isDarkNightMood
-    ? /\b1\s*am\b/i.test(combined)
-      ? 'late night 1:00 AM'
-      : 'late night after dark, warm practical lamp light'
+    ? 'late night dark low-light atmosphere'
     : explicitDay && /\bmorning\b/i.test(combined)
     ? 'crisp early morning daylight'
     : 'soft natural daylight';
 
   const defaultPalette = isDarkNightMood
-    ? 'deep navy shadows, warm amber tungsten highlights, restrained slate midtones'
-    : 'clean natural color harmony, soft warm highlights, balanced midtones';
+    ? 'deep slate shadows, warm practical highlights, restrained midtones'
+    : 'balanced natural color harmony, soft highlights, rich midtones';
 
   const defaultSettingWorld =
     stripCollageAndTextTriggers(sanitizeNarrationForTts(params.prompt)).slice(0, 100) ||
@@ -1922,7 +2185,7 @@ export function buildGlobalStyleBible(params: {
     : `clean 35mm ${params.aspectRatio === '9:16' ? 'vertical' : 'cinematic'} lens, shallow depth of field`;
 
   const defaultNegativeRules = isDarkNightMood
-    ? `${ANTI_COLLAGE_NEGATIVE_PROMPT}, bright beige daytime office lighting, sunny blue skies, watermarks`
+    ? `${ANTI_COLLAGE_NEGATIVE_PROMPT}, harsh fluorescent office lighting, watermarks`
     : `${ANTI_COLLAGE_NEGATIVE_PROMPT}, washed-out overexposure, watermarks`;
 
   const llm = params.llmGlobalStyle || {};
@@ -1945,40 +2208,51 @@ export function buildGlobalStyleBible(params: {
     is_dark_night_mood: resolvedDark,
     is_stylized_fiction: styleLock.is_stylized_fiction,
     canonical_visual_style: styleLock.canonical_visual_style,
+    mode: classification.mode,
+    media_strategy: classification.media_strategy,
   };
 }
 
 /**
- * Formats a clean, compact single-shot visual prompt (never bloated bracketed tags or collage words)
- * anchored to Global Visual Bible lighting & style rules.
+ * Formats a clean single-shot visual prompt anchored to Global Visual Bible lighting & style rules,
+ * preserving pure `establishing`/`detail_insert` shots without forcing entity injection.
  */
 export function injectGlobalStyleIntoVisualPrompt(
   rawPrompt: string,
   globalStyle: GlobalStyleBible,
   mustMatchLighting?: string,
-  storyBible?: StoryBible | null
+  storyBible?: StoryBible | null,
+  options?: { shotType?: ShotType; entitiesInShot?: string[] }
 ): string {
   const cleaned = stripCollageAndTextTriggers(rawPrompt);
   if (
-    cleaned.toLowerCase().includes('single unified full-frame') &&
-    cleaned.split(/\s+/).length <= 60
+    (cleaned.toLowerCase().includes('single continuous full-frame') ||
+      cleaned.toLowerCase().includes('single unified full-frame')) &&
+    cleaned.split(/\s+/).length <= 85
   ) {
     return cleaned;
   }
 
   return buildSingleShotVisualPrompt({
+    shotType: options?.shotType,
+    entitiesInShot: options?.entitiesInShot,
+    entities: storyBible?.entities,
     rawDescription: cleaned,
-    lighting: mustMatchLighting || (globalStyle.is_dark_night_mood ? 'warm practical night lighting' : globalStyle.time_of_day),
-    artStyle: storyBible?.canonical_visual_style || globalStyle.canonical_visual_style || globalStyle.camera_style,
+    lighting:
+      mustMatchLighting ||
+      (globalStyle.is_dark_night_mood ? 'low-key moody practical lighting' : globalStyle.time_of_day),
+    artStyle:
+      storyBible?.canonical_visual_style ||
+      globalStyle.canonical_visual_style ||
+      globalStyle.camera_style,
     storyBible,
     globalStyle,
-    maxWords: 56,
+    maxWords: 85,
   });
 }
 
 /**
- * Extracts 3–5 concrete, filmable keywords for stock search (never abstract filler phrases),
- * injecting dark/night qualifiers automatically when `globalStyle.is_dark_night_mood` is active.
+ * Extracts 3–5 concrete, filmable keywords for stock search.
  */
 export function extractCleanStockQuery(
   rawInput: string,
@@ -2008,14 +2282,12 @@ export function extractCleanStockQuery(
 
   return (
     keywords.slice(0, 5).join(' ') ||
-    (globalStyle?.is_dark_night_mood ? 'person desk night lamp' : 'person studio workspace')
+    (globalStyle?.is_dark_night_mood ? 'cinematic night atmosphere' : 'cinematic natural landscape')
   );
 }
 
 /**
- * Checks stock video/photo metadata text/URL against global_style lighting and negative rules
- * so bright daytime offices, foreign street signs, store logos, and cluttered yellow monitor
- * collages are rejected before downloading.
+ * Checks stock video/photo metadata text/URL against global_style lighting and negative rules.
  */
 export function evaluateStockMetadataRelevance(
   metadataText: string,
@@ -2023,7 +2295,6 @@ export function evaluateStockMetadataRelevance(
 ): { accepted: boolean; reason?: string } {
   const text = (metadataText || '').toLowerCase();
 
-  // Always block commercial storefront/street-sign clutter & garbled multi-screen collages
   const clutterSignageClash =
     /\b(?:richtung|ausfahrt|eingang|strasse|straße|shopping-mall|mall-sign|hotel-sign|storefront|billboard|street-sign|traffic-sign|direction-sign|shop-window|retail-sign|brand-logo|cafe-logo|commercial-sign)\b/i;
   if (clutterSignageClash.test(text)) {
@@ -2038,7 +2309,7 @@ export function evaluateStockMetadataRelevance(
   if (monitorCollageClash.test(text)) {
     return {
       accepted: false,
-      reason: 'Stock metadata mentions cluttered multi-monitor or yellow screen collage.',
+      reason: 'Stock metadata mentions cluttered multi-monitor or screen collage.',
     };
   }
 
@@ -2080,8 +2351,6 @@ export function evaluateStockMetadataRelevance(
 
 /**
  * Computes speaking-rate-calibrated word count bounds and duration tolerance for a production.
- * Accounts for 0.35s per-scene breathing room minus 0.25s xfade overlaps (`~1.25s` overhead on 10 scenes)
- * and ElevenLabs spoken pace (~2.34 words/sec), targeting ~125–140 words for 60s -> 54s–60s final MP4.
  */
 export function calculateTargetWordRange(
   targetDurationSec: number,
@@ -2098,18 +2367,17 @@ export function calculateTargetWordRange(
   const safeScenes = Math.max(1, sceneCount);
   const netPaddingSec = safeScenes * 0.35 - Math.max(0, safeScenes - 1) * 0.25;
   const activeSpeechSec = Math.max(8, safeDur * 0.96 - netPaddingSec);
-  const wordsPerSec = 2.34; // Measured ElevenLabs natural storytelling cadence (~140 wpm)
-
-  const targetTotalWords = Math.round(activeSpeechSec * wordsPerSec); // ~132 words for 60s
-  const minTotalWords = Math.round(targetTotalWords * 0.945); // ~125 words for 60s
-  const maxTotalWords = Math.round(targetTotalWords * 1.06); // ~140 words for 60s
+  const targetTotalWords = Math.max(24, Math.round(activeSpeechSec * 2.38));
+  const minTotalWords = Math.max(20, Math.round(targetTotalWords * 0.92));
+  const maxTotalWords = Math.round(targetTotalWords * 1.05);
+  const wordsPerScene = Math.max(6, Math.round(targetTotalWords / safeScenes));
 
   return {
     targetTotalWords,
     minTotalWords,
     maxTotalWords,
-    wordsPerScene: Math.max(8, Math.round(targetTotalWords / safeScenes)),
-    minDurationSec: Math.round(safeDur * 0.9), // 54s for 60s
-    maxDurationSec: Math.round(safeDur), // 60s for 60s
+    wordsPerScene,
+    minDurationSec: Number((safeDur * 0.9).toFixed(1)),
+    maxDurationSec: safeDur <= 60 ? safeDur : Number((safeDur * 1.05).toFixed(1)),
   };
 }

@@ -1,3 +1,5 @@
+import type { MediaStrategy } from './script-sanitizer-and-bible.ts';
+
 export type VideoRoutingMode =
   | 'smart_mix'
   | 'videogen_first'
@@ -19,66 +21,67 @@ export interface VideoRoutingModeOption {
 export const VIDEO_ROUTING_MODE_OPTIONS: readonly VideoRoutingModeOption[] = [
   {
     value: 'smart_mix',
-    label: 'Smart Mix (Auto-Rotate All Active Providers)',
-    shortLabel: 'Smart Mix (All Active)',
+    label: 'Cohesive Engine Lock (Auto-Select Best Active Provider)',
+    shortLabel: 'Cohesive Engine Lock',
     description:
-      'Rotates VideoGen, Everypixel, Leonardo Motion, Cloudflare FLUX, Pexels HD B-Roll, and JSON2Video within your budget cap.',
+      'Selects ONE cohesive primary visual engine per video based on genre media strategy and active credentials, using secondary providers strictly as failover.',
     providerIds: [
+      'cloudflare_workers_ai',
+      'leonardo_ai',
       'videogen',
       'everypixel_video',
       'leonardo_motion',
-      'cloudflare_workers_ai',
       'stock_media_providers',
       'json2video',
     ],
   },
   {
     value: 'videogen_first',
-    label: 'VideoGen Priority + Mixed Rotation',
+    label: 'VideoGen Locked Engine + Failover',
     shortLabel: 'VideoGen Priority',
-    description: 'Prioritizes VideoGen AI motion clips on hero scenes, mixing Everypixel, Leonardo, and stock B-Roll.',
+    description: 'Locks VideoGen AI motion clips consistently across the video with ordered failover.',
     providerIds: ['videogen'],
   },
   {
     value: 'everypixel_first',
-    label: 'Everypixel Labs (Kling) Priority + Mix',
+    label: 'Everypixel Labs (Kling) Locked Engine',
     shortLabel: 'Everypixel Priority',
-    description: 'Prioritizes Everypixel Labs AI video generation (Kling) on key beats with mixed fallback.',
+    description: 'Locks Everypixel Labs AI video generation consistently across the video with ordered failover.',
     providerIds: ['everypixel_video'],
   },
   {
     value: 'leonardo_first',
-    label: 'Leonardo AI Motion (SVD) + Phoenix Keyframes',
+    label: 'Leonardo AI Phoenix / Motion Locked Engine',
     shortLabel: 'Leonardo AI Priority',
-    description: 'Generates high-fidelity Leonardo keyframes and animates them via Leonardo Motion SVD.',
+    description: 'Locks Leonardo Phoenix keyframes (and Motion SVD when within budget) consistently across every scene.',
     providerIds: ['leonardo_motion', 'leonardo_ai'],
   },
   {
     value: 'cloudflare_flux_first',
-    label: 'Cloudflare Workers AI (FLUX) + Camera Motion',
+    label: 'Cloudflare Workers AI (FLUX) + Ken Burns Motion',
     shortLabel: 'Cloudflare FLUX + Motion',
-    description: 'Renders cohesive FLUX AI keyframes per scene animated with 60fps FFmpeg camera moves.',
+    description: 'Locks cohesive FLUX AI keyframes across every scene animated with smooth FFmpeg Ken Burns motion.',
     providerIds: ['cloudflare_workers_ai'],
   },
   {
     value: 'pexels_first',
-    label: 'Pexels HD B-Roll Stock Video Priority',
+    label: 'Pexels HD Stock Video Priority',
     shortLabel: 'Pexels HD Stock Priority',
-    description: 'Uses licensed Pexels HD MP4 footage across scenes at zero per-clip media cost.',
+    description: 'Uses licensed Pexels HD footage consistently for real-world explainers/essays at zero media cost.',
     providerIds: ['stock_media_providers'],
   },
   {
     value: 'json2video_first',
-    label: 'JSON2Video Cloud Render + Mixed Scene Clips',
-    shortLabel: 'JSON2Video Cloud Mix',
-    description: 'Balances active AI/stock clips and prioritizes JSON2Video Cloud Render Farm assembly.',
+    label: 'JSON2Video Cloud Render + Cohesive Engine Lock',
+    shortLabel: 'JSON2Video Cloud Render',
+    description: 'Locks one cohesive visual engine across all scenes and prioritizes JSON2Video Cloud Render Farm assembly.',
     providerIds: ['json2video'],
   },
   {
     value: 'stock_and_ai_stretch',
-    label: 'Budget Stretch (Cloudflare FLUX + Pexels B-Roll)',
-    shortLabel: 'Budget Stretch (FLUX + Stock)',
-    description: 'Stretches tight budgets using zero/near-zero cost FLUX keyframes and Pexels HD footage.',
+    label: 'Budget Stretch (Zero-Cost Cohesive Lock)',
+    shortLabel: 'Budget Stretch',
+    description: 'Stretches tight budgets by locking one low/zero-cost visual engine across all scenes.',
     providerIds: ['cloudflare_workers_ai', 'stock_media_providers'],
   },
 ] as const;
@@ -147,6 +150,11 @@ export interface SmartScenePlanSlot {
 
 export interface SmartMixedVideoPlan {
   routingMode: VideoRoutingMode;
+  mediaStrategy: MediaStrategy;
+  lockedImageEngine: SceneImageChoice;
+  failoverImageEngines: SceneImageChoice[];
+  lockedVideoEngine: SceneVideoChoice;
+  failoverVideoEngines: SceneVideoChoice[];
   budgetCapUsd: number;
   reservedOverheadUsd: number;
   visualBudgetUsd: number;
@@ -268,23 +276,40 @@ export function buildVideoGenWorkflowRequest(params: {
   };
 }
 
-function getAiVideoUnitCost(choice: SceneVideoChoice): number {
+function getVideoUnitCost(choice: SceneVideoChoice): number {
   if (choice === 'videogen') return PROVIDER_ESTIMATED_UNIT_COST_USD.videogen;
   if (choice === 'everypixel_video') return PROVIDER_ESTIMATED_UNIT_COST_USD.everypixel_video;
   if (choice === 'leonardo_motion') return PROVIDER_ESTIMATED_UNIT_COST_USD.leonardo_motion;
   return 0;
 }
 
+function getImageUnitCost(choice: SceneImageChoice): number {
+  if (choice === 'leonardo_ai') return PROVIDER_ESTIMATED_UNIT_COST_USD.leonardo_ai;
+  if (choice === 'cloudflare_workers_ai') return PROVIDER_ESTIMATED_UNIT_COST_USD.cloudflare_workers_ai;
+  return 0;
+}
+
+/**
+ * Selects ONE locked primary visual engine (image + video) for the ENTIRE video based on
+ * `mediaStrategy` (`ai_only` | `stock_plus_ai` | `stock_only`), configured providers, routing mode,
+ * and budget cap. Secondary configured providers are ordered strictly as failover when the primary
+ * engine errors or fails Vision QA — NEVER rotating visually incompatible engines mid-video.
+ */
 export function planSmartMixedVideoScenes(params: {
   sceneCount: number;
   budgetCapUsd?: number;
   qualityTier?: 'fast_preview' | 'standard' | 'high_quality';
   routingMode?: string;
+  mediaStrategy?: MediaStrategy;
   available: AvailableVideoProviders;
   rotationSeed?: number;
 }): SmartMixedVideoPlan {
   const count = Math.max(1, Math.min(200, Math.round(params.sceneCount || 1)));
   const routingMode = normalizeVideoRoutingMode(params.routingMode);
+  const mediaStrategy: MediaStrategy =
+    params.mediaStrategy ||
+    (routingMode === 'pexels_first' ? 'stock_only' : 'stock_plus_ai');
+
   const rawCap = Number(params.budgetCapUsd);
   const budgetCapUsd =
     Number.isFinite(rawCap) && rawCap > 0 ? Number(rawCap.toFixed(2)) : 15.0;
@@ -293,8 +318,131 @@ export function planSmartMixedVideoScenes(params: {
     (count * PROVIDER_ESTIMATED_UNIT_COST_USD.voiceAndRenderPerScene).toFixed(3)
   );
   const visualBudgetUsd = Number(Math.max(0.05, budgetCapUsd - reservedOverheadUsd).toFixed(3));
-  let remainingVisualBudget = visualBudgetUsd;
-  const seed = Math.abs(Math.round(params.rotationSeed ?? 0));
+  const allowStock = mediaStrategy !== 'ai_only';
+  const stockOnly = mediaStrategy === 'stock_only';
+
+  // 1. Build ordered candidate image engine chain respecting mediaStrategy & routingMode
+  const imageCandidates: SceneImageChoice[] = [];
+  const pushImage = (engine: SceneImageChoice) => {
+    if (!imageCandidates.includes(engine)) imageCandidates.push(engine);
+  };
+
+  if (stockOnly) {
+    if (params.available.pexels) pushImage('pexels_photo');
+    pushImage('studio_vault');
+  } else if (routingMode === 'leonardo_first') {
+    if (params.available.leonardo) pushImage('leonardo_ai');
+    if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
+    if (allowStock && params.available.pexels) pushImage('pexels_photo');
+    pushImage('studio_vault');
+  } else if (routingMode === 'pexels_first' && allowStock) {
+    if (params.available.pexels) pushImage('pexels_photo');
+    if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
+    if (params.available.leonardo) pushImage('leonardo_ai');
+    pushImage('studio_vault');
+  } else {
+    // Cohesive default: prefer Cloudflare FLUX (high consistency, near-zero cost), failover to Leonardo
+    if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
+    if (params.available.leonardo) pushImage('leonardo_ai');
+    if (allowStock && params.available.pexels) pushImage('pexels_photo');
+    pushImage('studio_vault');
+  }
+
+  // Pick ONE locked image engine that fits the full-video visual budget
+  let lockedImageEngine: SceneImageChoice = imageCandidates[0] || 'studio_vault';
+  let budgetStretchActivated =
+    routingMode === 'stock_and_ai_stretch' ||
+    routingMode === 'cloudflare_flux_first' ||
+    routingMode === 'pexels_first';
+
+  if (count * getImageUnitCost(lockedImageEngine) > visualBudgetUsd) {
+    const affordableImage = imageCandidates.find(
+      (cand) => count * getImageUnitCost(cand) <= visualBudgetUsd
+    );
+    if (affordableImage && affordableImage !== lockedImageEngine) {
+      lockedImageEngine = affordableImage;
+      budgetStretchActivated = true;
+    }
+  }
+  const failoverImageEngines = imageCandidates.filter((e) => e !== lockedImageEngine);
+
+  // 2. Build ordered candidate video engine chain respecting mediaStrategy & routingMode
+  const videoCandidates: SceneVideoChoice[] = [];
+  const pushVideo = (engine: SceneVideoChoice) => {
+    if (!videoCandidates.includes(engine)) videoCandidates.push(engine);
+  };
+
+  if (stockOnly) {
+    if (params.available.pexels) pushVideo('pexels_video');
+    pushVideo('ffmpeg_motion');
+  } else if (routingMode === 'cloudflare_flux_first' || routingMode === 'stock_and_ai_stretch') {
+    if (routingMode === 'stock_and_ai_stretch' && allowStock && params.available.pexels) {
+      pushVideo('pexels_video');
+    }
+    pushVideo('ffmpeg_motion');
+  } else if (routingMode === 'pexels_first' && allowStock) {
+    if (params.available.pexels) pushVideo('pexels_video');
+    pushVideo('ffmpeg_motion');
+  } else if (routingMode === 'videogen_first') {
+    if (params.available.videogen) pushVideo('videogen');
+    if (params.available.everypixel) pushVideo('everypixel_video');
+    if (params.available.leonardo) pushVideo('leonardo_motion');
+    pushVideo('ffmpeg_motion');
+    if (allowStock && params.available.pexels) pushVideo('pexels_video');
+  } else if (routingMode === 'everypixel_first') {
+    if (params.available.everypixel) pushVideo('everypixel_video');
+    if (params.available.videogen) pushVideo('videogen');
+    if (params.available.leonardo) pushVideo('leonardo_motion');
+    pushVideo('ffmpeg_motion');
+    if (allowStock && params.available.pexels) pushVideo('pexels_video');
+  } else if (routingMode === 'leonardo_first') {
+    if (params.available.leonardo) pushVideo('leonardo_motion');
+    pushVideo('ffmpeg_motion');
+    if (params.available.videogen) pushVideo('videogen');
+    if (params.available.everypixel) pushVideo('everypixel_video');
+  } else {
+    // smart_mix & json2video_first:
+    // Lock ONE cohesive engine across every scene so the video never shifts look mid-story.
+    if (mediaStrategy === 'ai_only') {
+      // Animate cohesive AI keyframes via smooth Ken Burns motion (failover order preserved)
+      pushVideo('ffmpeg_motion');
+      if (params.available.leonardo) pushVideo('leonardo_motion');
+      if (params.available.videogen) pushVideo('videogen');
+      if (params.available.everypixel) pushVideo('everypixel_video');
+    } else {
+      // stock_plus_ai: if lockedImageEngine is AI (FLUX/Leonardo), animate those cohesive keyframes;
+      // if lockedImageEngine is Pexels stock, use Pexels HD video consistently.
+      if (lockedImageEngine === 'pexels_photo' && params.available.pexels) {
+        pushVideo('pexels_video');
+        pushVideo('ffmpeg_motion');
+      } else {
+        pushVideo('ffmpeg_motion');
+        if (params.available.pexels) pushVideo('pexels_video');
+      }
+      if (params.available.videogen) pushVideo('videogen');
+      if (params.available.everypixel) pushVideo('everypixel_video');
+      if (params.available.leonardo) pushVideo('leonardo_motion');
+    }
+  }
+
+  const remainingForVideo = Math.max(
+    0,
+    visualBudgetUsd - count * getImageUnitCost(lockedImageEngine)
+  );
+  let lockedVideoEngine: SceneVideoChoice = videoCandidates[0] || 'ffmpeg_motion';
+  if (count * getVideoUnitCost(lockedVideoEngine) > remainingForVideo) {
+    const affordableVideo = videoCandidates.find(
+      (cand) => count * getVideoUnitCost(cand) <= remainingForVideo
+    );
+    if (affordableVideo && affordableVideo !== lockedVideoEngine) {
+      lockedVideoEngine = affordableVideo;
+      budgetStretchActivated = true;
+    }
+  }
+  const failoverVideoEngines = videoCandidates.filter((e) => e !== lockedVideoEngine);
+
+  const preferCloudRender =
+    routingMode === 'json2video_first' || Boolean(params.available.json2video);
 
   const providerCounts: Record<SceneVideoChoice, number> = {
     videogen: 0,
@@ -310,79 +458,12 @@ export function planSmartMixedVideoScenes(params: {
     studio_vault: 0,
   };
 
-  const pickImageProvider = (idx: number, usePaidLeonardoBudget: boolean): SceneImageChoice => {
-    if (routingMode === 'cloudflare_flux_first' && params.available.cloudflareAi) {
-      remainingVisualBudget = Math.max(
-        0,
-        remainingVisualBudget - PROVIDER_ESTIMATED_UNIT_COST_USD.cloudflare_workers_ai
-      );
-      return 'cloudflare_workers_ai';
-    }
-    if (routingMode === 'pexels_first' && params.available.pexels) {
-      return 'pexels_photo';
-    }
-    if (
-      usePaidLeonardoBudget &&
-      params.available.leonardo &&
-      remainingVisualBudget >= PROVIDER_ESTIMATED_UNIT_COST_USD.leonardo_ai &&
-      (routingMode === 'leonardo_first' || idx % 3 === 1 || !params.available.cloudflareAi)
-    ) {
-      remainingVisualBudget -= PROVIDER_ESTIMATED_UNIT_COST_USD.leonardo_ai;
-      return 'leonardo_ai';
-    }
-    if (params.available.cloudflareAi) {
-      remainingVisualBudget = Math.max(
-        0,
-        remainingVisualBudget - PROVIDER_ESTIMATED_UNIT_COST_USD.cloudflare_workers_ai
-      );
-      return 'cloudflare_workers_ai';
-    }
-    if (params.available.leonardo && remainingVisualBudget >= PROVIDER_ESTIMATED_UNIT_COST_USD.leonardo_ai) {
-      remainingVisualBudget -= PROVIDER_ESTIMATED_UNIT_COST_USD.leonardo_ai;
-      return 'leonardo_ai';
-    }
-    if (params.available.pexels) {
-      return 'pexels_photo';
-    }
-    return 'studio_vault';
-  };
-
-  const stockCycle: SceneVideoChoice[] = [];
-  if (params.available.pexels) stockCycle.push('pexels_video');
-  if (stockCycle.length === 0) stockCycle.push('ffmpeg_motion');
-
-  const aiVideoCycle: SceneVideoChoice[] = [];
-  if (routingMode === 'everypixel_first') {
-    if (params.available.everypixel) aiVideoCycle.push('everypixel_video');
-    if (params.available.videogen) aiVideoCycle.push('videogen');
-    if (params.available.leonardo) aiVideoCycle.push('leonardo_motion');
-  } else if (routingMode === 'leonardo_first') {
-    if (params.available.leonardo) aiVideoCycle.push('leonardo_motion');
-    if (params.available.videogen) aiVideoCycle.push('videogen');
-    if (params.available.everypixel) aiVideoCycle.push('everypixel_video');
-  } else {
-    if (params.available.videogen) aiVideoCycle.push('videogen');
-    if (params.available.everypixel) aiVideoCycle.push('everypixel_video');
-    if (params.available.leonardo) aiVideoCycle.push('leonardo_motion');
-  }
-
-  const estimatedAllAiCost =
-    count * (aiVideoCycle.length > 0 ? getAiVideoUnitCost(aiVideoCycle[0]) : 0);
-  const budgetStretchActivated =
-    routingMode === 'stock_and_ai_stretch' ||
-    routingMode === 'cloudflare_flux_first' ||
-    routingMode === 'pexels_first' ||
-    estimatedAllAiCost > visualBudgetUsd;
-
-  const preferCloudRender =
-    routingMode === 'json2video_first' || Boolean(params.available.json2video);
+  const sceneImgCost = getImageUnitCost(lockedImageEngine);
+  const sceneVideoCost = getVideoUnitCost(lockedVideoEngine);
+  const slotCost = Number((sceneImgCost + sceneVideoCost).toFixed(4));
+  const preferFastStock = lockedImageEngine === 'pexels_photo' && allowStock;
 
   const slots: SmartScenePlanSlot[] = [];
-  let totalVisualCost = 0;
-  let lastVideoChoice: SceneVideoChoice | null = null;
-  let stockRotationIdx = seed;
-  let aiRotationIdx = seed;
-
   for (let idx = 0; idx < count; idx++) {
     const role: SmartScenePlanSlot['role'] =
       idx === 0
@@ -395,127 +476,44 @@ export function planSmartMixedVideoScenes(params: {
         ? 'rehook'
         : 'story';
 
-    let videoChoice: SceneVideoChoice = 'ffmpeg_motion';
-    let sceneVideoCost = 0;
-    let rationale = 'Mixed motion & keyframe rotation';
-
-    if (routingMode === 'cloudflare_flux_first') {
-      videoChoice = 'ffmpeg_motion';
-      rationale = 'Cloudflare Workers AI (FLUX) keyframe + 60fps FFmpeg camera motion';
-    } else if (routingMode === 'pexels_first') {
-      videoChoice = params.available.pexels ? 'pexels_video' : 'ffmpeg_motion';
-      rationale = params.available.pexels
-        ? 'Pexels HD B-Roll stock video priority ($0.00 media cost)'
-        : 'Fallback to FFmpeg motion (Pexels key not active)';
-    } else {
-      const isPriorityAiMode =
-        routingMode === 'videogen_first' ||
-        routingMode === 'everypixel_first' ||
-        routingMode === 'leonardo_first';
-
-      const allowAiVideoSlot =
-        routingMode !== 'stock_and_ai_stretch' &&
-        aiVideoCycle.length > 0 &&
-        (isPriorityAiMode
-          ? role === 'hook' || role === 'climax' || idx % 2 === 0
-          : role === 'hook' ||
-            role === 'climax' ||
-            (idx % 3 === 0 && (!budgetStretchActivated || aiVideoCycle.length >= 3)));
-
-      if (allowAiVideoSlot) {
-        const preferredAi = aiVideoCycle[aiRotationIdx % aiVideoCycle.length];
-        const candidates: SceneVideoChoice[] =
-          aiVideoCycle.length > 1 && preferredAi === lastVideoChoice
-            ? [
-                aiVideoCycle[(aiRotationIdx + 1) % aiVideoCycle.length],
-                ...aiVideoCycle.filter(
-                  (c) => c !== aiVideoCycle[(aiRotationIdx + 1) % aiVideoCycle.length]
-                ),
-              ]
-            : [preferredAi, ...aiVideoCycle.filter((c) => c !== preferredAi)];
-
-        let chosenAi: SceneVideoChoice | null = null;
-        for (const cand of candidates) {
-          const cost = getAiVideoUnitCost(cand);
-          if (remainingVisualBudget >= cost) {
-            chosenAi = cand;
-            sceneVideoCost = cost;
-            remainingVisualBudget -= cost;
-            aiRotationIdx += 1;
-            break;
-          }
-        }
-
-        if (chosenAi) {
-          videoChoice = chosenAi;
-          rationale =
-            role === 'hook' || role === 'climax'
-              ? `Hero ${role} beat allocated ${chosenAi} AI motion within $${budgetCapUsd.toFixed(2)} budget cap`
-              : `Pattern-interrupt rotation via ${chosenAi} to elevate visual variety`;
-        } else {
-          videoChoice = stockCycle[stockRotationIdx % stockCycle.length];
-          stockRotationIdx += 1;
-          rationale = `Budget-stretch fallback to ${videoChoice} (paid AI video budget preserved for earlier beats)`;
-        }
-      } else if (idx % 4 === 2 && params.available.cloudflareAi) {
-        videoChoice = 'ffmpeg_motion';
-        rationale = 'Stylized AI keyframe + 60fps FFmpeg camera vector rhythm contrast';
-      } else {
-        videoChoice = stockCycle[stockRotationIdx % stockCycle.length];
-        stockRotationIdx += 1;
-        rationale = `Mixed HD B-Roll rotation via ${videoChoice} ($0.00 media cost)`;
-      }
-    }
-
-    const usePaidLeonardo =
-      routingMode === 'leonardo_first' ||
-      (params.qualityTier !== 'fast_preview' &&
-        (role === 'hook' || role === 'climax' || idx % 4 === 1));
-    const beforeImgBudget = remainingVisualBudget;
-    const imageChoice = pickImageProvider(idx, usePaidLeonardo);
-    const sceneImgCost = Number(Math.max(0, beforeImgBudget - remainingVisualBudget).toFixed(4));
-    const slotCost = Number((sceneVideoCost + sceneImgCost).toFixed(4));
-
-    totalVisualCost += slotCost;
-    providerCounts[videoChoice] += 1;
-    imageProviderCounts[imageChoice] += 1;
-    lastVideoChoice = videoChoice;
+    providerCounts[lockedVideoEngine] += 1;
+    imageProviderCounts[lockedImageEngine] += 1;
 
     slots.push({
       sceneIndex: idx,
       role,
-      videoChoice,
-      imageChoice,
-      enableEverypixel: videoChoice === 'everypixel_video',
-      enableVideoGen: videoChoice === 'videogen',
-      enableLeonardoMotion: videoChoice === 'leonardo_motion',
-      preferFastStock:
-        routingMode === 'pexels_first' ||
-        (idx >= 3 &&
-          videoChoice !== 'videogen' &&
-          videoChoice !== 'everypixel_video' &&
-          videoChoice !== 'leonardo_motion' &&
-          routingMode !== 'cloudflare_flux_first' &&
-          routingMode !== 'leonardo_first'),
+      videoChoice: lockedVideoEngine,
+      imageChoice: lockedImageEngine,
+      enableEverypixel: lockedVideoEngine === 'everypixel_video',
+      enableVideoGen: lockedVideoEngine === 'videogen',
+      enableLeonardoMotion: lockedVideoEngine === 'leonardo_motion',
+      preferFastStock,
       estimatedVisualCostUsd: slotCost,
-      rationale,
+      rationale: `Locked visual engine (${lockedImageEngine} + ${lockedVideoEngine}) for cohesive ${mediaStrategy} look; failover: ${failoverImageEngines.join(' -> ') || 'none'}`,
     });
   }
 
-  const totalEstimatedVisualCostUsd = Number(totalVisualCost.toFixed(3));
+  const totalEstimatedVisualCostUsd = Number((slotCost * count).toFixed(3));
   const totalEstimatedProjectCostUsd = Number(
     (reservedOverheadUsd + totalEstimatedVisualCostUsd).toFixed(2)
   );
 
-  const activeLabels = Object.entries(providerCounts)
-    .filter(([, n]) => n > 0)
-    .map(([name, n]) => `${name} (${n}x)`);
+  const summaryParts = [
+    `Locked Image: ${lockedImageEngine} (${count}x)`,
+    `Motion: ${lockedVideoEngine} (${count}x)`,
+    `Strategy: ${mediaStrategy}`,
+  ];
   if (routingMode === 'json2video_first' && params.available.json2video) {
-    activeLabels.push('JSON2Video cloud render');
+    summaryParts.push('JSON2Video cloud render');
   }
 
   return {
     routingMode,
+    mediaStrategy,
+    lockedImageEngine,
+    failoverImageEngines,
+    lockedVideoEngine,
+    failoverVideoEngines,
     budgetCapUsd,
     reservedOverheadUsd,
     visualBudgetUsd,
@@ -526,7 +524,7 @@ export function planSmartMixedVideoScenes(params: {
     preferCloudRender,
     providerCounts,
     imageProviderCounts,
-    rotationSummary: `${activeLabels.join(' + ')} · Est. $${totalEstimatedProjectCostUsd.toFixed(
+    rotationSummary: `${summaryParts.join(' · ')} · Est. $${totalEstimatedProjectCostUsd.toFixed(
       2
     )} / $${budgetCapUsd.toFixed(2)} cap`,
     slots,

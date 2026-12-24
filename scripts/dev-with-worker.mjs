@@ -7,32 +7,50 @@ if (existsSync('.next/BUILD_ID') || existsSync('.next/standalone')) {
   rmSync('.next', { recursive: true, force: true });
 }
 
-const next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev'], {
-  stdio: 'inherit',
-  env: process.env,
-});
-const worker = spawn(
+const devPort = process.env.PORT || '3000';
+const next = spawn(
   process.execPath,
-  ['node_modules/tsx/dist/cli.mjs', 'scripts/production-worker.ts'],
+  ['node_modules/next/dist/bin/next', 'dev', '-p', devPort],
   {
     stdio: 'inherit',
     env: process.env,
   }
 );
 
+let worker = null;
 let shuttingDown = false;
+
+const workerStartTimer = setTimeout(() => {
+  if (shuttingDown) return;
+  worker = spawn(
+    process.execPath,
+    ['node_modules/tsx/dist/cli.mjs', 'scripts/production-worker.ts'],
+    {
+      stdio: 'inherit',
+      env: process.env,
+    }
+  );
+  worker.on('exit', (code) => {
+    if (!shuttingDown) {
+      console.warn(`[dev] Production worker exited with code ${code}. Web server keeps running.`);
+    }
+  });
+}, 3500);
+workerStartTimer.unref();
 
 function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  for (const child of [next, worker]) {
+  clearTimeout(workerStartTimer);
+  const children = worker ? [next, worker] : [next];
+  for (const child of children) {
     if (!child.killed && child.exitCode === null) {
       child.kill('SIGTERM');
     }
   }
   process.exitCode = code;
   const forceExit = setTimeout(() => {
-    for (const child of [next, worker]) {
+    for (const child of children) {
       if (!child.killed && child.exitCode === null) {
         try {
           child.kill('SIGKILL');
@@ -47,10 +65,5 @@ function shutdown(code = 0) {
 }
 
 next.on('exit', (code) => shutdown(code ?? 0));
-worker.on('exit', (code) => {
-  if (!shuttingDown) {
-    console.warn(`[dev] Production worker exited with code ${code}. Web server keeps running.`);
-  }
-});
 process.on('SIGINT', () => shutdown(0));
 process.on('SIGTERM', () => shutdown(0));
