@@ -29,6 +29,7 @@ import path from 'node:path';
 import {
   type GlobalStyleBible,
   type StoryBible,
+  type ShotType,
   ANTI_COLLAGE_NEGATIVE_PROMPT,
   buildGlobalStyleBible,
   buildSingleShotVisualPrompt,
@@ -92,6 +93,8 @@ export interface GeneratedStoryboardPayload {
     sceneNumber: number;
     chapterTitle: string;
     title: string;
+    shot_type?: ShotType;
+    entities_in_shot?: string[];
     narration: string;
     narrationText: string;
     audio_cue: string;
@@ -1035,6 +1038,10 @@ export async function generateSceneImageAsset(params: {
   globalStyle?: GlobalStyleBible | null;
   storyBible?: StoryBible | null;
   stockQuery?: string;
+  mediaStrategy?: StoryBible['media_strategy'];
+  preferredImageProvider?: string;
+  shotType?: ShotType;
+  entitiesInShot?: string[];
 }): Promise<{ imageUrl: string; providerUsed: string; modelUsed: string; latencyMs: number; isFallback?: boolean; qaNotes?: string }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
@@ -1049,17 +1056,23 @@ export async function generateSceneImageAsset(params: {
       : Math.floor(Math.random() * 2147483640) + 1 + sceneIdx * 97;
 
   const framingCue = SCENE_CAMERA_VARIATIONS[sceneIdx % SCENE_CAMERA_VARIATIONS.length];
+  const shotContext = {
+    shotType: params.shotType,
+    entitiesInShot: params.entitiesInShot,
+  };
   const concisePrompt = params.globalStyle
     ? injectGlobalStyleIntoVisualPrompt(
         params.prompt,
         params.globalStyle,
         framingCue,
-        params.storyBible
+        params.storyBible,
+        shotContext
       )
     : buildSingleShotVisualPrompt({
         shotFraming: framingCue,
         rawDescription: params.prompt,
         storyBible: params.storyBible,
+        ...shotContext,
       });
 
   const simplifiedRetryPrompt = simplifyVisualPromptForRetry({
@@ -1070,9 +1083,17 @@ export async function generateSceneImageAsset(params: {
 
   const isStylizedStory = Boolean(
     params.forceAiGeneration ||
+      params.mediaStrategy === 'ai_only' ||
       params.storyBible?.is_stylized_fiction ||
       params.globalStyle?.is_stylized_fiction
   );
+  // Stylized stories only generate images, so stock and vault engines fall back to Cloudflare.
+  const preferredProvider =
+    isStylizedStory &&
+    params.preferredImageProvider !== 'cloudflare_workers_ai' &&
+    params.preferredImageProvider !== 'leonardo_ai'
+      ? 'cloudflare_workers_ai'
+      : params.preferredImageProvider;
   const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
 
   const imageRun = await unifiedProviderRegistry.executeWithFailover<{
@@ -1086,7 +1107,7 @@ export async function generateSceneImageAsset(params: {
       capability: 'image',
       aspectRatio: validRatio,
       preferFast: isStylizedStory ? false : params.preferFastStock,
-      preferredProvider: isStylizedStory ? 'cloudflare_workers_ai' : undefined,
+      preferredProvider,
       excludeProviders: isStylizedStory ? ['pexels_photo'] : undefined,
     },
     async (ctx) => {
