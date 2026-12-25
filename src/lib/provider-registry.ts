@@ -1081,21 +1081,19 @@ export async function generateSceneImageAsset(params: {
     globalStyle: params.globalStyle,
   });
 
-  const isAiOnlyStrategy = params.mediaStrategy === 'ai_only';
   const isStylizedStory = Boolean(
     params.forceAiGeneration ||
-      isAiOnlyStrategy ||
+      params.mediaStrategy === 'ai_only' ||
       params.storyBible?.is_stylized_fiction ||
       params.globalStyle?.is_stylized_fiction
   );
-  const preferredAiEngine =
-    params.preferredImageProvider === 'cloudflare_workers_ai' ||
-    params.preferredImageProvider === 'leonardo_ai'
-      ? params.preferredImageProvider
-      : undefined;
-  const preferredProvider = isStylizedStory
-    ? preferredAiEngine || 'cloudflare_workers_ai'
-    : params.preferredImageProvider;
+  // Stylized stories only generate images, so stock and vault engines fall back to Cloudflare.
+  const preferredProvider =
+    isStylizedStory &&
+    params.preferredImageProvider !== 'cloudflare_workers_ai' &&
+    params.preferredImageProvider !== 'leonardo_ai'
+      ? 'cloudflare_workers_ai'
+      : params.preferredImageProvider;
   const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
 
   const imageRun = await unifiedProviderRegistry.executeWithFailover<{
