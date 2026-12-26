@@ -246,7 +246,6 @@ export const UNIFIED_PROVIDER_SPECS: UnifiedProviderSpec[] = [
     envKeys: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_AI_IMAGE_MODEL'],
     models: [
       { id: '@cf/black-forest-labs/flux-1-schnell', label: 'FLUX.1 Schnell', isDefault: true, maxPromptChars: 1000 },
-      { id: '@cf/stabilityai/stable-diffusion-xl-base-1.0', label: 'SDXL Base 1.0', maxPromptChars: 1000 },
     ],
     supportedAspectRatios: ['1:1', '9:16', '16:9', '3:4', '4:3'],
     maxDurationSec: null,
