@@ -1133,7 +1133,6 @@ export async function generateSceneImageAsset(params: {
               body: JSON.stringify({
                 prompt: promptForAttempt,
                 steps: 4,
-                seed: randomSeed + attempt * 17,
               }),
             }
           );
@@ -1189,56 +1188,6 @@ export async function generateSceneImageAsset(params: {
           break;
         }
 
-        // Secondary free Cloudflare Workers AI model: SDXL with explicit negative_prompt + simplified retry
-        const sdxlModel = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
-        for (let sdxlAttempt = 0; sdxlAttempt < 2; sdxlAttempt++) {
-          const sdxlRes = await fetch(
-            `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${sdxlModel}`,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${apiToken}`,
-                'Content-Type': 'application/json',
-              },
-              signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
-              body: JSON.stringify({
-                prompt: sdxlAttempt === 0 ? concisePrompt : simplifiedRetryPrompt,
-                negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
-                num_steps: 16,
-                seed: randomSeed + 31 + sdxlAttempt * 19,
-              }),
-            }
-          );
-          if (sdxlRes.ok) {
-            const arrBuf = await sdxlRes.arrayBuffer();
-            if (arrBuf.byteLength > 256) {
-              const candidateUri = `data:image/png;base64,${Buffer.from(arrBuf).toString('base64')}`;
-              const qa = await runQaGateOnRemoteOrDataVisual({
-                sourceUrl: candidateUri,
-                targetAspectRatio: validRatio,
-                globalStyle: params.globalStyle,
-                storyBible: params.storyBible,
-                runVisionCheck: true,
-              });
-              if (qa.passed) {
-                return {
-                  imageUrl: candidateUri,
-                  providerUsed: 'cloudflare_workers_ai',
-                  modelUsed: sdxlModel,
-                  qaNotes: 'Passed visual + anti-collage QA gate (SDXL negative_prompt).',
-                };
-              }
-              if (sdxlAttempt === 0) continue;
-            }
-          } else if (sdxlRes.status === 429 || sdxlRes.status >= 500) {
-            throw new ProviderInvocationError(`Cloudflare SDXL HTTP ${sdxlRes.status}`, {
-              statusCode: sdxlRes.status,
-              retryAfterMs: parseRetryAfterMs(sdxlRes.headers.get('retry-after')),
-              retryable: true,
-            });
-          }
-          break;
-        }
         return null;
       }
 
