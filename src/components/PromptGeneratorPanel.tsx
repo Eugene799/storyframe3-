@@ -131,7 +131,7 @@ export default function PromptGeneratorPanel({
               void handleGenerate();
             }
           }}
-          placeholder="Example: How solid-state batteries stop thermal runaway — or paste a URL like https://example.com/article"
+          placeholder="Example: How solid-state batteries stop thermal runaway — or paste a video, blog, app store, GitHub, or any public URL"
           className="flex-1 w-full px-3.5 py-2.5 rounded-md bg-slate-950 border border-slate-800 text-sm text-white leading-relaxed placeholder:text-slate-500 focus:border-amber-500 focus:outline-none resize-y"
         />
         <button
@@ -149,6 +149,11 @@ export default function PromptGeneratorPanel({
         Auto-fills: title, creative prompt, format, duration, aspect ratio, visual style, platform,
         voice, quality, pacing, provider mix, and budget cap. Press Ctrl/Cmd + Enter to run.
         {!idToken && ' Sign in with Google to use it.'}
+      </p>
+      <p className="text-[11px] text-slate-500">
+        Accepted links: videos (YouTube, Vimeo, Dailymotion, TikTok, and other video pages), blogs
+        and articles, app store pages (Apple App Store, Google Play), GitHub repositories, and
+        other public pages.
       </p>
 
       {error && (
