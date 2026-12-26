@@ -18,6 +18,8 @@ import DiscoverIdeasWorkspace, {
 import AutopilotStudioPanel from './AutopilotStudioPanel.tsx';
 import ProductionStepGuide from './ProductionStepGuide.tsx';
 import PromptFileAttachmentBox from './PromptFileAttachmentBox.tsx';
+import PromptGeneratorPanel from './PromptGeneratorPanel.tsx';
+import type { PromptGeneratorFields } from '@/src/lib/prompt-generator.ts';
 import {
   composePromptWithAttachments,
   getFirstAttachmentTitle,
@@ -1210,6 +1212,27 @@ export default function StoryFrameStudio() {
     });
   };
 
+  const handleApplyGeneratedPromptFields = (fields: PromptGeneratorFields) => {
+    setCreateTitle(fields.title);
+    setCreatePrompt(fields.prompt);
+    setCreateMode(fields.generationMode);
+    setCreateFormatType(fields.formatType);
+    setCreateDurationSec(fields.targetDurationSec);
+    setCreateAspectRatio(fields.aspectRatio);
+    setCreateStyle(fields.visualStyle);
+    setCreateCustomAiStyle(fields.customAiStyle);
+    setCreatePlatform(fields.targetPlatform);
+    setCreateVoice(fields.voiceName);
+    setCreateQuality(fields.qualityTier);
+    setCreateVisualPacing(fields.visualPacing);
+    setCreateVideoRouting(fields.videoRoutingMode);
+    setCreateBudgetCapUsd(fields.budgetCapUsd);
+    setAutopilotTitleOverride(fields.title);
+    setAutopilotPrompt(fields.prompt);
+    setActiveDiscoverHandoff(null);
+    setCreatePromptAttachments([]);
+  };
+
   const handleCreateVideoProduction = async (e: React.FormEvent) => {
     e.preventDefault();
     const composedPrompt = composePromptWithAttachments(createPrompt, createPromptAttachments);
@@ -1943,7 +1966,15 @@ export default function StoryFrameStudio() {
 
           {/* PAGE 1: AUTOPILOT STUDIO (ZERO-INTERVENTION PROMPT TO MP4) */}
           {activeTab === 'dashboard' && (
-            <AutopilotStudioPanel
+            <div className="space-y-6">
+              <PromptGeneratorPanel
+                idToken={idToken}
+                title="AI Prompt Generator — Idea or URL to Full Production Brief"
+                helperText="Type an idea or paste a link. StoryFrame writes the prompt and fills the title, format, duration, style, platform, voice, and budget for Autopilot and the Custom Pipeline Builder."
+                onApply={handleApplyGeneratedPromptFields}
+                onBanner={(type, message) => setActionBanner({ type, message })}
+              />
+              <AutopilotStudioPanel
               idToken={idToken}
               isAuthenticated={Boolean(firebaseUserEmail && idToken)}
               creditsRemaining={profile?.creditsRemaining ?? null}
@@ -1968,7 +1999,8 @@ export default function StoryFrameStudio() {
               onShowBanner={(type, message) => setActionBanner({ type, message })}
               onSignInRequested={handleGoogleSignIn}
               providers={providers}
-            />
+              />
+            </div>
           )}
 
           {/* PAGE 1A: INTERACTIVE STEP-BY-STEP PRODUCER GUIDE */}
@@ -2025,6 +2057,15 @@ export default function StoryFrameStudio() {
                   in parallel.
                 </p>
               </div>
+
+              <PromptGeneratorPanel
+                idToken={idToken}
+                title="AI Prompt Generator — Idea or URL to Full Production Brief"
+                helperText="Type an idea or paste a link. StoryFrame writes the prompt and fills every field in this form."
+                onApply={handleApplyGeneratedPromptFields}
+                onBanner={(type, message) => setActionBanner({ type, message })}
+                disabled={isGeneratingProject}
+              />
 
               {activeDiscoverHandoff && (
                 <div
