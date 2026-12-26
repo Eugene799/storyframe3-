@@ -69,7 +69,7 @@ export function getServerEnvConfig() {
       configured: Boolean(process.env.SQL_HOST && process.env.SQL_DB_NAME && process.env.SQL_USER),
     },
     cloudflare: {
-      apiToken: process.env.CLOUDFLARE_API_TOKEN,
+      apiToken: process.env.CF_WORKER_AI_API_KEY || process.env.CLOUDFLARE_API_TOKEN,
       accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
       r2AccessKeyId: process.env.CLOUDFLARE_R2_ACCESS_KEY_ID,
       r2SecretAccessKey: process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY,
@@ -81,7 +81,7 @@ export function getServerEnvConfig() {
         isRealSecret(process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY) &&
         isRealSecret(process.env.CLOUDFLARE_R2_ENDPOINT),
       workersAiConfigured:
-        isRealSecret(process.env.CLOUDFLARE_API_TOKEN) &&
+        isRealSecret(process.env.CF_WORKER_AI_API_KEY || process.env.CLOUDFLARE_API_TOKEN) &&
         isRealSecret(process.env.CLOUDFLARE_ACCOUNT_ID),
       imageModel: sanitizeCloudflareImageModel(process.env.CLOUDFLARE_AI_IMAGE_MODEL),
     },
