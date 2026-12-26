@@ -19,7 +19,10 @@ import AutopilotStudioPanel from './AutopilotStudioPanel.tsx';
 import ProductionStepGuide from './ProductionStepGuide.tsx';
 import PromptFileAttachmentBox from './PromptFileAttachmentBox.tsx';
 import PromptGeneratorPanel from './PromptGeneratorPanel.tsx';
-import type { PromptGeneratorFields } from '@/src/lib/prompt-generator.ts';
+import type {
+  PromptGeneratorFields,
+  PromptGeneratorSource,
+} from '@/src/lib/prompt-generator.ts';
 import {
   composePromptWithAttachments,
   getFirstAttachmentTitle,
@@ -139,6 +142,8 @@ interface ProjectRecord {
     visualMotif?: string;
     colorGrading?: string;
     viralPlan?: ViralPlan;
+    sourceUrl?: string;
+    pipelineInput?: { sourceUrl?: string } | null;
   } | null;
   timelineStateJson?: {
     renderPreferences?: {
@@ -189,6 +194,7 @@ export default function StoryFrameStudio() {
   const [scenes, setScenes] = useState<SceneItem[]>([]);
   const [autopilotPrompt, setAutopilotPrompt] = useState<string>('');
   const [autopilotTitleOverride, setAutopilotTitleOverride] = useState<string>('');
+  const [generatedSourceUrl, setGeneratedSourceUrl] = useState<string>('');
   const [confirmResetWorkspace, setConfirmResetWorkspace] = useState<boolean>(false);
   const [isResettingWorkspace, setIsResettingWorkspace] = useState<boolean>(false);
   const [scripts, setScripts] = useState<
@@ -1212,7 +1218,11 @@ export default function StoryFrameStudio() {
     });
   };
 
-  const handleApplyGeneratedPromptFields = (fields: PromptGeneratorFields) => {
+  const handleApplyGeneratedPromptFields = (
+    fields: PromptGeneratorFields,
+    meta: { source: PromptGeneratorSource }
+  ) => {
+    setGeneratedSourceUrl(meta.source?.kind === 'url' && meta.source.url ? meta.source.url : '');
     setCreateTitle(fields.title);
     setCreatePrompt(fields.prompt);
     setCreateMode(fields.generationMode);
@@ -1278,6 +1288,7 @@ export default function StoryFrameStudio() {
           visualPacing: createVisualPacing,
           convertImagesToVideos: createConvertImagesToVideos,
           customAiStyle: createCustomAiStyle.trim() || undefined,
+          sourceUrl: generatedSourceUrl || undefined,
         }),
       });
       const data = await res.json();
@@ -1289,6 +1300,7 @@ export default function StoryFrameStudio() {
         setCreateTitle('');
         setCreatePrompt('');
         setCreatePromptAttachments([]);
+        setGeneratedSourceUrl('');
         setActiveDiscoverHandoff(null);
         const mixNote = data.smartMixPlan?.rotationSummary
           ? ` Mix: ${data.smartMixPlan.rotationSummary}.`
@@ -1982,6 +1994,7 @@ export default function StoryFrameStudio() {
               onChangePrompt={setAutopilotPrompt}
               titleOverride={autopilotTitleOverride}
               onChangeTitleOverride={setAutopilotTitleOverride}
+              sourceUrl={generatedSourceUrl}
               activeDiscoverHandoff={activeDiscoverHandoff}
               onClearDiscoverHandoff={() => setActiveDiscoverHandoff(null)}
               activeProject={activeProject}
@@ -2993,6 +3006,24 @@ export default function StoryFrameStudio() {
                     Project: <strong className="text-white">{activeProject.title}</strong> ·{' '}
                     {activeProjectScenes.length} Scenes · {activeProject.targetDurationSec}s Total
                   </p>
+                  {(() => {
+                    const brief = activeProject.creativeBriefJson;
+                    const sourceUrl = brief?.sourceUrl || brief?.pipelineInput?.sourceUrl;
+                    if (!sourceUrl) return null;
+                    return (
+                      <p className="text-[11px] text-slate-400 mt-1 break-all">
+                        Source:{' '}
+                        <a
+                          href={sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-amber-400 hover:text-amber-300 underline"
+                        >
+                          {sourceUrl}
+                        </a>
+                      </p>
+                    );
+                  })()} 
                 </div>
 
                 <button

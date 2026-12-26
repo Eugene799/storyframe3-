@@ -224,6 +224,24 @@ test('projects API enforces auth, validation, ownership, and creates and deletes
     ).status,
     400
   );
+  assert.equal(
+    (
+      await projectsRoute.POST(
+        request('/api/projects', {
+          method: 'POST',
+          token,
+          body: {
+            title: 'Unsafe Source',
+            prompt: 'Prompt with a blocked source URL.',
+            formatType: 'short_form',
+            targetDurationSec: 60,
+            sourceUrl: 'http://localhost/internal',
+          },
+        })
+      )
+    ).status,
+    400
+  );
   const created = await projectsRoute.POST(
     request('/api/projects', {
       method: 'POST',
@@ -235,6 +253,7 @@ test('projects API enforces auth, validation, ownership, and creates and deletes
         targetDurationSec: 60,
         qualityTier: 'fast_preview',
         generateLiveAssets: false,
+        sourceUrl: 'https://example.com/blog/source-story',
       },
     })
   );
@@ -242,6 +261,14 @@ test('projects API enforces auth, validation, ownership, and creates and deletes
   const createdBody = await created.json();
   assert.equal(createdBody.queued, true);
   assert.equal(createdBody.project.title, 'API Created Project');
+  assert.equal(
+    createdBody.project.creativeBriefJson.sourceUrl,
+    'https://example.com/blog/source-story'
+  );
+  assert.equal(
+    createdBody.project.creativeBriefJson.pipelineInput.sourceUrl,
+    'https://example.com/blog/source-story'
+  );
 
   assert.equal(
     (await projectsRoute.DELETE(request(`/api/projects?id=${projectId}`, { method: 'DELETE' })))

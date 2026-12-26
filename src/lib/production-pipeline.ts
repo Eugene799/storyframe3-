@@ -77,6 +77,7 @@ export interface ProductionRunInput {
   visualPacing?: VideoGenVisualPacing;
   convertImagesToVideos?: boolean;
   customAiStyle?: string;
+  sourceUrl?: string;
 }
 
 export const PIPELINE_STAGE_ORDER = [
@@ -3199,6 +3200,7 @@ export async function queueProductionPipeline(
         thumbnailUrl: getStudioReferenceImage(0, input.aspectRatio),
         creativeBriefJson: {
           pipelineInput: input,
+          ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
           ...(pipelineBilling ? { pipelineBilling } : {}),
         },
       })
@@ -3214,6 +3216,7 @@ export async function queueProductionPipeline(
       .set({
         creativeBriefJson: {
           pipelineInput: input,
+          ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
           smartMixPlan,
           ...(pipelineBilling ? { pipelineBilling } : {}),
         },
