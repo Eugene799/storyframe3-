@@ -138,14 +138,14 @@ export async function POST(req: NextRequest) {
       {
         id: 'cloudflare_workers_ai',
         name: 'Cloudflare Workers AI (Free Image Gen)',
-        envKeys: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
+        envKeys: ['CF_WORKER_AI_API_KEY', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
       },
       async () => {
         if (!cfg.cloudflare.workersAiConfigured || !cfg.cloudflare.apiToken || !cfg.cloudflare.accountId) {
           return {
             configured: false,
             connected: false,
-            details: 'CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID not set',
+            details: 'CF_WORKER_AI_API_KEY or CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID not set',
           };
         }
         const res = await fetch(

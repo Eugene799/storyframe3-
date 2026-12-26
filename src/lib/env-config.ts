@@ -237,7 +237,7 @@ export function getProviderAuditReport(): ProviderStatus[] {
       category: 'image',
       configured: cfg.cloudflare.workersAiConfigured,
       status: cfg.cloudflare.workersAiConfigured ? 'ACTIVE' : 'FALLBACK_READY',
-      envKeys: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
+      envKeys: ['CF_WORKER_AI_API_KEY', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
       capabilities: [
         'Free Tier AI Image Generation (10k Neurons/day)',
         'FLUX.1-schnell Fast Keyframes',
@@ -248,7 +248,7 @@ export function getProviderAuditReport(): ProviderStatus[] {
         : 'Fallback -> Leonardo AI / Pexels Photos',
       blockerReason: cfg.cloudflare.workersAiConfigured
         ? undefined
-        : 'CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID not set; falling back to Leonardo AI / Pexels.',
+        : 'CF_WORKER_AI_API_KEY or CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID not set; falling back to Leonardo AI / Pexels.',
     },
     {
       id: 'everypixel_video',

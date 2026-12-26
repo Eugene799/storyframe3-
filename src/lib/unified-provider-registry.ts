@@ -243,7 +243,7 @@ export const UNIFIED_PROVIDER_SPECS: UnifiedProviderSpec[] = [
     capability: 'image',
     priority: 10,
     isFallbackProvider: false,
-    envKeys: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_AI_IMAGE_MODEL'],
+    envKeys: ['CF_WORKER_AI_API_KEY', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_AI_IMAGE_MODEL'],
     models: [
       { id: '@cf/black-forest-labs/flux-1-schnell', label: 'FLUX.1 Schnell', isDefault: true, maxPromptChars: 1000 },
     ],
