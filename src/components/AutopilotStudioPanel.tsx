@@ -93,6 +93,7 @@ interface AutopilotStudioPanelProps {
   onChangePrompt: (next: string) => void;
   titleOverride: string;
   onChangeTitleOverride: (next: string) => void;
+  sourceUrl?: string | null;
   activeDiscoverHandoff: PreparedDiscoverProjectHandoff | null;
   onClearDiscoverHandoff: () => void;
   activeProject: {
@@ -128,6 +129,7 @@ export default function AutopilotStudioPanel({
   onChangePrompt,
   titleOverride,
   onChangeTitleOverride,
+  sourceUrl,
   activeDiscoverHandoff,
   onClearDiscoverHandoff,
   activeProject,
@@ -552,6 +554,7 @@ export default function AutopilotStudioPanel({
           captionStyle,
           audioBedPreset,
           sceneMotionMode,
+          sourceUrl: sourceUrl || undefined,
           discoverIdeaId: activeDiscoverHandoff?.ideaId,
           stream: true,
         }),

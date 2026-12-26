@@ -26,7 +26,7 @@ import {
 } from '@/src/lib/autopilot-engine.ts';
 import { executeMultiAgentProductionPipeline } from '@/src/lib/multi-agent-engine.ts';
 import { compileRealMp4MasterFromScenes } from '@/src/lib/media-compiler.ts';
-import { uploadMediaBufferToR2 } from '@/src/lib/crypto-and-storage.ts';
+import { uploadMediaBufferToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
 import { executeAutoPublishPipeline } from '@/src/lib/auto-publisher.ts';
 import { ALL_VIRAL_PLATFORMS, cuesToSrt } from '@/src/lib/viral-metadata.ts';
 import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
@@ -71,6 +71,21 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const rawPrompt = String(body.prompt || '');
+    const rawSourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl.trim() : '';
+    let sourceUrl: string | undefined;
+    if (rawSourceUrl) {
+      if (rawSourceUrl.length > 2048) {
+        return NextResponse.json({ error: 'Source URL is too long.' }, { status: 400 });
+      }
+      const safeCheck = validateSafeExternalUrl(rawSourceUrl);
+      if (!safeCheck.valid) {
+        return NextResponse.json(
+          { error: `Invalid source URL: ${safeCheck.reason || 'not allowed.'}` },
+          { status: 400 }
+        );
+      }
+      sourceUrl = rawSourceUrl;
+    }
     const overrides: AutopilotOverrides = {
       title: body.title ? String(body.title) : undefined,
       formatType:
@@ -200,6 +215,7 @@ export async function POST(req: NextRequest) {
           convertImagesToVideos: spec.convertImagesToVideos,
           customAiStyle: spec.customAiStyle,
           sceneMotionMode: spec.sceneMotionMode,
+          sourceUrl,
         });
 
         createdProjectId = pipelineResult.project.id;

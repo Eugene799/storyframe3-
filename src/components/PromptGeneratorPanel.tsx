@@ -11,7 +11,11 @@ interface PromptGeneratorPanelProps {
   idToken: string | null;
   onApply: (
     fields: PromptGeneratorFields,
-    meta: { providerUsed: 'ollama_cloud' | 'deterministic'; source: PromptGeneratorSource }
+    meta: {
+      providerUsed: 'ollama_cloud' | 'deterministic';
+      source: PromptGeneratorSource;
+      inputWasUrl: boolean;
+    }
   ) => void;
   onBanner: (type: 'success' | 'error', message: string) => void;
   disabled?: boolean;
@@ -68,6 +72,7 @@ export default function PromptGeneratorPanel({
       onApply(data.fields as PromptGeneratorFields, {
         providerUsed: data.providerUsed === 'ollama_cloud' ? 'ollama_cloud' : 'deterministic',
         source: data.source as PromptGeneratorSource,
+        inputWasUrl: looksLikeUrl,
       });
 
       const engine = data.providerUsed === 'ollama_cloud' ? 'Ollama Cloud' : 'built-in prompt builder';

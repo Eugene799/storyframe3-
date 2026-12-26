@@ -18,6 +18,7 @@ import { projects } from '@/src/db/schema.ts';
 import { eq, and } from 'drizzle-orm';
 import { linkDiscoverIdeaToProject } from '@/src/lib/discover-repository.ts';
 import { isValidDiscoverIdeaId } from '@/src/lib/discover-handoff.ts';
+import { validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
 
 export async function POST(req: NextRequest) {
   try {
@@ -45,6 +46,22 @@ export async function POST(req: NextRequest) {
         { error: 'Both a Project Title and Creative Prompt or Script are required.' },
         { status: 400 }
       );
+    }
+
+    const rawSourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl.trim() : '';
+    let sourceUrl: string | undefined;
+    if (rawSourceUrl) {
+      if (rawSourceUrl.length > 2048) {
+        return NextResponse.json({ error: 'Source URL is too long.' }, { status: 400 });
+      }
+      const safeCheck = validateSafeExternalUrl(rawSourceUrl);
+      if (!safeCheck.valid) {
+        return NextResponse.json(
+          { error: `Invalid source URL: ${safeCheck.reason || 'not allowed.'}` },
+          { status: 400 }
+        );
+      }
+      sourceUrl = rawSourceUrl;
     }
 
     const formatType = body.formatType === 'long_form' ? 'long_form' : 'short_form';
@@ -120,6 +137,7 @@ export async function POST(req: NextRequest) {
                 ? Boolean(body.convertImagesToVideos)
                 : undefined,
               customAiStyle: body.customAiStyle ? String(body.customAiStyle) : undefined,
+              sourceUrl,
             },
             {
               billing: {

@@ -70,6 +70,7 @@ export interface ProductionRunInput {
   convertImagesToVideos?: boolean;
   customAiStyle?: string;
   sceneMotionMode?: SceneMotionMode;
+  sourceUrl?: string;
 }
 
 /**
@@ -101,6 +102,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       estimatedCostUsd: plan.estimatedCostUsd,
       actualCostUsd: 0,
       thumbnailUrl: getStudioReferenceImage(0, input.aspectRatio),
+      ...(input.sourceUrl ? { creativeBriefJson: { sourceUrl: input.sourceUrl } } : {}),
     })
     .returning();
 
@@ -979,6 +981,7 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
       progress: 100,
       creativeBriefJson: {
         ...payload.creativeBrief,
+        ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
         globalStyle,
         storyBible,
         calibratedTotalDurationSec,
