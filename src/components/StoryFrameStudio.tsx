@@ -1970,7 +1970,7 @@ export default function StoryFrameStudio() {
               <PromptGeneratorPanel
                 idToken={idToken}
                 title="AI Prompt Generator — Idea or URL to Full Production Brief"
-                helperText="Type an idea or paste a link. StoryFrame writes the prompt and fills the title, format, duration, style, platform, voice, and budget for Autopilot and the Custom Pipeline Builder."
+                helperText="Type an idea or paste a video, blog, app store, GitHub, or other public URL. StoryFrame writes the prompt and fills the title, format, duration, style, platform, voice, and budget for Autopilot and the Custom Pipeline Builder."
                 onApply={handleApplyGeneratedPromptFields}
                 onBanner={(type, message) => setActionBanner({ type, message })}
               />
@@ -2061,7 +2061,7 @@ export default function StoryFrameStudio() {
               <PromptGeneratorPanel
                 idToken={idToken}
                 title="AI Prompt Generator — Idea or URL to Full Production Brief"
-                helperText="Type an idea or paste a link. StoryFrame writes the prompt and fills every field in this form."
+                helperText="Type an idea or paste a video, blog, app store, GitHub, or other public URL. StoryFrame writes the prompt and fills every field in this form."
                 onApply={handleApplyGeneratedPromptFields}
                 onBanner={(type, message) => setActionBanner({ type, message })}
                 disabled={isGeneratingProject}
