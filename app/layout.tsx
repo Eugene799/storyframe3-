@@ -29,7 +29,7 @@ const jetbrainsMono = localFont({
 
 const APP_ORIGIN =
   process.env.APP_URL?.trim().replace(/\/+$/, '') ||
-  'https://ais-pre-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app';
+  'https://storyframe-ai.onrender.com';
 
 export const metadata: Metadata = {
   metadataBase: new URL(APP_ORIGIN),

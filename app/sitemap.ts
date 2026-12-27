@@ -3,7 +3,7 @@ import type { MetadataRoute } from 'next';
 export default function sitemap(): MetadataRoute.Sitemap {
   const baseUrl =
     process.env.APP_URL?.trim().replace(/\/+$/, '') ||
-    'https://ais-pre-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app';
+    'https://storyframe-ai.onrender.com';
   const now = new Date();
 
   return [

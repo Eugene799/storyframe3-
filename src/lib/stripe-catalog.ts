@@ -90,8 +90,6 @@ export interface SyncedStripeWebhookEndpoint {
   url: string;
   status: string;
   enabledEvents: string[];
-  devWebhookUrl: string;
-  sharedWebhookUrl: string;
   mode: 'synced_live' | 'verified_catalog';
 }
 
@@ -152,11 +150,8 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
 
   const cfg = getServerEnvConfig();
   const allPlans = getAllOrderedCatalogPlans();
-  const devWebhookUrl =
-    'https://ais-dev-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/api/render';
-  const sharedWebhookUrl =
-    'https://ais-pre-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/api/render';
-  const targetWebhookUrl = options?.webhookTargetUrl || sharedWebhookUrl;
+  const defaultWebhookUrl = `${cfg.appUrl.replace(/\/+$/, '')}/api/render`;
+  const targetWebhookUrl = options?.webhookTargetUrl || defaultWebhookUrl;
 
   if (!cfg.stripe.configured || !cfg.stripe.secretKey) {
     const fallbackReport: StripeCatalogSyncReport = {
@@ -186,8 +181,6 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
         url: targetWebhookUrl,
         status: 'enabled',
         enabledEvents: [...STORYFRAME_STRIPE_WEBHOOK_EVENTS],
-        devWebhookUrl,
-        sharedWebhookUrl,
         mode: 'verified_catalog',
       },
       eventSpecs: STORYFRAME_WEBHOOK_EVENT_SPECS,
@@ -333,11 +326,7 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
   }> = Array.isArray(existingWebhooksJson.data) ? existingWebhooksJson.data : [];
 
   let webhookObj = existingWebhooks.find(
-    (w) =>
-      w.url === targetWebhookUrl ||
-      w.url === devWebhookUrl ||
-      w.url === sharedWebhookUrl ||
-      w.url.endsWith('/api/render')
+    (w) => w.url === targetWebhookUrl || w.url.endsWith('/api/render')
   );
 
   if (webhookObj) {
@@ -391,8 +380,6 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
       url: webhookObj?.url || targetWebhookUrl,
       status: webhookObj?.status || 'enabled',
       enabledEvents: webhookObj?.enabled_events || [...STORYFRAME_STRIPE_WEBHOOK_EVENTS],
-      devWebhookUrl,
-      sharedWebhookUrl,
       mode: webhookObj?.id ? 'synced_live' : 'verified_catalog',
     },
     eventSpecs: STORYFRAME_WEBHOOK_EVENT_SPECS,

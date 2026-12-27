@@ -5729,7 +5729,7 @@ export default function StoryFrameStudio() {
                         Live Stripe webhook endpoint{' '}
                         <code className="text-amber-300 font-mono">
                           {stripeCatalogReport?.webhookEndpoint.url ||
-                            'https://ais-pre-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/api/render'}
+                            'https://storyframe-ai.onrender.com/api/render'}
                         </code>{' '}
                         enforces signed Stripe webhook delivery and Cloud SQL event deduplication before crediting any account.
                       </p>

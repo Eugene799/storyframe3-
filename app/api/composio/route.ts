@@ -18,23 +18,56 @@ import {
 import { db } from '@/src/db/index.ts';
 import { publishingJobs } from '@/src/db/schema.ts';
 
-function resolveSafeCallbackOrigin(rawOrigin: string | undefined): string {
-  const fallback = getServerEnvConfig().appUrl.replace(/\/+$/, '');
-  if (!rawOrigin) return fallback;
+function normalizeOrigin(raw: string | null | undefined): string | null {
+  if (!raw) return null;
   try {
-    const parsed = new URL(rawOrigin);
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+function resolveRequestOrigin(req: NextRequest): string | null {
+  const forwardedHost = (req.headers.get('x-forwarded-host') || '')
+    .split(',')[0]
+    ?.trim();
+  const forwardedProto = (req.headers.get('x-forwarded-proto') || 'https')
+    .split(',')[0]
+    ?.trim();
+  if (forwardedHost) {
+    const candidate = normalizeOrigin(`${forwardedProto}://${forwardedHost}`);
+    if (candidate) return candidate;
+  }
+  return normalizeOrigin(req.url);
+}
+
+function resolveSafeCallbackOrigin(
+  rawOrigin: string | undefined,
+  req?: NextRequest
+): string {
+  const fallback = getServerEnvConfig().appUrl.replace(/\/+$/, '');
+  const fallbackOrigin = normalizeOrigin(fallback);
+  const requestOrigin = req ? resolveRequestOrigin(req) : null;
+  const candidate = normalizeOrigin(rawOrigin);
+  if (!candidate) return fallbackOrigin || fallback;
+  try {
+    const parsed = new URL(candidate);
     if (
       (parsed.protocol === 'https:' &&
         (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.ai.studio'))) ||
       parsed.hostname === 'localhost' ||
-      parsed.hostname === '127.0.0.1'
+      parsed.hostname === '127.0.0.1' ||
+      candidate === fallbackOrigin ||
+      candidate === requestOrigin
     ) {
-      return `${parsed.protocol}//${parsed.host}`;
+      return candidate;
     }
   } catch {
     // Fallback to configured appUrl
   }
-  return fallback;
+  return fallbackOrigin || fallback;
 }
 
 export const dynamic = 'force-dynamic';
@@ -64,7 +97,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const safeOrigin = resolveSafeCallbackOrigin(body.origin);
+      const safeOrigin = resolveSafeCallbackOrigin(body.origin, req);
       const stateToken = createSignedOAuthState({
         uid: decoded.uid,
         provider: 'composio',
