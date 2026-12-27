@@ -4288,21 +4288,9 @@ export default function StoryFrameStudio() {
                     </div>
                     <div className="text-[11px] font-mono text-slate-400 space-y-0.5">
                       <div>
-                        Published Callback:{' '}
+                        Callback URL:{' '}
                         <code className="text-sky-300">
-                          https://untitled-369.ai.studio/auth/youtube/callback
-                        </code>
-                      </div>
-                      <div>
-                        Dev Callback:{' '}
-                        <code className="text-sky-300">
-                          https://ais-dev-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/auth/youtube/callback
-                        </code>
-                      </div>
-                      <div>
-                        Shared Callback:{' '}
-                        <code className="text-sky-300">
-                          https://ais-pre-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/auth/youtube/callback
+                          https://storyframe-ai.onrender.com/auth/youtube/callback
                         </code>
                       </div>
                     </div>
