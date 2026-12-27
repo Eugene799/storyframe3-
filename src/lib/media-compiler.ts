@@ -108,8 +108,8 @@ function resolveOutputDimensions(
   width: number;
   height: number;
 } {
-  // Use 1080p for short/medium projects (<= 10 scenes when requested), 720p HD otherwise for fast reliable compilation
-  const useFullHd = resolution === '1080p' && sceneCount <= 10;
+  // Keep 1080p to compact projects; larger scene graphs stay at 720p to bound FFmpeg memory.
+  const useFullHd = resolution === '1080p' && sceneCount <= 8;
   if (aspectRatio === '9:16') {
     return useFullHd ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
   }
@@ -902,10 +902,12 @@ export async function compileRealMp4MasterFromScenes(params: {
 
   try {
     const hasTransitions = inputScenes.length > 1;
-    // Long videos use hard cuts and the concat demuxer: an xfade graph with 150 inputs is too heavy.
-    const useHardCuts = inputScenes.length > 20;
+    // Use concat for 9+ scenes: even a 10-input xfade graph can exceed memory on Render Free.
+    const useHardCuts = inputScenes.length > 8;
     const crossfadeSec = useHardCuts ? 0 : 0.25;
     const voiceDelaySec = 0.08; // Guarantees crossfade tail overlaps pure silence & aligns clean fade-in
+
+    console.info(`[StoryFrame MP4] compile start: scenes=${inputScenes.length}, output=${width}x${height}, fps=${fps}, mode=${useHardCuts ? 'concat-hard-cuts' : 'crossfade'}, resolution=${params.resolution || '720p'}`);
 
     const segmentSpecs: Array<{
       path: string;
@@ -1129,12 +1131,11 @@ export async function compileRealMp4MasterFromScenes(params: {
       };
     };
 
-    // Process segments in parallel batches of 2 to keep peak memory low on small instances
-    for (let offset = 0; offset < inputScenes.length; offset += 2) {
-      const batchIndices = [offset, offset + 1].filter(
-        (idx) => idx < inputScenes.length
-      );
-      await Promise.all(batchIndices.map((idx) => renderSingleSegment(idx)));
+    // Render one segment at a time: two simultaneous FFmpeg children can exceed
+    // Render Free's 512 MiB memory limit even when each encode is individually light.
+    for (let offset = 0; offset < inputScenes.length; offset += 1) {
+      await renderSingleSegment(offset);
+      console.info(`[StoryFrame MP4] segment complete: ${offset + 1}/${inputScenes.length}`);
     }
 
     // Compute exact crossfaded timeline timestamps per scene for tight subtitle sync
@@ -1202,7 +1203,7 @@ export async function compileRealMp4MasterFromScenes(params: {
     //    - Burned-in 9:16 .ass subtitles
     //    - Broadcast H.264 High Profile L4.1 30fps CRF21 +faststart & AAC 48kHz 160k stereo @ start_time 0.000s
     const masterPath = path.join(tmpDir, 'master_compiled.mp4');
-    const finalArgs: string[] = ['-y', '-hide_banner', '-loglevel', 'error'];
+    const finalArgs: string[] = ['-y', '-hide_banner', '-loglevel', 'error', '-filter_complex_threads', '1'];
 
     if (useHardCuts) {
       const listPath = path.join(tmpDir, 'segments.txt');
@@ -1274,6 +1275,7 @@ export async function compileRealMp4MasterFromScenes(params: {
     // The final graph decodes every scene at once, so it uses a fast x264 preset,
     // a capped thread count, and a generous timeout to fit small shared-CPU instances.
     const masterTimeoutMs = Math.round(Math.max(240000, masterDurationSec * 6000));
+    console.info(`[StoryFrame MP4] master encode start: duration=${masterDurationSec}s, scenes=${segmentSpecs.length}, mode=${useHardCuts ? 'concat' : 'xfade'}, timeoutMs=${masterTimeoutMs}`);
     const runFinalMaster = async (preset: 'veryfast' | 'ultrafast') => {
       const args = [
         ...finalArgs,
@@ -1300,7 +1302,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         '-preset',
         preset,
         '-threads',
-        '2',
+        '1',
         '-use_editlist',
         '0',
         '-movflags',
@@ -1347,6 +1349,7 @@ export async function compileRealMp4MasterFromScenes(params: {
       await runFinalMaster('ultrafast');
     }
 
+    console.info(`[StoryFrame MP4] master encode complete; starting QA: ${masterPath}`);
     const qaReport = await runPostRenderQaCheck(masterPath, masterDurationSec * 0.85);
 
     const mp4Buffer = await fs.readFile(masterPath);
