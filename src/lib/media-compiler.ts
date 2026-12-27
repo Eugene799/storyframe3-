@@ -1101,10 +1101,15 @@ export async function compileRealMp4MasterFromScenes(params: {
         '48000',
         '-ac',
         '2',
+        '-threads',
+        '2',
         segmentOut
       );
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 60000 });
+      // Scale the timeout with scene length so a slow shared CPU can finish.
+      await execFileAsync('ffmpeg', ffmpegArgs, {
+        timeout: Math.round(Math.max(60000, dur * 15000)),
+      });
       segmentSpecs[i] = {
         path: segmentOut,
         dur,
@@ -1117,9 +1122,9 @@ export async function compileRealMp4MasterFromScenes(params: {
       };
     };
 
-    // Process segments in parallel batches of 3 for fast server compilation
-    for (let offset = 0; offset < inputScenes.length; offset += 3) {
-      const batchIndices = [offset, offset + 1, offset + 2].filter(
+    // Process segments in parallel batches of 2 to keep peak memory low on small instances
+    for (let offset = 0; offset < inputScenes.length; offset += 2) {
+      const batchIndices = [offset, offset + 1].filter(
         (idx) => idx < inputScenes.length
       );
       await Promise.all(batchIndices.map((idx) => renderSingleSegment(idx)));
@@ -1259,50 +1264,65 @@ export async function compileRealMp4MasterFromScenes(params: {
       );
     }
 
-    finalArgs.push(
-      '-filter_complex',
-      filterParts.join(';'),
-      '-map',
-      '[v_final]',
-      '-map',
-      '[a_final]',
-      '-c:v',
-      'libx264',
-      '-profile:v',
-      'high',
-      '-level:v',
-      '4.1',
-      '-bf',
-      '0',
-      '-pix_fmt',
-      'yuv420p',
-      '-r',
-      String(fps),
-      '-crf',
-      '21',
-      '-preset',
-      useHardCuts ? 'veryfast' : 'medium',
-      '-use_editlist',
-      '0',
-      '-movflags',
-      '+faststart',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '160k',
-      '-ar',
-      '48000',
-      '-ac',
-      '2',
-      '-start_at_zero',
-      '-avoid_negative_ts',
-      'make_zero',
-      masterPath
-    );
+    // The final graph decodes every scene at once, so it uses a fast x264 preset,
+    // a capped thread count, and a generous timeout to fit small shared-CPU instances.
+    const masterTimeoutMs = Math.round(Math.max(240000, masterDurationSec * 6000));
+    const runFinalMaster = async (preset: 'veryfast' | 'ultrafast') => {
+      const args = [
+        ...finalArgs,
+        '-filter_complex',
+        filterParts.join(';'),
+        '-map',
+        '[v_final]',
+        '-map',
+        '[a_final]',
+        '-c:v',
+        'libx264',
+        '-profile:v',
+        'high',
+        '-level:v',
+        '4.1',
+        '-bf',
+        '0',
+        '-pix_fmt',
+        'yuv420p',
+        '-r',
+        String(fps),
+        '-crf',
+        '21',
+        '-preset',
+        preset,
+        '-threads',
+        '2',
+        '-use_editlist',
+        '0',
+        '-movflags',
+        '+faststart',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '160k',
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        '-start_at_zero',
+        '-avoid_negative_ts',
+        'make_zero',
+        masterPath,
+      ];
+      await execFileAsync('ffmpeg', args, { timeout: masterTimeoutMs });
+    };
 
-    await execFileAsync('ffmpeg', finalArgs, { timeout: Math.round(Math.max(90000, masterDurationSec * 2000)) });
+    try {
+      await runFinalMaster('veryfast');
+    } catch {
+      // Retry once with the lightest encoder settings to survive a memory spike or slow CPU.
+      await runFinalMaster('ultrafast');
+    }
 
     const qaReport = await runPostRenderQaCheck(masterPath, masterDurationSec * 0.85);
+
     const mp4Buffer = await fs.readFile(masterPath);
     if (mp4Buffer.byteLength < 1024) {
       throw new Error('Compiled MP4 buffer failed integrity check (unexpectedly small output).');
