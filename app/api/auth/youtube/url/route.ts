@@ -85,11 +85,6 @@ export async function GET(req: NextRequest) {
       url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
       redirectUri,
       clientIdConfigured: true,
-      publishedCallbackUrl: 'https://untitled-369.ai.studio/auth/youtube/callback',
-      devCallbackUrl:
-        'https://ais-dev-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/auth/youtube/callback',
-      sharedCallbackUrl:
-        'https://ais-pre-sckzbej2flajsqe4omjjpn-351199338473.us-east1.run.app/auth/youtube/callback',
     });
   } catch (error: unknown) {
     return toApiErrorResponse(error, 'Failed to generate YouTube OAuth URL');

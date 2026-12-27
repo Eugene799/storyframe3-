@@ -691,7 +691,9 @@ test('YouTube OAuth URL API preserves *.ai.studio origin even when APP_URL is in
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.redirectUri, 'https://untitled-369.ai.studio/auth/youtube/callback');
-  assert.equal(body.publishedCallbackUrl, 'https://untitled-369.ai.studio/auth/youtube/callback');
+  assert.equal('publishedCallbackUrl' in body, false);
+  assert.equal('devCallbackUrl' in body, false);
+  assert.equal('sharedCallbackUrl' in body, false);
 });
 
 test('viral planner API requires auth and returns a deterministic plan', async () => {
