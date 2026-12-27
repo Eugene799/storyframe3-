@@ -1131,13 +1131,11 @@ export async function compileRealMp4MasterFromScenes(params: {
       };
     };
 
-    // Process segments in parallel batches of 2 to keep peak memory low on small instances
-    for (let offset = 0; offset < inputScenes.length; offset += 2) {
-      const batchIndices = [offset, offset + 1].filter(
-        (idx) => idx < inputScenes.length
-      );
-      await Promise.all(batchIndices.map((idx) => renderSingleSegment(idx)));
-      console.info(`[StoryFrame MP4] segment batch complete: ${batchIndices.map((idx) => idx + 1).join(',')}/${inputScenes.length}`);
+    // Render one segment at a time: two simultaneous FFmpeg children can exceed
+    // Render Free's 512 MiB memory limit even when each encode is individually light.
+    for (let offset = 0; offset < inputScenes.length; offset += 1) {
+      await renderSingleSegment(offset);
+      console.info(`[StoryFrame MP4] segment complete: ${offset + 1}/${inputScenes.length}`);
     }
 
     // Compute exact crossfaded timeline timestamps per scene for tight subtitle sync
@@ -1205,7 +1203,7 @@ export async function compileRealMp4MasterFromScenes(params: {
     //    - Burned-in 9:16 .ass subtitles
     //    - Broadcast H.264 High Profile L4.1 30fps CRF21 +faststart & AAC 48kHz 160k stereo @ start_time 0.000s
     const masterPath = path.join(tmpDir, 'master_compiled.mp4');
-    const finalArgs: string[] = ['-y', '-hide_banner', '-loglevel', 'error'];
+    const finalArgs: string[] = ['-y', '-hide_banner', '-loglevel', 'error', '-filter_complex_threads', '1'];
 
     if (useHardCuts) {
       const listPath = path.join(tmpDir, 'segments.txt');
@@ -1304,7 +1302,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         '-preset',
         preset,
         '-threads',
-        '2',
+        '1',
         '-use_editlist',
         '0',
         '-movflags',
