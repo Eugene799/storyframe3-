@@ -32,9 +32,79 @@ import { ALL_VIRAL_PLATFORMS, cuesToSrt } from '@/src/lib/viral-metadata.ts';
 import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
 import { linkDiscoverIdeaToProject } from '@/src/lib/discover-repository.ts';
 import { isValidDiscoverIdeaId } from '@/src/lib/discover-handoff.ts';
+import { logStructured } from '@/src/lib/observability.ts';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
+type Stage4FailureReason = 'timeout' | 'memory_kill' | 'ffmpeg_error' | 'upload_error' | 'unknown';
+
+function logStage4Failure(params: {
+  kind: 'compile' | 'upload';
+  error: unknown;
+  userUid: string;
+  projectId: number | null;
+  sceneCount: number;
+}): Stage4FailureReason {
+  const raw = params.error as {
+    message?: string;
+    code?: string | number;
+    signal?: string | null;
+    killed?: boolean;
+    timedOut?: boolean;
+    stderr?: string | Buffer;
+  } | null;
+  const message =
+    params.error instanceof Error
+      ? params.error.message
+      : String(params.error ?? 'Unknown error');
+  const code = raw?.code ?? null;
+  const signal = raw?.signal ?? null;
+  const killed = Boolean(raw?.killed);
+  const timedOut = Boolean(raw?.timedOut);
+  const stderr =
+    typeof raw?.stderr === 'string'
+      ? raw.stderr
+      : raw?.stderr
+      ? raw.stderr.toString()
+      : '';
+  const stderrTail = stderr ? stderr.trim().slice(-1500) : null;
+
+  let reason: Stage4FailureReason;
+  if (params.kind === 'upload') {
+    reason = 'upload_error';
+  } else if (code === 'ETIMEDOUT' || timedOut || (killed && signal === 'SIGTERM')) {
+    reason = 'timeout';
+  } else if (signal === 'SIGKILL' || code === 'SIGKILL' || code === 137) {
+    reason = 'memory_kill';
+  } else if (params.error instanceof Error) {
+    reason = 'ffmpeg_error';
+  } else {
+    reason = 'unknown';
+  }
+
+  logStructured({
+    level: 'error',
+    category: 'autopilot_stage4',
+    message: `Stage 4 MP4 ${params.kind} failed (${reason}): ${message}`,
+    userUid: params.userUid,
+    projectId: params.projectId,
+    success: false,
+    errorCode: `stage4_${params.kind}_${reason}`,
+    metadata: {
+      kind: params.kind,
+      reason,
+      errorName: params.error instanceof Error ? params.error.name : typeof params.error,
+      code,
+      signal,
+      killed,
+      stderrTail,
+      sceneCount: params.sceneCount,
+    },
+  });
+
+  return reason;
+}
 
 interface AutopilotStreamEvent {
   type: 'stage_update' | 'autopilot_complete' | 'autopilot_error';
@@ -303,6 +373,15 @@ export async function POST(req: NextRequest) {
           burnSubtitles: true,
           captionStyle: spec.captionStyle,
           audioBedPreset: spec.audioBedPreset,
+        }).catch((compileError: unknown) => {
+          logStage4Failure({
+            kind: 'compile',
+            error: compileError,
+            userUid: decodedUid,
+            projectId: createdProjectId,
+            sceneCount: sortedScenes.length,
+          });
+          throw compileError;
         });
 
         const r2ObjectKey = `projects/${createdProjectId}/exports/autopilot_${Date.now()}.mp4`;
@@ -310,6 +389,15 @@ export async function POST(req: NextRequest) {
           objectKey: r2ObjectKey,
           body: compiled.mp4Buffer,
           contentType: 'video/mp4',
+        }).catch((uploadError: unknown) => {
+          logStage4Failure({
+            kind: 'upload',
+            error: uploadError,
+            userUid: decodedUid,
+            projectId: createdProjectId,
+            sceneCount: sortedScenes.length,
+          });
+          throw uploadError;
         });
 
         const [renderJob] = await db

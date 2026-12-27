@@ -1316,7 +1316,26 @@ export async function compileRealMp4MasterFromScenes(params: {
 
     try {
       await runFinalMaster('veryfast');
-    } catch {
+    } catch (firstError) {
+      const err = firstError as {
+        code?: string | number;
+        signal?: string | null;
+        killed?: boolean;
+        stderr?: string | Buffer;
+      };
+      const stderr =
+        typeof err?.stderr === 'string'
+          ? err.stderr
+          : err?.stderr
+          ? err.stderr.toString()
+          : '';
+      console.warn(
+        `[StoryFrame MP4] veryfast master compile failed (code=${err?.code ?? 'n/a'}, signal=${
+          err?.signal ?? 'n/a'
+        }, killed=${Boolean(err?.killed)}); retrying with ultrafast.${
+          stderr ? ` stderr=${stderr.trim().slice(-1000)}` : ''
+        }`
+      );
       // Retry once with the lightest encoder settings to survive a memory spike or slow CPU.
       await runFinalMaster('ultrafast');
     }
