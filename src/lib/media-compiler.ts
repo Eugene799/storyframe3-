@@ -196,8 +196,8 @@ async function writeDataUriToFile(
 }
 
 /**
- * Builds a smooth, anti-jitter 2x-supersampled FFmpeg Ken Burns zoompan + Lanczos downscale
- * + subtle color-grade filter string so static image scenes never sit frozen or shimmer.
+ * Builds a light Ken Burns zoompan filter string (mild supersample, zoompan at output size)
+ * plus a subtle color-grade so static image scenes never sit frozen or shimmer.
  */
 export function buildCameraMotionFilter(params: {
   cameraMovement: string;
@@ -215,10 +215,15 @@ export function buildCameraMotionFilter(params: {
   const lower = (params.cameraMovement || '').toLowerCase();
   const idx = Math.max(0, params.sceneIndex ?? 0);
 
-  // Supersample source image to 2x target resolution before zoompan, then downscale via Lanczos
-  // to eliminate subpixel jitter/shimmer during slow pans and gentle zooms.
-  const workW = Math.round(params.width * 2);
-  const workH = Math.round(params.height * 2);
+  // Supersample the source image mildly (1.25x, long side capped at 1600) before zoompan
+  // to limit subpixel jitter during slow pans and zooms without a heavy 2x working frame.
+  const longSide = Math.max(params.width, params.height);
+  const shortSide = Math.min(params.width, params.height);
+  const supersample = Math.max(1, Math.min(1.25, 1600 / longSide));
+  const workLong = Math.round(longSide * supersample);
+  const workShort = Math.round(shortSide * supersample);
+  const workW = params.width >= params.height ? workLong : workShort;
+  const workH = params.width >= params.height ? workShort : workLong;
   const preCrop = params.preCropFilter ? `${params.preCropFilter},` : '';
   const scaleBase = `${preCrop}scale=${workW}:${workH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${workW}:${workH}`;
 
@@ -290,7 +295,8 @@ export function buildCameraMotionFilter(params: {
       )}:d=0.25,`;
 
   // Convert full-range JPEG stills to limited range; FFmpeg 8+ keeps them as yuvj420p otherwise.
-  return `${scaleBase},zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=${totalFrames + 2}:s=${workW}x${workH}:fps=${params.fps},scale=${params.width}:${params.height}:flags=lanczos,${fadeClause}${params.colorGradeFilter},scale=out_range=tv,format=yuv420p,setsar=1`;
+  // zoompan renders directly at output size, so no extra downscale pass is needed.
+  return `${scaleBase},zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=${totalFrames + 2}:s=${params.width}x${params.height}:fps=${params.fps},${fadeClause}${params.colorGradeFilter},scale=out_range=tv,format=yuv420p,setsar=1`;
 }
 
 /**
@@ -896,9 +902,8 @@ export async function compileRealMp4MasterFromScenes(params: {
 
   try {
     const hasTransitions = inputScenes.length > 1;
-    // Longer videos use hard cuts and the concat demuxer: an xfade graph with many inputs
-    // decodes every scene at once and is too heavy for small (512 MB) instances.
-    const useHardCuts = inputScenes.length > 8;
+    // Long videos use hard cuts and the concat demuxer: an xfade graph with 150 inputs is too heavy.
+    const useHardCuts = inputScenes.length > 20;
     const crossfadeSec = useHardCuts ? 0 : 0.25;
     const voiceDelaySec = 0.08; // Guarantees crossfade tail overlaps pure silence & aligns clean fade-in
 
@@ -1026,7 +1031,7 @@ export async function compileRealMp4MasterFromScenes(params: {
       const segmentOut = path.join(tmpDir, `segment_${String(i).padStart(3, '0')}.mp4`);
 
       // 3. Render intermediate normalized segment (exact duration, 48kHz stereo with 0.05s voice fades)
-      const ffmpegArgs: string[] = ['-y', '-hide_banner', '-loglevel', 'error'];
+      const ffmpegArgs: string[] = ['-y', '-hide_banner', '-loglevel', 'error', '-filter_threads', '1'];
 
       if (videoFilePath) {
         ffmpegArgs.push('-stream_loop', '-1', '-t', String(dur), '-i', videoFilePath);
@@ -1103,13 +1108,14 @@ export async function compileRealMp4MasterFromScenes(params: {
         '-ac',
         '2',
         '-threads',
-        '2',
+        '1',
         segmentOut
       );
 
       // Scale the timeout with scene length so a slow shared CPU can finish.
+      // A 5.7s scene needs far more than 85s on a free 0.1-CPU instance.
       await execFileAsync('ffmpeg', ffmpegArgs, {
-        timeout: Math.round(Math.max(60000, dur * 15000)),
+        timeout: Math.round(Math.max(180000, dur * 45000)),
       });
       segmentSpecs[i] = {
         path: segmentOut,
