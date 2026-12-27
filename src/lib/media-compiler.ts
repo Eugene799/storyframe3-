@@ -896,8 +896,9 @@ export async function compileRealMp4MasterFromScenes(params: {
 
   try {
     const hasTransitions = inputScenes.length > 1;
-    // Long videos use hard cuts and the concat demuxer: an xfade graph with 150 inputs is too heavy.
-    const useHardCuts = inputScenes.length > 20;
+    // Longer videos use hard cuts and the concat demuxer: an xfade graph with many inputs
+    // decodes every scene at once and is too heavy for small (512 MB) instances.
+    const useHardCuts = inputScenes.length > 8;
     const crossfadeSec = useHardCuts ? 0 : 0.25;
     const voiceDelaySec = 0.08; // Guarantees crossfade tail overlaps pure silence & aligns clean fade-in
 

@@ -581,6 +581,17 @@ export async function POST(req: NextRequest) {
 
         return completionPayload;
       } catch (err) {
+        logStructured({
+          level: 'error',
+          category: 'autopilot_pipeline',
+          message: `Autopilot run failed: ${
+            err instanceof Error ? err.message : 'Unknown error'
+          }`,
+          userUid: decodedUid,
+          projectId: createdProjectId,
+          success: false,
+          errorCode: 'autopilot_run_failed',
+        });
         await refundCreditsOnFailure({
           userUid: decodedUid,
           creditsToRefund: ledger.creditsDeducted,
