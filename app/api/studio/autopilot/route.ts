@@ -73,10 +73,16 @@ function logStage4Failure(params: {
   let reason: Stage4FailureReason;
   if (params.kind === 'upload') {
     reason = 'upload_error';
-  } else if (code === 'ETIMEDOUT' || timedOut || (killed && signal === 'SIGTERM')) {
-    reason = 'timeout';
   } else if (signal === 'SIGKILL' || code === 'SIGKILL' || code === 137) {
     reason = 'memory_kill';
+  } else if (
+    code === 'ETIMEDOUT' ||
+    timedOut ||
+    (killed && (signal === 'SIGTERM' || signal === null))
+  ) {
+    // execFile sets killed=true when its timeout fires. Some hosts report
+    // exit code 255 (or 143) with signal=null instead of SIGTERM.
+    reason = 'timeout';
   } else if (params.error instanceof Error) {
     reason = 'ffmpeg_error';
   } else {
