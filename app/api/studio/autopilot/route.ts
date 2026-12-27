@@ -521,15 +521,22 @@ export async function POST(req: NextRequest) {
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
       async start(controller) {
-        const sendEvent = (evt: AutopilotStreamEvent) => {
+        let streamClosed = false;
+        const writeChunk = (chunk: string) => {
+          if (streamClosed) return;
           try {
-            controller.enqueue(
-              encoder.encode(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`)
-            );
+            controller.enqueue(encoder.encode(chunk));
           } catch {
-            // Stream closed by client
+            streamClosed = true;
           }
         };
+        const sendEvent = (evt: AutopilotStreamEvent) => {
+          writeChunk(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
+        };
+        // Keep the connection alive while long MP4 compile stages run without updates.
+        const heartbeat = setInterval(() => {
+          writeChunk(': keep-alive\n\n');
+        }, 15000);
 
         try {
           await withUserConcurrencyLock({
@@ -549,6 +556,8 @@ export async function POST(req: NextRequest) {
             data: { error: message },
           });
         } finally {
+          clearInterval(heartbeat);
+          streamClosed = true;
           try {
             controller.close();
           } catch {
