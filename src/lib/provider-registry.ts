@@ -555,7 +555,7 @@ export async function runOrchestrationReasoning(params: {
       `${heroName || 'The traveler'} faces the open beacon ahead, finally ready to cross the ridge.`,
     ];
     const documentaryNarrationTemplates = [
-      `${shortSubject} offers a useful lens on the choices people make every day in ordinary life.`,
+      `${shortSubject} offers a useful lens on everyday choices and their effects.`,
       'Its meaning becomes clearer when we look carefully beyond the familiar first impression.',
       'Small details reveal how this idea shapes ordinary moments and larger personal decisions.',
       'The surrounding context matters as much as the central question itself in practice.',
@@ -564,7 +564,7 @@ export async function runOrchestrationReasoning(params: {
       'The strongest insight often appears where evidence and lived experience meet clearly.',
       'That perspective connects the subject to the world beyond this single important moment.',
       'It leaves a practical question worth carrying into the next day with care.',
-      'Consider what this means, and decide which lesson deserves your attention in practice.',
+      'Consider what this means, and decide which lesson deserves your attention.',
     ];
     const narrationTemplates = isFictionMode
       ? fictionNarrationTemplates
