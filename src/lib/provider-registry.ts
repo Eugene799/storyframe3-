@@ -509,16 +509,16 @@ export async function runOrchestrationReasoning(params: {
       'standing firmly against the open expanse as the new chapter begins',
     ];
     const docActions = [
-      'starting steadily on the open route ahead',
-      'checking details calmly before accelerating forward',
-      'navigating around a gentle tree-lined bend',
-      'pausing near a quiet overlook in warm light',
-      'adjusting posture while keeping an even pace',
-      'moving smoothly along a calm unobstructed stretch',
-      'focusing ahead as the surrounding light shifts',
-      'gliding past open scenery with steady poise',
-      'approaching the sunlit ridge with confident control',
-      'finishing cleanly on a bright open horizon',
+      'an authentic wide view of the real-world setting connected to the topic',
+      'a close detail of relevant tools and materials in natural working light',
+      'people collaborating naturally in an everyday environment related to the subject',
+      'an unoccupied landscape that reflects the central theme',
+      'a close detail of meaningful objects, textures, and surrounding architecture',
+      'an editorial view of ordinary real-world activity connected to the subject',
+      'natural light moving across a familiar public space',
+      'a grounded view of the places and objects that shape everyday experience',
+      'a quiet wide shot that gives the subject room and context',
+      'a final environmental view with natural light and no staged hero figure',
     ];
     const sceneActions = isFictionMode ? fictionActions : docActions;
 
@@ -535,16 +535,16 @@ export async function runOrchestrationReasoning(params: {
       `${heroName || 'The traveler'} faces the open beacon ahead, finally ready to cross the ridge.`,
     ];
     const documentaryNarrationTemplates = [
-      `${shortSubject} starts when distractions fade, and your real work begins.`,
-      `Most people chase busy habits all week, yet miss what execution truly demands.`,
-      `One focused hour without noise beats a long, scattered afternoon of half-finished effort.`,
-      `Clear the clutter in front of you before small distractions derail the evening.`,
-      `A steady rhythm turns intimidating problems into small, clear steps you can finish.`,
-      `Nobody sees quiet preparation, yet every worthwhile result depends on those calm hours.`,
-      `Once outside noise drops away, stubborn challenges start making practical sense to you.`,
-      `Calm persistence always outlasts loud bursts of urgency whenever the real pressure arrives.`,
-      `Carry that simple standard into tomorrow, and let honest craft guide your next step.`,
-      `Real progress belongs to the builders who stay patient long after everyone else quits.`,
+      `${shortSubject} offers a useful lens on the choices people make every day.`,
+      'Its meaning becomes clearer when we look beyond the familiar first impression.',
+      'Small details reveal how this idea shapes ordinary moments and larger decisions.',
+      'The surrounding context matters as much as the central question itself.',
+      'Different experiences can help people understand the same lesson in new ways.',
+      'A thoughtful pause makes room for perspective rather than quick assumptions.',
+      'The strongest insight often appears where evidence and lived experience meet.',
+      'That perspective connects the subject to the world beyond this single moment.',
+      'It leaves a practical question worth carrying into the next day.',
+      'Consider what this means, and decide which lesson deserves your attention.',
     ];
     const narrationTemplates = isFictionMode
       ? fictionNarrationTemplates
@@ -572,7 +572,7 @@ export async function runOrchestrationReasoning(params: {
         const shotType = isEnvironmentScene ? (idx % 2 === 0 ? 'establishing' : 'detail_insert') : 'subject_medium';
         const singleShot = buildSingleShotVisualPrompt({
           shotFraming: isEnvironmentScene ? 'Wide unoccupied establishing shot' : angleCue,
-          subject: isEnvironmentScene ? '' : (baseStoryBible.canonical_character_token
+          subject: (isEnvironmentScene || !isFictionMode) ? '' : (baseStoryBible.canonical_character_token
             ? baseStoryBible.canonical_character_token
             : baseStoryBible.protagonist
             ? `exactly ${baseStoryBible.protagonist}`
@@ -606,7 +606,7 @@ export async function runOrchestrationReasoning(params: {
           must_match_lighting: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
           shot_type: shotType,
           entities_in_shot: isEnvironmentScene ? [] : (baseStoryBible.entities || []).map((entity) => entity.name),
-          visualDescription: isEnvironmentScene ? actionText : `${angleCue} showing ${baseStoryBible.canonical_character_token || baseStoryBible.protagonist || cleanSubject} ${actionText}`,
+          visualDescription: (isEnvironmentScene || !isFictionMode) ? actionText : `${angleCue} showing ${baseStoryBible.canonical_character_token || baseStoryBible.protagonist || cleanSubject} ${actionText}`,
           imagePrompt: singleShot,
           videoPrompt: `${singleShot}. ${cameras[idx % cameras.length]}`,
           cameraMovement: cameras[idx % cameras.length],
