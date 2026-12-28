@@ -1143,10 +1143,13 @@ export async function generateSceneImageAsset(params: {
 }): Promise<{ imageUrl: string; providerUsed: string; modelUsed: string; latencyMs: number; isFallback?: boolean; qaNotes?: string }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
-  const resolvedMediaStrategy = params.storyBible?.media_strategy || params.mediaStrategy || classifyPromptGenreAndMediaStrategy({
-    prompt: params.prompt,
-    visualStyle: params.globalStyle?.camera_style,
-  }).media_strategy;
+  const requestedMediaStrategy = params.storyBible?.media_strategy || params.mediaStrategy;
+  const resolvedMediaStrategy = requestedMediaStrategy === 'ai_only' || requestedMediaStrategy === 'stock_only'
+    ? requestedMediaStrategy
+    : classifyPromptGenreAndMediaStrategy({
+        prompt: params.prompt,
+        visualStyle: params.globalStyle?.camera_style,
+      }).media_strategy;
   const validRatio = ['1:1', '3:4', '4:3', '9:16', '16:9'].includes(params.aspectRatio)
     ? params.aspectRatio
     : '16:9';
@@ -1837,10 +1840,13 @@ export async function generateSceneVideoClip(params: {
 }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
-  const resolvedMediaStrategy = params.mediaStrategy || params.storyBible?.media_strategy || classifyPromptGenreAndMediaStrategy({
-    prompt: params.prompt,
-    visualStyle: params.globalStyle?.camera_style,
-  }).media_strategy;
+  const requestedMediaStrategy = params.storyBible?.media_strategy || params.mediaStrategy;
+  const resolvedMediaStrategy = requestedMediaStrategy === 'ai_only' || requestedMediaStrategy === 'stock_only'
+    ? requestedMediaStrategy
+    : classifyPromptGenreAndMediaStrategy({
+        prompt: params.prompt,
+        visualStyle: params.globalStyle?.camera_style,
+      }).media_strategy;
   const validAspect = params.aspectRatio === '9:16' ? '9:16' : params.aspectRatio === '1:1' ? '1:1' : '16:9';
   const clampedSec = Math.max(4, Math.min(10, Math.round(params.durationSec || 5)));
   const sceneIdx = Math.max(0, params.sceneIndex ?? 0);
