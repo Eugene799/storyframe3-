@@ -975,6 +975,7 @@ async function tryLeonardoImageCandidate(params: {
   negativePrompt?: string;
   aspectRatio: string;
   excludeSet: Set<string>;
+  seed?: number;
 }): Promise<string | null> {
   const dims =
     params.aspectRatio === '9:16'
@@ -999,6 +1000,7 @@ async function tryLeonardoImageCandidate(params: {
       num_images: 1,
       alchemy: true,
       modelId: 'de7d3faf-762f-48e0-b3b7-9d0ac3a3fcf3',
+      ...(params.seed ? { seed: params.seed } : {}),
     }),
   }).catch(() => null);
 
@@ -1122,8 +1124,8 @@ export async function generateSceneImageAsset(params: {
       preferredProvider,
       excludeProviders: isStylizedStory
         ? preferredProvider === 'leonardo_ai'
-          ? ['pexels_photo', 'cloudflare_workers_ai']
-          : ['pexels_photo', 'leonardo_ai']
+          ? ['pexels_photo', 'cloudflare_workers_ai', 'studio_vault']
+          : ['pexels_photo', 'leonardo_ai', 'studio_vault']
         : params.mediaStrategy === 'stock_only'
         ? ['cloudflare_workers_ai', 'leonardo_ai', 'studio_vault']
         : undefined,
@@ -1240,6 +1242,7 @@ export async function generateSceneImageAsset(params: {
             negativePrompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
             aspectRatio: validRatio,
             excludeSet,
+            seed: randomSeed + leoAttempt,
           });
           if (!leoUrl) break;
           const qa = await runQaGateOnRemoteOrDataVisual({
