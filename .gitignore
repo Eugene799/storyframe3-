@@ -7,5 +7,6 @@ blob-report/
 .DS_Store
 tsconfig.tsbuildinfo
 *.log
+.ci-runner/
 .env*
 !.env.example
