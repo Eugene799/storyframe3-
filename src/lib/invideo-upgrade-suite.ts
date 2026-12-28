@@ -970,7 +970,7 @@ export async function dispatchCloudMp4MasterRender(params: {
     aspectRatio: params.aspectRatio,
     resolution: params.resolution || '720p',
     fps: 30,
-    targetDurationSec: params.scenes.reduce((sum, scene) => sum + (scene.trimEndSec && scene.trimEndSec > (scene.trimStartSec ?? 0) + 0.4 ? scene.trimEndSec - (scene.trimStartSec ?? 0) : scene.durationSec), 0),
+    targetDurationSec: params.durationSec,
   });
 
   // 2. Optionally also submit to JSON2Video Cloud Render Farm with real public media elements
