@@ -22,6 +22,37 @@ import { uploadMediaBufferToR2, validateSafeExternalUrl } from '@/src/lib/crypto
 import { db } from '@/src/db/index.ts';
 import { assets, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
 
+async function downloadAndStoreGeneratedVideo(params: {
+  sourceUrl: string;
+  objectKey: string;
+}): Promise<{
+  signedUrl: string;
+  objectKey: string;
+  storageProvider: string;
+  sizeBytes: number;
+}> {
+  const safe = validateSafeExternalUrl(params.sourceUrl);
+  if (!safe.valid) throw new Error('Generated video URL failed external URL safety validation.');
+  const response = await fetch(params.sourceUrl, { signal: AbortSignal.timeout(30000) });
+  if (!response.ok) throw new Error(`Generated video download failed with HTTP ${response.status}.`);
+  const contentLength = Number(response.headers.get('content-length') || 0);
+  if (contentLength > 512 * 1024 * 1024) throw new Error('Generated video exceeds the 512 MB asset limit.');
+  const body = Buffer.from(await response.arrayBuffer());
+  if (body.byteLength <= 1024) throw new Error('Generated video download was empty or incomplete.');
+  if (body.byteLength > 512 * 1024 * 1024) throw new Error('Generated video exceeds the 512 MB asset limit.');
+  const uploaded = await uploadMediaBufferToR2({
+    objectKey: params.objectKey,
+    body,
+    contentType: 'video/mp4',
+  });
+  return {
+    signedUrl: uploaded.signedUrl,
+    objectKey: uploaded.objectKey,
+    storageProvider: uploaded.storageProvider,
+    sizeBytes: uploaded.sizeBytes,
+  };
+}
+
 export async function GET(req: NextRequest) {
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
@@ -76,10 +107,16 @@ export async function GET(req: NextRequest) {
     }
 
     const poll = await pollEverypixelVideoStatus(taskId);
+    let persistedVideoUrl = poll.videoUrl;
     if (poll.status === 'succeeded' && poll.videoUrl && sceneId) {
+      const stored = await downloadAndStoreGeneratedVideo({
+        sourceUrl: poll.videoUrl,
+        objectKey: `vault/${decoded.uid}/videos/everypixel_${sceneId}_${Date.now()}.mp4`,
+      });
+      persistedVideoUrl = stored.signedUrl;
       await db
         .update(scenes)
-        .set({ videoClipUrl: poll.videoUrl })
+        .set({ videoClipUrl: stored.signedUrl })
         .where(eq(scenes.id, sceneId));
 
       await db.insert(assets).values({
@@ -88,12 +125,12 @@ export async function GET(req: NextRequest) {
         sceneId,
         title: `Everypixel AI Video Clip #${sceneId}`,
         assetType: 'video',
-        storageProvider: 'cloudflare_r2',
-        objectKey: `vault/${decoded.uid}/videos/everypixel_${sceneId}_${Date.now()}.mp4`,
-        mediaUrl: poll.videoUrl,
+        storageProvider: stored.storageProvider,
+        objectKey: stored.objectKey,
+        mediaUrl: stored.signedUrl,
         mimeType: 'video/mp4',
         aspectRatio: '16:9',
-        sizeBytes: 2450000,
+        sizeBytes: stored.sizeBytes,
         promptUsed: `Everypixel task ${taskId}`,
         providerName: 'everypixel_video',
       });
@@ -102,7 +139,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       taskId,
       status: poll.status,
-      videoUrl: poll.videoUrl,
+      videoUrl: persistedVideoUrl,
       error: poll.error,
     });
   } catch (error: unknown) {
@@ -337,11 +374,17 @@ export async function POST(req: NextRequest) {
         convertImagesToVideos: body.convertImagesToVideos !== false,
       });
 
+      let persistedVideoUrl = result.videoUrl;
       if (sceneId && result.videoUrl) {
+        const stored = await downloadAndStoreGeneratedVideo({
+          sourceUrl: result.videoUrl,
+          objectKey: `vault/${decoded.uid}/videos/clip_${sceneId}_${Date.now()}.mp4`,
+        });
+        persistedVideoUrl = stored.signedUrl;
         await db
           .update(scenes)
           .set({
-            videoClipUrl: result.videoUrl,
+            videoClipUrl: stored.signedUrl,
             cameraMovement,
           })
           .where(eq(scenes.id, sceneId));
@@ -352,12 +395,12 @@ export async function POST(req: NextRequest) {
           sceneId,
           title: `Scene Clip #${sceneId} (${cameraMovement})`,
           assetType: 'video',
-          storageProvider: 'cloudflare_r2',
-          objectKey: `vault/${decoded.uid}/videos/clip_${sceneId}_${Date.now()}.mp4`,
-          mediaUrl: result.videoUrl,
+          storageProvider: stored.storageProvider,
+          objectKey: stored.objectKey,
+          mediaUrl: stored.signedUrl,
           mimeType: 'video/mp4',
           aspectRatio,
-          sizeBytes: 1840000,
+          sizeBytes: stored.sizeBytes,
           promptUsed: prompt,
           providerName: result.providerUsed,
         });
@@ -375,7 +418,7 @@ export async function POST(req: NextRequest) {
       });
 
       return NextResponse.json({
-        videoUrl: result.videoUrl,
+        videoUrl: persistedVideoUrl,
         everypixelTaskId: result.everypixelTaskId || null,
         videoGenRunId: result.videoGenRunId || null,
         providerUsed: result.providerUsed,
