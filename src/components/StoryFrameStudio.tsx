@@ -457,6 +457,7 @@ export default function StoryFrameStudio() {
   } | null>(null);
   const [isLoadingQualityGate, setIsLoadingQualityGate] = useState(false);
   const [qualityGateLoadError, setQualityGateLoadError] = useState<string | null>(null);
+  const [qualityGateRefreshVersion, setQualityGateRefreshVersion] = useState(0);
   const [repairingCaptionSceneId, setRepairingCaptionSceneId] = useState<number | null>(null);
 
   // Image Generator Form State
@@ -938,7 +939,7 @@ export default function StoryFrameStudio() {
     return () => {
       cancelled = true;
     };
-  }, [qualityGateProjectId, activeProjectGateSignature, idToken]);
+  }, [qualityGateProjectId, activeProjectGateSignature, qualityGateRefreshVersion, idToken]);
   const activeProjectGenerationJobs = generationJobs
     .filter((job) => job.projectId === activeProject?.id)
     .sort((a, b) => a.id - b.id);
@@ -3560,7 +3561,7 @@ export default function StoryFrameStudio() {
                 project={activeProject}
                 scenes={activeProjectScenes}
                 onUpdateScene={async (sceneId, updates) => {
-                  await fetch('/api/scenes', {
+                  const res = await fetch('/api/scenes', {
                     method: 'PATCH',
                     headers: {
                       'Content-Type': 'application/json',
@@ -3572,7 +3573,12 @@ export default function StoryFrameStudio() {
                       ...updates,
                     }),
                   });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) {
+                    throw new Error(data.error || `Scene update failed (${res.status}).`);
+                  }
                   await fetchStudioWorkspace(idToken);
+                  setQualityGateRefreshVersion((version) => version + 1);
                 }}
                 onSplitScene={async (sceneId) => {
                   await fetch('/api/scenes', {
