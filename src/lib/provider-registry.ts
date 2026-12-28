@@ -883,9 +883,11 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       };
     }
 
-    if (params.runVisionCheck && params.sourceUrl.startsWith('data:image/')) {
+    if (params.runVisionCheck && !targetFile.toLowerCase().endsWith('.mp4')) {
+      const imageBytes = await fs.readFile(targetFile);
+      const mime = targetFile.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
       const vision = await checkImageWithVisionModel({
-        dataUri: params.sourceUrl,
+        dataUri: `data:${mime};base64,${imageBytes.toString('base64')}`,
         protagonistHint: params.storyBible?.protagonist,
       });
       if (!vision.passed) {
@@ -1132,9 +1134,9 @@ export async function generateSceneImageAsset(params: {
         }
         const accountId = cfg.cloudflare.accountId.trim();
         const apiToken = cfg.cloudflare.apiToken.trim();
-        const primaryModel = ctx.modelId || cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
+        const primaryModel = '@cf/black-forest-labs/flux-1-schnell';
 
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 3; attempt++) {
           const promptForAttempt = attempt === 0 ? concisePrompt : simplifiedRetryPrompt;
           const cfRes = await fetch(
             `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${primaryModel}`,
@@ -1190,10 +1192,10 @@ export async function generateSceneImageAsset(params: {
                       : 'Passed visual + anti-collage QA gate after simplified prompt retry.',
                 };
               }
-              if (attempt === 0) continue;
+              if (attempt < 2) continue;
             }
           } else if (cfRes.status === 429 || cfRes.status >= 500) {
-            if (attempt === 0) {
+            if (attempt < 2) {
               await new Promise((r) => setTimeout(r, 850));
               continue;
             }
