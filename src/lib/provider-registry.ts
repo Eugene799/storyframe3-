@@ -2428,6 +2428,38 @@ export async function generateVoiceoverNarration(params: {
       console.warn('[StoryFrame Script Critic] unavailable; deterministic cleanup retained:', error instanceof Error ? error.message : String(error));
     }
   }
+  if ((!cfg.ollama.configured || !cfg.ollama.apiKey) && cfg.gemini.configured && cfg.gemini.apiKey && criticText) {
+    try {
+      const critic = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.gemini.apiKey.trim())}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            contents: [{ parts: [
+              { text: 'You are a strict spoken-script copy editor. Return only corrected narration. Fix grammar, fragments, truncation, redundancy, and abrupt generic calls to action. Remove trailing filler such as today, daily, steadily, and for all. Do not add facts, characters, names, or claims. Preserve meaning and keep the result concise. Maximum 135 words.' },
+              { text: criticText },
+            ] }],
+            generationConfig: { temperature: 0.1, maxOutputTokens: 420 },
+          }),
+        }
+      );
+      if (critic.ok) {
+        const data = await critic.json();
+        const candidate = String(data?.candidates?.[0]?.content?.parts?.map((part: { text?: string }) => part.text || '').join(' ') || '').trim();
+        if (candidate) {
+          criticText = finalizeNarrationForTts(candidate, 135);
+          console.info('[StoryFrame Script Critic] Gemini Flash correction applied.');
+        }
+      } else {
+        console.warn(`[StoryFrame Script Critic] Gemini HTTP ${critic.status}; deterministic cleanup retained.`);
+      }
+    } catch (error) {
+      console.warn('[StoryFrame Script Critic] Gemini unavailable; deterministic cleanup retained:', error instanceof Error ? error.message : String(error));
+    }
+  }
+
   const sanitizedText = criticText;
   if (!sanitizedText || naturalPass.wordCount === 0) {
     throw new Error(
