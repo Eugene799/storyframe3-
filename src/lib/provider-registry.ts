@@ -809,9 +809,8 @@ const SCENE_CAMERA_VARIATIONS = [
 ];
 
 /**
- * Optional lightweight Cloudflare Vision QA check on generated AI images
- * to catch multi-panel grids, upper-frame stickers/logos, garbled signs, or duplicate heroes.
- * Gracefully returns { passed: true } if Vision API is unconfigured or unavailable.
+ * Fail-closed Cloudflare/Gemini Vision QA check on generated AI images.
+ * Rejects candidates when the model is unconfigured, unavailable, or returns an incomplete verdict.
  */
 async function checkImageWithVisionModel(params: {
   dataUri: string;
