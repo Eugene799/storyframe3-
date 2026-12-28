@@ -844,8 +844,36 @@ async function checkImageWithVisionModel(params: {
       `Expected consistent project style. Subject hint: ${params.protagonistHint || 'none'}.`,
     ].join(' ');
     if (!cfg.cloudflare.workersAiConfigured || !cfg.cloudflare.apiToken || !cfg.cloudflare.accountId) {
-      console.warn('[StoryFrame Vision QA] unavailable: Cloudflare credentials not configured; rejecting AI candidate.');
-      return { passed: false, reason: 'Vision QA unavailable; AI candidate rejected (fail-closed).' };
+      if (!cfg.gemini.configured || !cfg.gemini.apiKey) {
+        console.warn('[StoryFrame Vision QA] unavailable: Cloudflare and Gemini credentials are not configured; rejecting AI candidate.');
+        return { passed: false, reason: 'Vision QA unavailable; AI candidate rejected (fail-closed).' };
+      }
+      const geminiResponse = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.gemini.apiKey.trim())}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            contents: [{ parts: [
+              { text: `${prompt} Return only the JSON object with all seven boolean keys.` },
+              { inline_data: { mime_type: 'image/jpeg', data: preview.toString('base64') } },
+            ] }],
+            generationConfig: { temperature: 0, maxOutputTokens: 180 },
+          }),
+        }
+      );
+      if (!geminiResponse.ok) {
+        console.warn(`[StoryFrame Vision QA] Gemini provider error HTTP ${geminiResponse.status}; rejecting candidate.`);
+        return { passed: false, reason: `Gemini Vision QA HTTP ${geminiResponse.status}; fail-closed.` };
+      }
+      const geminiBody = await geminiResponse.json();
+      const geminiRaw = (geminiBody?.candidates?.[0]?.content?.parts || [])
+        .map((part: { text?: string }) => String(part.text || ''))
+        .join(' ');
+      const geminiVerdict = evaluateVisionQaResponse(geminiRaw);
+      console.info(`[StoryFrame Vision QA] provider=gemini-2.5-flash verdict=${geminiVerdict.passed ? 'PASS' : 'REJECT'} reason=${geminiVerdict.reason || 'NONE'}`);
+      return geminiVerdict;
     }
     const response = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.cloudflare.accountId.trim())}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`,
@@ -863,7 +891,7 @@ async function checkImageWithVisionModel(params: {
     const body = await response.json();
     const raw = String(body?.result?.response || body?.result?.description || '');
     const verdict = evaluateVisionQaResponse(raw);
-    console.info(`[StoryFrame Vision QA] verdict=${verdict.passed ? 'PASS' : 'REJECT'} reason=${verdict.reason || 'NONE'}`);
+    console.info(`[StoryFrame Vision QA] provider=cloudflare-llama-3.2-11b verdict=${verdict.passed ? 'PASS' : 'REJECT'} reason=${verdict.reason || 'NONE'}`);
     return verdict;
   } catch (error) {
     console.error('[StoryFrame Vision QA] failed closed:', error instanceof Error ? error.message : String(error));
