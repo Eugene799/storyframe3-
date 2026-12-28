@@ -8,6 +8,7 @@ import path from 'node:path';
 
 import {
   sanitizeNarrationForTts,
+  finalizeNarrationForTts,
   stripTrailingPaddingAdverbs,
   validateCompleteNarrationSentence,
   rewriteAndValidateNarrationNaturalness,
@@ -45,6 +46,7 @@ import {
   compileRealMp4MasterFromScenes,
   buildAssSubtitlesDocument,
   buildCameraMotionFilter,
+  buildHookOverlayEvents,
   runPostRenderQaCheck,
 } from './media-compiler.ts';
 import {
@@ -129,6 +131,14 @@ test('1. Pre-TTS sanitizer strips stage directions, music cues, and repairs frag
   }
 });
 
+test('1a. Final narration critic cleanup repairs fragments and removes trailing filler', () => {
+  assert.equal(finalizeNarrationForTts('The lesson stays with them in their daily.'), 'The lesson stays with them in daily life.');
+  assert.equal(finalizeNarrationForTts('Good habits grow through small actions today.'), 'Good habits grow through small actions.');
+  const clipped = finalizeNarrationForTts(Array.from({ length: 150 }, (_, i) => `word${i}`).join(' '), 135);
+  assert.ok(clipped.split(/\s+/).length <= 135);
+  assert.ok(/[.!?]$/.test(clipped));
+});
+
 test('1b. generateVoiceoverNarration rejects cue-only input and strips audio_cue tokens from TTS input', async () => {
   const prevKey = process.env.ELEVENLABS_API_KEY;
   delete process.env.ELEVENLABS_API_KEY; // Force fast offline WAV synthesis for deterministic test
@@ -157,6 +167,17 @@ test('1b. generateVoiceoverNarration rejects cue-only input and strips audio_cue
   }
 });
 
+test('1c. Keyword overlays are disabled while subtitle rendering remains available', () => {
+  assert.deepEqual(buildHookOverlayEvents(720, 1280, [{
+    sceneStartSec: 0,
+    voiceDelaySec: 0,
+    voiceDurationSec: 4,
+    sceneDurationSec: 5,
+    narrationText: 'A clean subtitle line remains burned in at the bottom.',
+    textOverlay: 'AWAKENED',
+  }]), []);
+});
+
 test('2 & 3. Orchestration enforces Global Visual Bible, complete sentences, zero audio_cue leaks, and target word range', async () => {
   const orchestration = await runOrchestrationReasoning({
     title: 'Late Night 1 AM Deep Focus',
@@ -178,19 +199,19 @@ test('2 & 3. Orchestration enforces Global Visual Bible, complete sentences, zer
 
   const wordBudget = calculateTargetWordRange(60, 10);
   assert.ok(
-    wordBudget.minTotalWords >= 120 && wordBudget.maxTotalWords <= 145,
-    `Expected ~125-140 word budget, got ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords}`
+    wordBudget.minTotalWords === 115 && wordBudget.maxTotalWords === 135,
+    `Expected strict 115-135 word budget, got ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords}`
   );
-  assert.equal(wordBudget.minDurationSec, 54);
-  assert.equal(wordBudget.maxDurationSec, 60);
+  assert.equal(wordBudget.minDurationSec, 52.2);
+  assert.equal(wordBudget.maxDurationSec, 59);
 
   const totalSpokenWords = scenes.reduce(
     (sum, s) => sum + s.narration.split(/\s+/).filter(Boolean).length,
     0
   );
   assert.ok(
-    totalSpokenWords >= 120 && totalSpokenWords <= 140,
-    `Expected 9-scene 60s narration words within ~125-140 budget, got ${totalSpokenWords}`
+    totalSpokenWords >= 115 && totalSpokenWords <= 135,
+    `Expected 9-scene 60s narration words within 115-135 budget, got ${totalSpokenWords}`
   );
 
   // Also check exact 10-scene 60s orchestration stays within 125-140 spoken words
@@ -210,8 +231,8 @@ test('2 & 3. Orchestration enforces Global Visual Bible, complete sentences, zer
     0
   );
   assert.ok(
-    tenSceneWords >= 125 && tenSceneWords <= 142,
-    `Expected 10-scene 60s narration words within 125-140 range, got ${tenSceneWords}`
+    tenSceneWords >= 115 && tenSceneWords <= 135,
+    `Expected 10-scene 60s narration words within 115-135 range, got ${tenSceneWords}`
   );
 
   for (const scene of scenes) {
