@@ -2305,16 +2305,16 @@ function splitDeepgramTtsText(text: string, maxChars = 1900): string[] {
   let rest = remaining;
   while (rest.length > maxChars) {
     const window = rest.slice(0, maxChars + 1);
-    let splitAt = Math.max(
+    const sentenceBoundary = Math.max(
       window.lastIndexOf('. '),
       window.lastIndexOf('! '),
       window.lastIndexOf('? '),
       window.lastIndexOf('; '),
       window.lastIndexOf(', ')
     );
-    if (splitAt < Math.floor(maxChars * 0.55)) {
-      splitAt = window.lastIndexOf(' ');
-    }
+    let splitAt = sentenceBoundary >= Math.floor(maxChars * 0.55)
+      ? sentenceBoundary + 1
+      : window.lastIndexOf(' ');
     if (splitAt <= 0) splitAt = maxChars;
     const chunk = rest.slice(0, splitAt).trim();
     if (!chunk) throw new Error('Deepgram TTS could not split narration into safe request sizes.');
@@ -2344,8 +2344,6 @@ function deepgramAuraModelForVoice(voiceName?: string): string {
 /**
  * Agent 7 — Voiceover and Narration Generation via ElevenLabs with Deepgram Aura-2
  * as a real spoken-audio failover. Stage directions are removed before either provider.
- (`ELEVENLABS_API_KEY`, `eleven_multilingual_v2`),
- * protected by deterministic pre-TTS sanitization so ZERO stage directions or audio cues ever enter TTS.
  */
 export async function generateVoiceoverNarration(params: {
   text: string;
