@@ -62,7 +62,7 @@ export interface StoryBible {
   media_strategy: MediaStrategy;
   entities: EntityBibleEntry[];
   protagonist: string;
-  protagonistName?: string;
+  protagonistName?: string | null;
   protagonistKeyNoun: string;
   outfit_lock?: string;
   canonical_character_token?: string;
@@ -241,7 +241,7 @@ const STOCK_STOP_WORDS = new Set([
 ]);
 
 export const ANTI_COLLAGE_NEGATIVE_PROMPT =
-  'collage, grid, split screen, tiled panels, moodboard, poster mosaic, sticker overlay, floating logo, duplicate characters, extra character, multiple views, text, signage, letters, words, watermark, newspaper, billboard, banners, blurry, deformed, cropped face, floating torso, missing legs, amputated, duplicate person, deformed hands, fused fingers, extra limbs, black and white, monochrome, unrelated text';
+  'collage, grid, split screen, tiled panels, moodboard, poster mosaic, sticker overlay, floating logo, duplicate characters, extra character, multiple views, text, signage, letters, words, watermark, newspaper, billboard, banners, blurry, out of focus, deformed, cropped face, floating torso, missing legs, amputated, duplicate person, stacked bodies, two people stacked vertically, double head, headless, deformed hands, fused fingers, extra limbs, claymation, low-poly 3D, Sims, plastic skin, black and white, monochrome, unrelated text, style drift';
 
 // Generic medium/genre classification patterns (zero hardcoded character or story specifics)
 const STYLIZED_ANIMATION_MEDIUM_REGEX =
@@ -353,7 +353,7 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   } else if (validStrategies.includes(normalizedLlmStrategy)) {
     mediaStrategy = normalizedLlmStrategy;
   } else {
-    mediaStrategy = 'stock_plus_ai';
+    mediaStrategy = 'stock_only';
   }
 
   const reason =
@@ -498,7 +498,7 @@ export function enforceShotPlanDiversity<
 
   // Step 2: Ensure >= 20-30% pure environment/object shots (establishing or detail_insert with entities_in_shot: [])
   const minPureEnvShots =
-    normalized.length >= 3 ? Math.max(1, Math.ceil(normalized.length * 0.25)) : 0;
+    normalized.length >= 3 ? Math.max(1, Math.ceil(normalized.length * 0.30)) : 0;
 
   const isPureEnvOrDetail = (s: { shot_type: ShotType; entities_in_shot: string[] }) =>
     (s.shot_type === 'establishing' || s.shot_type === 'detail_insert') &&
@@ -1147,14 +1147,10 @@ export function resolveCohesiveStoryVisualStyle(params: {
     params.mode === 'stylized_animation' || STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined);
 
   if (!isStylized) {
-    const cleanStyle = stripCollageAndTextTriggers(params.visualStyle || '')
-      .split(/\s+/)
-      .slice(0, 8)
-      .join(' ');
     return {
       is_stylized_fiction: false,
       canonical_visual_style:
-        cleanStyle || 'cinematic 35mm film still, natural depth of field',
+        'cinematic 35mm live-action film photography, natural skin texture, realistic light and color, documentary-grade lensing',
       medium_noun: 'photograph',
     };
   }
@@ -1280,13 +1276,16 @@ export function extractCanonicalStoryBible(params: {
   // 2. Protagonist / lead subject extraction purely from prompt or LLM output (NO hardcoded defaults)
   const rawLlmProtagonist = stripCollageAndTextTriggers(String(llm.protagonist || '').trim());
   const rawLlmOutfit = normalizeEntityVisualLock(String(llm.outfit_lock || ''), 12);
-  const protagonistName =
-    String(llm.protagonistName || '').trim() ||
-    extractProtagonistNameFromText(rawLlmProtagonist) ||
-    extractProtagonistNameFromText(combined);
+  const protagonistName = classification.isFictionMode
+    ? String(llm.protagonistName || '').trim() ||
+      extractProtagonistNameFromText(rawLlmProtagonist) ||
+      extractProtagonistNameFromText(combined)
+    : null;
 
-  let protagonist = rawLlmProtagonist;
-  let protagonistKeyNoun = String(llm.protagonistKeyNoun || '').trim().toLowerCase();
+  let protagonist = classification.isFictionMode ? rawLlmProtagonist : '';
+  let protagonistKeyNoun = classification.isFictionMode
+    ? String(llm.protagonistKeyNoun || '').trim().toLowerCase()
+    : '';
 
   if (!protagonist && entities.length > 0 && classification.isFictionMode) {
     protagonist = `${entities[0].name}, ${entities[0].visual_lock}`;
@@ -1336,10 +1335,9 @@ export function extractCanonicalStoryBible(params: {
     }
   }
 
-  let canonicalCharacterToken = normalizeEntityVisualLock(
-    String(llm.canonical_character_token || '').trim(),
-    12
-  );
+  let canonicalCharacterToken = classification.isFictionMode
+    ? normalizeEntityVisualLock(String(llm.canonical_character_token || '').trim(), 12)
+    : '';
   if (!canonicalCharacterToken && entities.length > 0) {
     canonicalCharacterToken = entities[0].visual_lock;
   } else if (!canonicalCharacterToken && protagonist) {
@@ -1401,11 +1399,7 @@ export function extractCanonicalStoryBible(params: {
       .join(' ') ||
     'grounded natural environment';
 
-  const canonicalStyle =
-    classification.mode === 'stylized_animation'
-      ? styleResolved.canonical_visual_style
-      : stripCollageAndTextTriggers(String(llm.canonical_visual_style || '').trim()) ||
-        styleResolved.canonical_visual_style;
+  const canonicalStyle = styleResolved.canonical_visual_style;
 
   const colorGradeLock =
     stripCollageAndTextTriggers(String(llm.color_grade_lock || '').trim()) ||
@@ -1418,7 +1412,7 @@ export function extractCanonicalStoryBible(params: {
     media_strategy: classification.media_strategy,
     entities,
     protagonist,
-    protagonistName: protagonistName || undefined,
+    protagonistName,
     protagonistKeyNoun,
     outfit_lock: outfitLock || undefined,
     canonical_character_token: canonicalCharacterToken || undefined,
