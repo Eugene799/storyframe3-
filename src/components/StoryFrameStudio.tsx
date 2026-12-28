@@ -1582,6 +1582,9 @@ export default function StoryFrameStudio() {
   const smartMixPreview = planSmartMixedVideoScenes({
     sceneCount: estimatedSceneCount,
     mediaStrategy: previewMediaStrategy,
+    prompt: createPrompt,
+    title: createTitle,
+    visualStyle: createStyle,
     budgetCapUsd: createBudgetCapUsd,
     qualityTier: createQuality,
     routingMode: createVideoRouting,
