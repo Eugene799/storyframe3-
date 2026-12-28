@@ -374,6 +374,7 @@ export async function POST(req: NextRequest) {
           aspectRatio: spec.aspectRatio,
           resolution: spec.qualityTier === 'fast_preview' ? '720p' : '1080p',
           fps: 30,
+          targetDurationSec: spec.targetDurationSec,
           globalStyle: pipelineResult.globalStyle,
           enableMusicBed: true,
           burnSubtitles: true,
