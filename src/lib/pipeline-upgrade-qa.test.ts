@@ -73,6 +73,7 @@ import {
   buildZipArchive,
   burnThumbnailCoverJpg,
 } from './zip-and-thumbnail-kit.ts';
+import { planSmartMixedVideoScenes } from './smart-video-router.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -1422,6 +1423,58 @@ test('E2E A. Devotional essay stays stock-only with no invented lead or top keyw
   assert.ok(scenes.filter((scene) => scene.shot_type === 'establishing' || scene.shot_type === 'detail_insert').length >= 3);
   assert.ok(scenes.every((scene) => !scene.textOverlay), 'No forehead-covering keyword overlays should be generated.');
   assert.ok(scenes.every((scene) => !scene.entities_in_shot?.length || scene.entities_in_shot.every((name) => bible.entities.some((entity) => entity.name === name))));
+});
+
+
+
+
+test('E2E B. Narrative fiction stays AI-only with one locked style, safe portrait dimensions, and no stock fallbacks', async () => {
+  const prompt = 'Create a 60-second science-fiction story about a stranded pilot discovering a signal beneath the ice on Europa.';
+  const classification = classifyPromptGenreAndMediaStrategy({
+    title: 'Signal Beneath Europa',
+    prompt,
+    visualStyle: 'cinematic 3D animated film',
+  });
+  assert.equal(classification.mode, 'stylized_animation');
+  assert.equal(classification.media_strategy, 'ai_only');
+
+  const result = await runOrchestrationReasoning({
+    title: 'Signal Beneath Europa',
+    prompt,
+    formatType: 'short_form',
+    targetDurationSec: 60,
+    aspectRatio: '9:16',
+    visualStyle: 'cinematic 3D animated film',
+    targetPlatform: 'YouTube Shorts',
+    sceneCountToGenerate: 10,
+    skipLiveApis: true,
+  });
+  const bible = result.payload.story_bible;
+  const scenes = result.payload.scenes;
+  assert.equal(bible.media_strategy, 'ai_only');
+  assert.ok(bible.protagonistName, 'Fiction requires a named lead.');
+  assert.equal(bible.is_stylized_fiction, true);
+  assert.match(bible.canonical_visual_style, /3D animated film still/);
+  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 768, height: 1024 });
+  assert.ok(scenes.every((scene) => scene.visual_prompt.includes('3D animated film still')));
+  assert.ok(scenes.every((scene) => !/full body visible/i.test(scene.visual_prompt)));
+  assert.ok(scenes.every((scene) => !scene.textOverlay));
+
+  const routing = planSmartMixedVideoScenes({
+    sceneCount: scenes.length,
+    mediaStrategy: bible.media_strategy,
+    available: { cloudflareAi: true, leonardo: true, pexels: true, videogen: true, everypixel: true },
+  });
+  assert.equal(routing.lockedImageEngine, 'cloudflare_workers_ai');
+  assert.equal(routing.lockedVideoEngine, 'ffmpeg_motion');
+  assert.equal(routing.failoverImageEngines.length, 0);
+  assert.equal(routing.failoverVideoEngines.length, 0);
+  assert.equal(routing.imageProviderCounts.cloudflare_workers_ai, scenes.length);
+  assert.equal(routing.imageProviderCounts.pexels_photo, 0);
+  assert.equal(routing.providerCounts.ffmpeg_motion, scenes.length);
+  assert.ok(calculateTargetWordRange(60, scenes.length).maxTotalWords <= 135);
+  assert.ok(ANTI_COLLAGE_NEGATIVE_PROMPT.includes('stacked bodies'));
+  assert.ok(ANTI_COLLAGE_NEGATIVE_PROMPT.includes('double head'));
 });
 
 
