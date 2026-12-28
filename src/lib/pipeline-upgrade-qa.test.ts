@@ -627,6 +627,7 @@ test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps
       aspectRatio: '9:16',
       resolution: '720p',
       fps: 30,
+      targetDurationSec: 60,
       globalStyle,
       enableMusicBed: true,
       burnSubtitles: true,
