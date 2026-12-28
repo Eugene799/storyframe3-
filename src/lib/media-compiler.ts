@@ -854,6 +854,7 @@ export async function compileRealMp4MasterFromScenes(params: {
   aspectRatio?: string;
   resolution?: string;
   fps?: number;
+  targetDurationSec?: number;
   maxDurationPerSceneSec?: number;
   globalStyle?: GlobalStyleBible | null;
   enableMusicBed?: boolean;
@@ -1151,6 +1152,16 @@ export async function compileRealMp4MasterFromScenes(params: {
       timelineCursor = sceneStartSec + seg.dur;
     }
     const masterDurationSec = Number(Math.max(1, timelineCursor).toFixed(3));
+    const targetDurationSec = Number(params.targetDurationSec) > 0 ? Number(params.targetDurationSec) : null;
+    const minimumOutputDurationSec = targetDurationSec
+      ? Number((targetDurationSec * (targetDurationSec <= 60 ? 0.87 : 0.9)).toFixed(3))
+      : 0;
+    const maximumOutputDurationSec = targetDurationSec
+      ? targetDurationSec <= 60
+        ? Math.min(59, Number((targetDurationSec * 0.99).toFixed(3)))
+        : Number((targetDurationSec * 1.05).toFixed(3))
+      : 59;
+    const minimumRuntimePaddingSec = Math.max(0, Number((minimumOutputDurationSec - masterDurationSec).toFixed(3)));
 
     // 4. Optional Burned-In Subtitles (.ass) synced to sanitized spoken timestamps
     const shouldBurnSubtitles = params.burnSubtitles !== false;
@@ -1184,7 +1195,7 @@ export async function compileRealMp4MasterFromScenes(params: {
     if (enableMusicBed) {
       await synthesizeAmbientMusicBedWav({
         destPath: musicBedPath,
-        durationSec: masterDurationSec + 0.5,
+        durationSec: Math.max(masterDurationSec + 0.5, minimumOutputDurationSec),
         audioCueSummary: segmentSpecs.map((s) => s.audioCue).filter(Boolean).join(' '),
         isDarkMood,
         audioBedPreset,
@@ -1247,7 +1258,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         ? `,ass='${escapeFFmpegFilterPath(assPath)}'`
         : '';
     filterParts.push(
-      `${currentVLabel}fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28${assClause},scale=out_range=tv,format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
+      `${currentVLabel}fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28,tpad=stop_mode=clone:stop_duration=${minimumRuntimePaddingSec}${assClause},scale=out_range=tv,format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
     );
 
     if (enableMusicBed) {
@@ -1259,11 +1270,11 @@ export async function compileRealMp4MasterFromScenes(params: {
         `[bg_quiet][vo_sc]sidechaincompress=threshold=0.015:ratio=5:attack=30:release=350[bg_ducked]`
       );
       filterParts.push(
-        `[vo_mix][bg_ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94,aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
+        `[vo_mix][bg_ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
       );
     } else {
       filterParts.push(
-        `${currentALabel}alimiter=limit=0.94,aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
+        `${currentALabel}alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
       );
     }
 
@@ -1299,7 +1310,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         '-threads',
         '1',
         '-t',
-        '59',
+        String(maximumOutputDurationSec),
         '-use_editlist',
         '0',
         '-movflags',
@@ -1347,9 +1358,13 @@ export async function compileRealMp4MasterFromScenes(params: {
     }
 
     console.info(`[StoryFrame MP4] master encode complete; starting QA: ${masterPath}`);
-    const qaReport = await runPostRenderQaCheck(masterPath, Math.min(59, masterDurationSec * 0.85));
-    if (qaReport.exactDurationSec > 59.05) {
-      throw new Error(`Compiled runtime exceeded strict 59-second production cap (${qaReport.exactDurationSec}s).`);
+    const expectedMinimumDurationSec = minimumOutputDurationSec || masterDurationSec * 0.85;
+    const qaReport = await runPostRenderQaCheck(masterPath, Math.min(maximumOutputDurationSec, expectedMinimumDurationSec));
+    if (qaReport.exactDurationSec > maximumOutputDurationSec + 0.05) {
+      throw new Error(`Compiled runtime exceeded production duration cap (${maximumOutputDurationSec}s): ${qaReport.exactDurationSec}s.`);
+    }
+    if (minimumOutputDurationSec > 0 && qaReport.exactDurationSec + 0.05 < minimumOutputDurationSec) {
+      throw new Error(`Compiled runtime fell below production minimum (${minimumOutputDurationSec}s): ${qaReport.exactDurationSec}s.`);
     }
 
     const mp4Buffer = await fs.readFile(masterPath);
