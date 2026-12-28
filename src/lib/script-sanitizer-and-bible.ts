@@ -315,16 +315,19 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(combined);
   const hasExplicitDocumentaryIntent = /\b(documentary|explainer|history of|science of|case study|deep dive|mini[\s-]?doc)\b/i.test(combined);
   const hasExplicitFictionIntent = /\b(science[\s-]?fiction|sci[\s-]?fi|fiction(?:al)?|fantasy|novel|short story|tale of|time travel|parallel world)\b/i.test(combined);
+  const hasExplicitNonFictionIntent = /\b(devotional|motivation(?:al)?|lifestyle|business|news|essay|real[\s-]?world|non[\s-]?fiction|biography|memoir|sermon|reflection)\b/i.test(combined);
 
   let mode: PlannerGenreMode;
   if (isStylizedAnim) {
     mode = 'stylized_animation';
   } else if (hasExplicitDocumentaryIntent && isDocExplainer) {
     mode = 'documentary_explainer';
-  } else if (hasExplicitFictionIntent || (isNarrativeFiction && !isDocExplainer)) {
+  } else if (hasExplicitFictionIntent && !hasExplicitNonFictionIntent) {
     mode = 'narrative_fiction';
   } else if (isDocExplainer) {
     mode = 'documentary_explainer';
+  } else if (hasExplicitNonFictionIntent) {
+    mode = 'cinematic_essay';
   } else if (isNarrativeFiction) {
     mode = 'narrative_fiction';
   } else {
