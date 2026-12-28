@@ -306,9 +306,7 @@ export function planSmartMixedVideoScenes(params: {
 }): SmartMixedVideoPlan {
   const count = Math.max(1, Math.min(200, Math.round(params.sceneCount || 1)));
   const routingMode = normalizeVideoRoutingMode(params.routingMode);
-  const mediaStrategy: MediaStrategy =
-    params.mediaStrategy ||
-    (routingMode === 'pexels_first' ? 'stock_only' : 'stock_only');
+  const mediaStrategy: MediaStrategy = params.mediaStrategy === 'ai_only' ? 'ai_only' : 'stock_only';
 
   const rawCap = Number(params.budgetCapUsd);
   const budgetCapUsd =
@@ -345,7 +343,9 @@ export function planSmartMixedVideoScenes(params: {
   }
 
   // Pick ONE locked image engine that fits the full-video visual budget
-  let lockedImageEngine: SceneImageChoice = stockOnly ? 'pexels_photo' : imageCandidates[0] || 'studio_vault';
+  let lockedImageEngine: SceneImageChoice = stockOnly
+    ? 'pexels_photo'
+    : imageCandidates[0] || (params.available.leonardo ? 'leonardo_ai' : 'cloudflare_workers_ai');
   let budgetStretchActivated =
     routingMode === 'stock_and_ai_stretch' ||
     routingMode === 'cloudflare_flux_first' ||
@@ -436,7 +436,9 @@ export function planSmartMixedVideoScenes(params: {
       budgetStretchActivated = true;
     }
   }
-  const failoverVideoEngines = videoCandidates.filter((e) => e !== lockedVideoEngine);
+  const failoverVideoEngines = mediaStrategy === 'ai_only'
+    ? []
+    : videoCandidates.filter((e) => e !== lockedVideoEngine);
 
   const preferCloudRender =
     routingMode === 'json2video_first' || Boolean(params.available.json2video);
