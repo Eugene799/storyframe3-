@@ -12,6 +12,6 @@
   }],
   "durable_objects": { "bindings": [{ "name": "RENDERER", "class_name": "RendererContainer" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RendererContainer"] }],
-  "r2_buckets": [{ "binding": "RENDER_OUTPUTS", "bucket_name": "storyframe-render-output" }],
+  "r2_buckets": [{ "binding": "RENDER_OUTPUTS", "bucket_name": "story-frames" }],
   "vars": { "ALLOWED_SOURCE_HOST_SUFFIXES": "r2.cloudflarestorage.com" }
 }
