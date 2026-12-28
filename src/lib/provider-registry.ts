@@ -415,7 +415,7 @@ export async function runOrchestrationReasoning(params: {
       params.title;
     const cleanCta =
       sanitizeNarrationForTts(String(rawScript.callToAction || '')) ||
-      'Save this breakdown and follow for the next chapter.';
+      'Let the final insight settle, then carry it into what comes next.';
 
     const creativeBrief = (raw.creativeBrief || {}) as GeneratedStoryboardPayload['creativeBrief'];
     const storyboard = (raw.storyboard || {}) as GeneratedStoryboardPayload['storyboard'];
