@@ -299,33 +299,6 @@ export const UNIFIED_PROVIDER_SPECS: UnifiedProviderSpec[] = [
     isConfigured: (cfg) => Boolean(cfg.leonardo.configured && cfg.leonardo.apiKey),
   },
   {
-    id: 'pexels_photo',
-    name: 'Pexels Editorial Photography',
-    capability: 'image',
-    priority: 30,
-    isFallbackProvider: false,
-    envKeys: ['PEXELS_API_KEY'],
-    models: [{ id: 'pexels-v1-editorial', label: 'Pexels V1 Search', isDefault: true }],
-    supportedAspectRatios: DEFAULT_ASPECTS,
-    maxDurationSec: null,
-    maxInputChars: 240,
-    estimatedCostPerUnitUsd: 0,
-    qualityRank: 78,
-    latencyTier: 'fast',
-    qualityLabel: 'Licensed stock photography',
-    tradeoffNote: 'Zero cost real photography; less custom to the exact script.',
-    limits: {
-      rpmLimit: 120,
-      dailyLimit: 5000,
-      maxConcurrency: 6,
-      timeoutMs: 12000,
-      cooldownOn429Ms: 15000,
-      circuitFailureThreshold: 3,
-      circuitCooldownMs: 30000,
-    },
-    isConfigured: (cfg) => Boolean(cfg.pexels.configured && cfg.pexels.apiKey),
-  },
-  {
     id: 'studio_vault_fallback',
     name: 'StoryFrame Curated Studio Vault',
     capability: 'image',
@@ -764,7 +737,6 @@ export const UNIFIED_PROVIDER_SPECS: UnifiedProviderSpec[] = [
 
 // Alias profiles mapped back to canonical specs for transparency reporting
 const PROVIDER_ALIAS_MAP: Record<string, string> = {
-  pexels: 'pexels_photo',
   ffmpeg_motion: 'ffmpeg_motion_compiler',
   studio_vault: 'studio_vault_fallback',
   local_signed: 'local_signed_vault',

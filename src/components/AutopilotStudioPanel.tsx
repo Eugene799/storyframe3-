@@ -955,7 +955,7 @@ export default function AutopilotStudioPanel({
                       active: isConfigured('leonardo_motion', 'leonardo_ai'),
                     },
                     { label: 'Cloudflare FLUX', active: isConfigured('cloudflare_workers_ai') },
-                    { label: 'Pexels HD', active: isConfigured('stock_media_providers') },
+                    { label: 'Pexels Stock Video', active: isConfigured('pexels_video', 'stock_media_providers') },
                     { label: 'JSON2Video', active: isConfigured('json2video') },
                   ];
                   const configuredCount = mixProviders.filter((p) => p.active).length;

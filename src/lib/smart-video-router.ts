@@ -132,7 +132,6 @@ export type SceneVideoChoice =
 export type SceneImageChoice =
   | 'cloudflare_workers_ai'
   | 'leonardo_ai'
-  | 'pexels_photo'
   | 'studio_vault';
 
 export interface SmartScenePlanSlot {
@@ -328,15 +327,12 @@ export function planSmartMixedVideoScenes(params: {
   };
 
   if (stockOnly) {
-    if (params.available.pexels) pushImage('pexels_photo');
     pushImage('studio_vault');
   } else if (routingMode === 'leonardo_first') {
     if (params.available.leonardo) pushImage('leonardo_ai');
     if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
-    if (allowStock && params.available.pexels) pushImage('pexels_photo');
     pushImage('studio_vault');
   } else if (routingMode === 'pexels_first' && allowStock) {
-    if (params.available.pexels) pushImage('pexels_photo');
     if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
     if (params.available.leonardo) pushImage('leonardo_ai');
     pushImage('studio_vault');
@@ -344,7 +340,6 @@ export function planSmartMixedVideoScenes(params: {
     // Cohesive default: prefer Cloudflare FLUX (high consistency, near-zero cost), failover to Leonardo
     if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
     if (params.available.leonardo) pushImage('leonardo_ai');
-    if (allowStock && params.available.pexels) pushImage('pexels_photo');
     pushImage('studio_vault');
   }
 
@@ -376,9 +371,7 @@ export function planSmartMixedVideoScenes(params: {
     if (params.available.pexels) pushVideo('pexels_video');
     pushVideo('ffmpeg_motion');
   } else if (routingMode === 'cloudflare_flux_first' || routingMode === 'stock_and_ai_stretch') {
-    if (routingMode === 'stock_and_ai_stretch' && allowStock && params.available.pexels) {
-      pushVideo('pexels_video');
-    }
+    if (allowStock && params.available.pexels) pushVideo('pexels_video');
     pushVideo('ffmpeg_motion');
   } else if (routingMode === 'pexels_first' && allowStock) {
     if (params.available.pexels) pushVideo('pexels_video');
@@ -410,18 +403,22 @@ export function planSmartMixedVideoScenes(params: {
       if (params.available.videogen) pushVideo('videogen');
       if (params.available.everypixel) pushVideo('everypixel_video');
     } else {
-      // stock_plus_ai: if lockedImageEngine is AI (FLUX/Leonardo), animate those cohesive keyframes;
-      // if lockedImageEngine is Pexels stock, use Pexels HD video consistently.
-      if (lockedImageEngine === 'pexels_photo' && params.available.pexels) {
-        pushVideo('pexels_video');
-        pushVideo('ffmpeg_motion');
-      } else {
-        pushVideo('ffmpeg_motion');
-        if (params.available.pexels) pushVideo('pexels_video');
-      }
+      // Prefer licensed stock motion footage whenever configured; retain FFmpeg motion for AI-only scenes.
+      if (allowStock && params.available.pexels) pushVideo('pexels_video');
+      pushVideo('ffmpeg_motion');
       if (params.available.videogen) pushVideo('videogen');
       if (params.available.everypixel) pushVideo('everypixel_video');
       if (params.available.leonardo) pushVideo('leonardo_motion');
+    }
+  }
+
+  // Stock footage is the default live-motion source in every non-AI-only mode.
+  // This keeps all ordinary scenes moving instead of using stock stills or Ken Burns frames.
+  if (allowStock && params.available.pexels) {
+    const pexelsIndex = videoCandidates.indexOf('pexels_video');
+    if (pexelsIndex > 0) {
+      videoCandidates.splice(pexelsIndex, 1);
+      videoCandidates.unshift('pexels_video');
     }
   }
 
@@ -454,14 +451,13 @@ export function planSmartMixedVideoScenes(params: {
   const imageProviderCounts: Record<SceneImageChoice, number> = {
     cloudflare_workers_ai: 0,
     leonardo_ai: 0,
-    pexels_photo: 0,
     studio_vault: 0,
   };
 
   const sceneImgCost = getImageUnitCost(lockedImageEngine);
   const sceneVideoCost = getVideoUnitCost(lockedVideoEngine);
   const slotCost = Number((sceneImgCost + sceneVideoCost).toFixed(4));
-  const preferFastStock = lockedImageEngine === 'pexels_photo' && allowStock;
+  const preferFastStock = false;
 
   const slots: SmartScenePlanSlot[] = [];
   for (let idx = 0; idx < count; idx++) {

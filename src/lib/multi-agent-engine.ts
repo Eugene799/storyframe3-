@@ -495,7 +495,9 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
         const motionMode = normalizeSceneMotionMode(input.sceneMotionMode);
         const isHeroMotionSlot = isHybridHeroSceneIndex(draft.idx, sceneDrafts.length);
         const wantsLiveVideoForScene =
-          motionMode === 'ken_burns_2x'
+          !forceAiScene && slot?.videoChoice === 'pexels_video'
+            ? true
+            : motionMode === 'ken_burns_2x'
             ? false
             : motionMode === 'full_ai_video'
             ? true

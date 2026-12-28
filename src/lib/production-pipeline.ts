@@ -111,7 +111,6 @@ export const PROVIDER_COST_TABLE_USD: Record<string, number> = {
   ollama_cloud: 0.001,
   cloudflare_workers_ai: 0.002,
   leonardo_ai: 0.025,
-  pexels_photo: 0,
   studio_vault: 0,
   studio_vault_fallback: 0,
   videogen: 0.14,
@@ -574,8 +573,7 @@ export function computeStageCostEstimates(params: {
   const imageUnitCosts: Record<string, number> = {
     cloudflare_workers_ai: 0.002,
     leonardo_ai: 0.025,
-    pexels_photo: 0,
-    studio_vault: 0,
+      studio_vault: 0,
   };
   const videoUnitCosts: Record<string, number> = {
     videogen: 0.14,
