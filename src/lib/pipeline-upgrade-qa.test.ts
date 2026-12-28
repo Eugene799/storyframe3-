@@ -177,8 +177,8 @@ test('1c. Deepgram Aura-2 provides spoken narration as ElevenLabs failover and c
 
   try {
     const longScript = Array.from(
-      { length: 28 },
-      () => 'The narrator explains how careful planning turns a difficult challenge into a clear path forward.'
+      { length: 30 },
+      (_, index) => `The narrator explains how careful planning turns challenge ${index + 1} into a clear path forward.`
     ).join(' ');
     const voice = await generateVoiceoverNarration({
       text: longScript,
