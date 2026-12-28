@@ -686,6 +686,33 @@ export function sanitizeNarrationForTts(rawText: string): string {
 }
 
 /**
+ * Final deterministic speech pass used after the script critic and immediately before TTS.
+ * Repairs known truncations, removes padding, and enforces a caller-supplied word ceiling.
+ */
+export function finalizeNarrationForTts(rawText: string, maxWords = 135): string {
+  let text = sanitizeNarrationForTts(rawText)
+    .replace(/\bin their daily\b/gi, 'in daily life')
+    .replace(/\bin the daily\b/gi, 'in daily life')
+    .replace(/\bin their everyday\b/gi, 'in everyday life')
+    .replace(/\bin order to\b/gi, 'to')
+    .replace(/\b(today|daily|steadily|for all)\s*[.!?]*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  text = text.replace(/[,;:—–-]+$/g, '').trim();
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length > maxWords) {
+    const clipped = words.slice(0, Math.max(1, maxWords)).join(' ');
+    const lastSentenceEnd = Math.max(clipped.lastIndexOf('.'), clipped.lastIndexOf('!'), clipped.lastIndexOf('?'));
+    text = lastSentenceEnd > clipped.length * 0.55
+      ? clipped.slice(0, lastSentenceEnd + 1)
+      : `${clipped.replace(/[,:;—–-]+$/, '')}.`;
+  } else if (text && !/[.!?]$/.test(text)) {
+    text = `${text}.`;
+  }
+  return text;
+}
+
+/**
  * Strips forced padded trailing adverbs ("deeply", "silently", "brightly", "softly",
  * "still", "above", "tonight") when a sentence already stands cleanly without padding.
  */
