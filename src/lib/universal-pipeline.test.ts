@@ -165,6 +165,9 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     const classification = classifyPromptGenreAndMediaStrategy({ prompt });
     assert.equal(classification.mode, 'cinematic_essay');
     assert.equal(classification.media_strategy, 'stock_only');
+    const animationHistory = classifyPromptGenreAndMediaStrategy({ prompt: 'A documentary explainer about the history of cartoons and animation studios.' });
+    assert.equal(animationHistory.mode, 'documentary_explainer');
+    assert.equal(animationHistory.media_strategy, 'stock_only');
     const result = await runOrchestrationReasoning({
       title: 'A Quiet Practice of Gratitude',
       prompt,
