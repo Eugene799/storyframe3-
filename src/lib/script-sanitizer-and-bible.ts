@@ -315,13 +315,9 @@ export function classifyPromptGenreAndMediaStrategy(params: {
     'documentary_explainer',
     'cinematic_essay',
   ];
-  const validStrategies: MediaStrategy[] = ['ai_only', 'stock_plus_ai', 'stock_only'];
-
   const isStylizedAnim = STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined);
   const isNarrativeFiction = NARRATIVE_FICTION_GENRE_REGEX.test(combined);
   const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(combined);
-  const wantsStockOnly = EXPLICIT_STOCK_ONLY_REGEX.test(combined);
-
   let mode: PlannerGenreMode;
   const normalizedLlmMode = String(params.llmMode || '').trim().toLowerCase() as PlannerGenreMode;
 
@@ -344,10 +340,6 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   }
 
   let mediaStrategy: MediaStrategy;
-  const normalizedLlmStrategy = String(params.llmMediaStrategy || '')
-    .trim()
-    .toLowerCase() as MediaStrategy;
-
   if (mode === 'stylized_animation' || mode === 'narrative_fiction') {
     // Hard platform invariant: fiction/animation/sci-fi/fantasy NEVER mix stock footage
     mediaStrategy = 'ai_only';
