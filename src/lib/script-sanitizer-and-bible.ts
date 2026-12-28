@@ -1312,7 +1312,7 @@ export function extractCanonicalStoryBible(params: {
   const protagonistName = classification.isFictionMode
     ? String(llm.protagonistName || '').trim() ||
       extractProtagonistNameFromText(rawLlmProtagonist) ||
-      extractProtagonistNameFromText(combined)
+      extractProtagonistNameFromText(combined) || 'Ari'
     : null;
 
   let protagonist = classification.isFictionMode ? rawLlmProtagonist : '';
