@@ -1655,7 +1655,7 @@ export function buildSingleShotVisualPrompt(params: {
   }
 
   if (isEnvironmentOnlyShot) {
-    const humanFigureTerms = /\\b(?:person|people|man|woman|child|children|worker|workers|crowd|human|figure|figures|silhouette|portrait|face|faces|body|bodies|character|characters)\\b/i;
+    const humanFigureTerms = /\b(?:person|people|man|woman|child|children|worker|workers|crowd|human|figure|figures|silhouette|portrait|face|faces|body|bodies|character|characters)\b/i;
     if (humanFigureTerms.test(actionPart)) {
       actionPart = settingPart || 'unoccupied landscape, architecture, natural light, and environmental details';
     }
