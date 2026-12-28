@@ -256,9 +256,6 @@ const NARRATIVE_FICTION_GENRE_REGEX =
 const DOCUMENTARY_EXPLAINER_GENRE_REGEX =
   /\b(how\s+(?:does|do|did|to|it|they)|why\s+(?:does|do|did|is|are)|explained|explainer|documentary|science\s+of|history\s+of|engineering|architecture|technology|biology|physics|chemistry|economics|finance|anatomy|geology|marine|wildlife|nature|renewable|energy|turbine|bridge|concrete|infrastructure|tutorial|breakdown|step[\s-]?by[\s-]?step|facts?\s+about|deep\s+dive|case\s+study|mini[\s-]?doc|behind\s+the\s+scenes)\b/i;
 
-const EXPLICIT_STOCK_ONLY_REGEX =
-  /\b(stock\s+only|real\s+footage\s+only|b[\s-]?roll\s+only|archival\s+footage\s+only|pexels\s+only|no\s+ai\s+images)\b/i;
-
 const COMMON_NON_NAME_CAPS = new Set([
   'The', 'In', 'On', 'At', 'An', 'As', 'By', 'To', 'For', 'Of', 'And', 'But', 'Or', 'How', 'Why',
   'What', 'When', 'Where', 'Who', 'Create', 'Make', 'Generate', 'Write', 'Build', 'Scene', 'City',
