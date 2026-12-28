@@ -1274,7 +1274,7 @@ export async function compileRealMp4MasterFromScenes(params: {
       );
     } else {
       filterParts.push(
-        `${currentALabel}alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
+        `${currentALabel}alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},atrim=0:${maximumOutputDurationSec},aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
       );
     }
 
