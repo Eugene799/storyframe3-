@@ -489,15 +489,11 @@ export async function runOrchestrationReasoning(params: {
       'gentle lo-fi keys, light instrumental swell',
     ];
 
-    const isFictionMode = Boolean(
-      baseStoryBible.is_narrative_fiction || baseStoryBible.is_stylized_fiction
-    );
+    const isFictionMode = baseStoryBible.mode === 'narrative_fiction' || baseStoryBible.mode === 'stylized_animation';
+    const isStockOnly = baseStoryBible.media_strategy === 'stock_only';
+    const environmentActions = ['an unoccupied mountain landscape with wind moving through tall grass','weathered architecture and sunlight moving across empty stone surfaces','a close detail of leaves, water, and natural light with no people present','an empty coastal horizon with waves breaking against dark rock','quiet objects arranged naturally on a wooden work surface, no people'];
     const heroName = baseStoryBible.protagonistName || '';
-    const heroSubject =
-      heroName ||
-      (baseStoryBible.protagonistKeyNoun
-        ? `the ${baseStoryBible.protagonistKeyNoun}`
-        : 'the traveler');
+    const heroSubject = heroName || 'the protagonist';
     const heroPossessive = heroName ? `${heroName}'s` : 'their';
 
     const fictionActions = [
@@ -571,10 +567,12 @@ export async function runOrchestrationReasoning(params: {
           storyBible: baseStoryBible,
         });
 
-        const actionText = sceneActions[idx % sceneActions.length];
+        const isEnvironmentScene = isStockOnly && idx % 3 === 0;
+        const actionText = isEnvironmentScene ? environmentActions[Math.floor(idx / 3) % environmentActions.length] : sceneActions[idx % sceneActions.length];
+        const shotType = isEnvironmentScene ? (idx % 2 === 0 ? 'establishing' : 'detail_insert') : 'subject_medium';
         const singleShot = buildSingleShotVisualPrompt({
-          shotFraming: angleCue,
-          subject: baseStoryBible.canonical_character_token
+          shotFraming: isEnvironmentScene ? 'Wide unoccupied establishing shot' : angleCue,
+          subject: isEnvironmentScene ? '' : (baseStoryBible.canonical_character_token
             ? baseStoryBible.canonical_character_token
             : baseStoryBible.protagonist
             ? `exactly ${baseStoryBible.protagonist}`
@@ -586,6 +584,8 @@ export async function runOrchestrationReasoning(params: {
           narration: repaired.narration,
           storyBible: baseStoryBible,
           globalStyle: baseGlobalStyle,
+          shotType,
+          entitiesInShot: isEnvironmentScene ? [] : (baseStoryBible.entities || []).map((entity) => entity.name),
         });
         const stockQuery = extractCleanStockQuery(
           `${cleanSubject} ${actionText} ${baseStoryBible.setting}`,
@@ -604,16 +604,15 @@ export async function runOrchestrationReasoning(params: {
           negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
           stock_query: stockQuery,
           must_match_lighting: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
-          visualDescription: `${angleCue} showing ${baseStoryBible.canonical_character_token || baseStoryBible.protagonist || cleanSubject} ${actionText}`,
+          shot_type: shotType,
+          entities_in_shot: isEnvironmentScene ? [] : (baseStoryBible.entities || []).map((entity) => entity.name),
+          visualDescription: isEnvironmentScene ? actionText : `${angleCue} showing ${baseStoryBible.canonical_character_token || baseStoryBible.protagonist || cleanSubject} ${actionText}`,
           imagePrompt: singleShot,
           videoPrompt: `${singleShot}. ${cameras[idx % cameras.length]}`,
           cameraMovement: cameras[idx % cameras.length],
           lightingNotes: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
           transitionType: transitions[idx % transitions.length],
-          textOverlay:
-            num === 1
-              ? cleanSubject.split(/\s+/).slice(0, 4).join(' ').toUpperCase()
-              : `STEP ${String(num).padStart(2, '0')}`,
+          textOverlay: '',
           requiresAiVisualMetaphor:
             baseStoryBible.is_stylized_fiction ||
             Boolean(baseStoryBible.is_narrative_fiction) ||
