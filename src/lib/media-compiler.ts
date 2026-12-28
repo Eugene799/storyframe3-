@@ -1298,6 +1298,8 @@ export async function compileRealMp4MasterFromScenes(params: {
         preset,
         '-threads',
         '1',
+        '-t',
+        '59',
         '-use_editlist',
         '0',
         '-movflags',
@@ -1345,7 +1347,10 @@ export async function compileRealMp4MasterFromScenes(params: {
     }
 
     console.info(`[StoryFrame MP4] master encode complete; starting QA: ${masterPath}`);
-    const qaReport = await runPostRenderQaCheck(masterPath, masterDurationSec * 0.85);
+    const qaReport = await runPostRenderQaCheck(masterPath, Math.min(59, masterDurationSec * 0.85));
+    if (qaReport.exactDurationSec > 59.05) {
+      throw new Error(`Compiled runtime exceeded strict 59-second production cap (${qaReport.exactDurationSec}s).`);
+    }
 
     const mp4Buffer = await fs.readFile(masterPath);
     if (mp4Buffer.byteLength < 1024) {
