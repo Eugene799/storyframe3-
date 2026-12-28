@@ -110,7 +110,7 @@ test('invalid deep links normalize without swallowing the next navigation action
   await page.goto('/?tab=not-a-studio-tab');
   await expect(page).toHaveURL(/[?&]tab=dashboard(?:&|$)/);
   await page.goBack();
-  await expect(page).toHaveURL(/\\/$/);
+  await expect(page).toHaveURL(/\/$/);
   await expect(page.locator('aside button[aria-pressed="true"]')).toHaveCount(1);
   await page.getByRole('button', { name: 'Publish & Analytics', exact: true }).click();
   await expect(page).toHaveURL(/[?&]tab=publishing_studio(?:&|$)/);
