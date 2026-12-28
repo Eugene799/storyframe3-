@@ -37,6 +37,7 @@ import {
   buildGlobalStyleBible,
   buildSingleShotVisualPrompt,
   calculateTargetWordRange,
+  classifyPromptGenreAndMediaStrategy,
   detectAndFixNarrationRepetitionAndGrammar,
   finalizeNarrationForTts,
   detectVisualMetaphorRequirement,
@@ -1142,6 +1143,10 @@ export async function generateSceneImageAsset(params: {
 }): Promise<{ imageUrl: string; providerUsed: string; modelUsed: string; latencyMs: number; isFallback?: boolean; qaNotes?: string }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
+  const resolvedMediaStrategy = params.mediaStrategy || params.storyBible?.media_strategy || classifyPromptGenreAndMediaStrategy({
+    prompt: params.prompt,
+    visualStyle: params.globalStyle?.camera_style,
+  }).media_strategy;
   const validRatio = ['1:1', '3:4', '4:3', '9:16', '16:9'].includes(params.aspectRatio)
     ? params.aspectRatio
     : '16:9';
@@ -1179,8 +1184,8 @@ export async function generateSceneImageAsset(params: {
     globalStyle: params.globalStyle,
   });
 
-  const isStylizedStory = params.mediaStrategy === 'ai_only' || (
-    params.mediaStrategy !== 'stock_only' && Boolean(
+  const isStylizedStory = resolvedMediaStrategy === 'ai_only' || (
+    resolvedMediaStrategy !== 'stock_only' && Boolean(
       params.forceAiGeneration ||
       params.storyBible?.is_stylized_fiction ||
       params.globalStyle?.is_stylized_fiction
@@ -1214,7 +1219,7 @@ export async function generateSceneImageAsset(params: {
         ? preferredProvider === 'leonardo_ai'
           ? ['pexels_photo', 'cloudflare_workers_ai', 'studio_vault_fallback']
           : ['pexels_photo', 'leonardo_ai', 'studio_vault_fallback']
-        : params.mediaStrategy === 'stock_only'
+        : resolvedMediaStrategy === 'stock_only'
         ? ['cloudflare_workers_ai', 'leonardo_ai', 'studio_vault_fallback']
         : undefined,
     },
@@ -1832,6 +1837,10 @@ export async function generateSceneVideoClip(params: {
 }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
+  const resolvedMediaStrategy = params.mediaStrategy || params.storyBible?.media_strategy || classifyPromptGenreAndMediaStrategy({
+    prompt: params.prompt,
+    visualStyle: params.globalStyle?.camera_style,
+  }).media_strategy;
   const validAspect = params.aspectRatio === '9:16' ? '9:16' : params.aspectRatio === '1:1' ? '1:1' : '16:9';
   const clampedSec = Math.max(4, Math.min(10, Math.round(params.durationSec || 5)));
   const sceneIdx = Math.max(0, params.sceneIndex ?? 0);
@@ -1845,7 +1854,7 @@ export async function generateSceneVideoClip(params: {
   let pendingEverypixelTaskId: string | null = null;
   let pendingVideoGenRunId: string | null = null;
 
-  const isStylizedStory = params.mediaStrategy === 'ai_only' || params.storyBible?.media_strategy === 'ai_only' || (
+  const isStylizedStory = resolvedMediaStrategy === 'ai_only' || params.storyBible?.media_strategy === 'ai_only' || (
     params.storyBible?.media_strategy !== 'stock_only' && Boolean(
       params.forceAiGeneration ||
       params.storyBible?.is_stylized_fiction ||
@@ -1866,8 +1875,8 @@ export async function generateSceneVideoClip(params: {
     };
   }
 
-  const lockedAiVideo = params.mediaStrategy === 'ai_only' || params.storyBible?.media_strategy === 'ai_only';
-  const stockOnlyVideo = params.mediaStrategy === 'stock_only' || params.storyBible?.media_strategy === 'stock_only';
+  const lockedAiVideo = resolvedMediaStrategy === 'ai_only' || params.storyBible?.media_strategy === 'ai_only';
+  const stockOnlyVideo = resolvedMediaStrategy === 'stock_only' || params.storyBible?.media_strategy === 'stock_only';
   const shouldTryVideoGen = !stockOnlyVideo && (
     lockedAiVideo
       ? params.preferredVideoProvider === 'videogen'
