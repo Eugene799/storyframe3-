@@ -1435,6 +1435,7 @@ export default function StoryFrameStudio() {
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.creditsRefunded) await fetchStudioWorkspace(idToken);
         setActionBanner({ type: 'error', message: data.error || 'Image synthesis failed' });
       } else {
         await fetchStudioWorkspace(idToken);
@@ -1495,6 +1496,11 @@ export default function StoryFrameStudio() {
           message: `Generated 24kHz WAV narration (${selectedVoiceName}) via ${data.modelUsed}.`,
         });
       }
+    } catch (error) {
+      setActionBanner({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Network error while generating narration.',
+      });
     } finally {
       setIsGeneratingVoice(false);
     }
@@ -2614,10 +2620,14 @@ export default function StoryFrameStudio() {
                           createPrompt,
                           createPromptAttachments
                         );
-                        const scriptToUse =
-                          composedScript ||
-                          'Staying hydrated keeps your body and mind running at their best.';
-                        if (!composedScript) setCreatePrompt(scriptToUse);
+                        const scriptToUse = composedScript.trim();
+                        if (!scriptToUse) {
+                          setActionBanner({
+                            type: 'error',
+                            message: 'Enter a narration script or creative prompt before launching VideoGen. No placeholder script will be substituted.',
+                          });
+                          return;
+                        }
 
                         setIsRunningVideoGenWorkflow(true);
                         try {
