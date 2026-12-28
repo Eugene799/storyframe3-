@@ -418,6 +418,9 @@ export async function executeMultiAgentProductionPipeline(input: ProductionRunIn
     qualityTier: input.qualityTier,
     routingMode: effectiveRoutingMode,
     mediaStrategy: storyBible.media_strategy,
+    prompt: input.prompt,
+    title: input.title,
+    visualStyle: input.visualStyle,
     available: {
       videogen: envCfg.videogen.configured,
       everypixel: envCfg.everypixel.configured,
