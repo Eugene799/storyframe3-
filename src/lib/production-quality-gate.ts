@@ -1,5 +1,6 @@
 import { inflateSync } from 'node:zlib';
 import { and, asc, desc, eq } from 'drizzle-orm';
+import { sanitizeNarrationForTts } from './script-sanitizer-and-bible.ts';
 import { db } from '../db/index.ts';
 import { generationJobs, projects, scenes } from '../db/schema.ts';
 
@@ -429,7 +430,7 @@ export function checkCaptionCues(
     previousEnd = Math.max(previousEnd, endSec);
   }
 
-  const spokenWords = normalizeCaptionWords(String(narrationText || ''));
+  const spokenWords = normalizeCaptionWords(sanitizeNarrationForTts(String(narrationText || '')));
   const captionWords = normalizeCaptionWords(
     raw
       .map((cue) =>
