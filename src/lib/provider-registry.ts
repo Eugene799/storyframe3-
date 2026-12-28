@@ -763,14 +763,19 @@ export async function runOrchestrationReasoning(params: {
               (sum, s) => sum + s.narration.split(/\s+/).filter(Boolean).length,
               0
             );
-            if (
-              attempt === 0 &&
-              (normalized.invalidCount > Math.ceil(normalized.payload.scenes.length * 0.25) ||
-                normalized.continuityRepairCount > 2 ||
-                totalWords > wordBudget.maxTotalWords + 8)
-            ) {
-              correctionHint = ` REJECTED PREVIOUS DRAFT: Keep total spoken narration strictly within ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords} words (got ${totalWords}), zero contradicting vehicles, zero duplicate consecutive actions, zero trailing filler adverbs, zero camera/palette meta words, and short single-shot visual_prompts without collage/text triggers.`;
-              continue;
+            const narrationOutOfBudget =
+              totalWords < wordBudget.minTotalWords || totalWords > wordBudget.maxTotalWords;
+            const draftNeedsRepair =
+              normalized.invalidCount > Math.ceil(normalized.payload.scenes.length * 0.25) ||
+              normalized.continuityRepairCount > 2 ||
+              narrationOutOfBudget;
+            if (draftNeedsRepair) {
+              if (attempt === 0) {
+                correctionHint = ` REJECTED PREVIOUS DRAFT: Keep total spoken narration strictly within ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords} words (got ${totalWords}), zero contradicting vehicles, zero duplicate consecutive actions, zero trailing filler adverbs, zero camera/palette meta words, and short single-shot visual_prompts without collage/text triggers.`;
+                continue;
+              }
+              console.warn(`[StoryFrame Script QA] rejected second draft; narrationWords=${totalWords} target=${wordBudget.minTotalWords}-${wordBudget.maxTotalWords}; using deterministic fallback.`);
+              return null;
             }
             return { payload: normalized.payload, modelUsed: modelId };
           }
