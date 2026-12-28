@@ -180,7 +180,7 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
 
 test('production video uploads require verified durable Cloudflare R2 storage', async () => {
   const previousNodeEnv = process.env.NODE_ENV;
-  process.env.NODE_ENV = 'production';
+  Reflect.set(process.env, 'NODE_ENV', 'production');
   try {
     const unconfigured = new CloudflareR2StorageAdapter({
       configProvider: () => ({
@@ -220,8 +220,8 @@ test('production video uploads require verified durable Cloudflare R2 storage', 
       (error: unknown) => error instanceof R2StorageError && error.code === 'R2_PUT_FAILED'
     );
   } finally {
-    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousNodeEnv === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV');
+    else Reflect.set(process.env, 'NODE_ENV', previousNodeEnv);
   }
 });
 
