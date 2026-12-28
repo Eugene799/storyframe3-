@@ -96,6 +96,7 @@ import {
   buildYouTubeReconnectBanner,
   countBlockedYouTubeJobs,
 } from '@/src/lib/publishing-requeue.ts';
+import { classifyPromptGenreAndMediaStrategy } from '@/src/lib/script-sanitizer-and-bible.ts';
 import {
   planSmartMixedVideoScenes,
   VIDEO_ROUTING_MODE_OPTIONS,
@@ -1573,8 +1574,14 @@ export default function StoryFrameStudio() {
     return providers.some((p) => p.id === id && p.configured);
   };
 
+  const previewMediaStrategy = classifyPromptGenreAndMediaStrategy({
+    prompt: createPrompt,
+    title: createTitle,
+    visualStyle: createStyle,
+  }).media_strategy;
   const smartMixPreview = planSmartMixedVideoScenes({
     sceneCount: estimatedSceneCount,
+    mediaStrategy: previewMediaStrategy,
     budgetCapUsd: createBudgetCapUsd,
     qualityTier: createQuality,
     routingMode: createVideoRouting,
