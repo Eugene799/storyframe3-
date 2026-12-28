@@ -1378,3 +1378,29 @@ test('10. Character Cast Cards, Next Episode chaining, Channel Presets, Retentio
 });
 
 
+
+
+test('E2E A. Devotional essay stays stock-only with no invented lead or top keyword banners', async () => {
+  const result = await runOrchestrationReasoning({
+    title: 'A Devotional Reflection on Patience',
+    prompt: 'Create a grounded real-world devotional essay about patience, prayer, and finding steadiness during ordinary daily life. Use authentic live-action nature, community, and everyday-life footage; do not invent a fictional protagonist.',
+    formatType: 'short_form',
+    targetDurationSec: 60,
+    aspectRatio: '9:16',
+    visualStyle: 'cinematic live-action film photography',
+    targetPlatform: 'YouTube Shorts',
+    sceneCountToGenerate: 9,
+    skipLiveApis: true,
+  });
+  const bible = result.payload.story_bible;
+  const scenes = result.payload.scenes;
+  assert.equal(bible.media_strategy, 'stock_only');
+  assert.equal(bible.mode, 'cinematic_essay');
+  assert.equal(bible.protagonistName, null);
+  assert.equal(bible.protagonist, '');
+  assert.equal(bible.is_stylized_fiction, false);
+  assert.ok(scenes.filter((scene) => scene.shot_type === 'establishing' || scene.shot_type === 'detail_insert').length >= 3);
+  assert.ok(scenes.every((scene) => !scene.textOverlay), 'No forehead-covering keyword overlays should be generated.');
+  assert.ok(scenes.every((scene) => !scene.entities_in_shot?.length || scene.entities_in_shot.every((name) => bible.entities.some((entity) => entity.name === name))));
+});
+
