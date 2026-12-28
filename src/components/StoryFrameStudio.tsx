@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { signInWithPopup, signOut, onIdTokenChanged } from 'firebase/auth';
@@ -172,8 +172,54 @@ interface ProviderStatusRecord {
   blockerReason?: string;
 }
 
+const STUDIO_TABS: readonly StudioTab[] = [
+  'dashboard',
+  'production_ops',
+  'guide',
+  'discover_ideas',
+  'create_video',
+  'image_generator',
+  'storyboard_studio',
+  'video_projects',
+  'video_editor',
+  'asset_library',
+  'ai_voice_studio',
+  'rendering_queue',
+  'publishing_studio',
+  'analytics',
+  'settings_providers',
+  'billing',
+];
+
+function readStudioTabFromUrl(): StudioTab {
+  if (typeof window === 'undefined') return 'dashboard';
+  const candidate = new URLSearchParams(window.location.search).get('tab');
+  return STUDIO_TABS.includes(candidate as StudioTab) ? (candidate as StudioTab) : 'dashboard';
+}
+
 export default function StoryFrameStudio() {
-  const [activeTab, setActiveTab] = useState<StudioTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<StudioTab>(readStudioTabFromUrl);
+  const handlingBrowserNavigation = useRef(false);
+  useEffect(() => {
+    const syncFromBrowserHistory = () => {
+      handlingBrowserNavigation.current = true;
+      setActiveTab(readStudioTabFromUrl());
+    };
+    window.addEventListener('popstate', syncFromBrowserHistory);
+    return () => window.removeEventListener('popstate', syncFromBrowserHistory);
+  }, []);
+
+  useEffect(() => {
+    if (handlingBrowserNavigation.current) {
+      handlingBrowserNavigation.current = false;
+      return;
+    }
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('tab') === activeTab) return;
+    url.searchParams.set('tab', activeTab);
+    window.history.pushState({ studioTab: activeTab }, '', url);
+  }, [activeTab]);
+
   const [previewAutostart, setPreviewAutostart] = useState<boolean>(false);
   const [idToken, setIdToken] = useState<string>('');
   const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(null);
@@ -1612,6 +1658,7 @@ export default function StoryFrameStudio() {
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
+            aria-pressed={activeTab === 'dashboard'}
             className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'dashboard' ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
@@ -1621,6 +1668,7 @@ export default function StoryFrameStudio() {
           <button
             type="button"
             onClick={() => setActiveTab('guide')}
+            aria-pressed={activeTab === 'guide'}
             className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'guide' ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
@@ -1630,6 +1678,7 @@ export default function StoryFrameStudio() {
           <button
             type="button"
             onClick={() => setActiveTab('discover_ideas')}
+            aria-pressed={activeTab === 'discover_ideas'}
             className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'discover_ideas' ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
@@ -1639,6 +1688,7 @@ export default function StoryFrameStudio() {
           <button
             type="button"
             onClick={() => setActiveTab('storyboard_studio')}
+            aria-pressed={isInWorkbenchGroup}
             className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               isInWorkbenchGroup ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
@@ -1648,6 +1698,7 @@ export default function StoryFrameStudio() {
           <button
             type="button"
             onClick={() => setActiveTab('publishing_studio')}
+            aria-pressed={isInPublishGroup}
             className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               isInPublishGroup ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
@@ -1684,6 +1735,7 @@ export default function StoryFrameStudio() {
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.tab)}
+                    aria-pressed={isActive}
                     className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       isActive
                         ? 'bg-amber-500 text-slate-950 font-semibold'
@@ -1842,6 +1894,7 @@ export default function StoryFrameStudio() {
                   key={sub.id}
                   type="button"
                   onClick={() => setActiveTab(sub.id)}
+                  aria-pressed={activeTab === sub.id}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === sub.id
                       ? 'bg-amber-500 text-slate-950 font-semibold'
