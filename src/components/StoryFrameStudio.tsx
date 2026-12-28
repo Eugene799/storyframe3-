@@ -116,6 +116,7 @@ type StudioTab =
   | 'video_editor'
   | 'asset_library'
   | 'ai_voice_studio'
+  | 'caption_defects'
   | 'rendering_queue'
   | 'publishing_studio'
   | 'analytics'
@@ -184,6 +185,7 @@ const STUDIO_TABS: readonly StudioTab[] = [
   'video_editor',
   'asset_library',
   'ai_voice_studio',
+  'caption_defects',
   'rendering_queue',
   'publishing_studio',
   'analytics',
@@ -453,6 +455,7 @@ export default function StoryFrameStudio() {
   } | null>(null);
   const [isLoadingQualityGate, setIsLoadingQualityGate] = useState(false);
   const [qualityGateLoadError, setQualityGateLoadError] = useState<string | null>(null);
+  const [repairingCaptionSceneId, setRepairingCaptionSceneId] = useState<number | null>(null);
 
   // Image Generator Form State
   const [imgPrompt, setImgPrompt] = useState('');
@@ -851,7 +854,7 @@ export default function StoryFrameStudio() {
   const activeProjectStoryboard = storyboards.find((s) => s.projectId === activeProject?.id);
   const activeProjectAgentRuns = agentRuns.filter((a) => a.projectId === activeProject?.id);
   const qualityGateProjectId =
-    activeTab === 'video_editor' && activeProject && activeProject.id !== 100
+    (activeTab === 'video_editor' || activeTab === 'caption_defects') && activeProject && activeProject.id !== 100
       ? activeProject.id
       : null;
   const activeProjectQaJobSignature = qualityGateProjectId
@@ -868,6 +871,7 @@ export default function StoryFrameStudio() {
           sceneNumber: scene.sceneNumber,
           status: scene.status,
           title: scene.title,
+          narrationText: scene.narrationText,
           visualDescription: scene.visualDescription,
           imageUrl: scene.imageUrl ? scene.imageUrl.trim().slice(0, 24) : null,
           videoClipUrl: scene.videoClipUrl ? scene.videoClipUrl.trim().slice(0, 24) : null,
@@ -1542,16 +1546,37 @@ export default function StoryFrameStudio() {
       icon: Compass,
     },
     {
+      id: 'video_generator',
+      tab: 'create_video',
+      matchTabs: ['create_video'],
+      label: 'Video Generator',
+      icon: Clapperboard,
+    },
+    {
+      id: 'image_generator',
+      tab: 'image_generator',
+      matchTabs: ['image_generator'],
+      label: 'Image Generator',
+      icon: Sparkles,
+    },
+    {
+      id: 'narration',
+      tab: 'ai_voice_studio',
+      matchTabs: ['ai_voice_studio'],
+      label: 'Narration Studio',
+      icon: Volume2,
+    },
+    {
+      id: 'caption_defects',
+      tab: 'caption_defects',
+      matchTabs: ['caption_defects'],
+      label: 'Caption Defects',
+      icon: AlertTriangle,
+    },
+    {
       id: 'workbench',
       tab: 'storyboard_studio',
-      matchTabs: [
-        'storyboard_studio',
-        'video_editor',
-        'image_generator',
-        'ai_voice_studio',
-        'asset_library',
-        'create_video',
-      ],
+      matchTabs: ['storyboard_studio', 'video_editor', 'asset_library'],
       label: 'Scenes & Timeline',
       icon: Clapperboard,
     },
@@ -1581,10 +1606,16 @@ export default function StoryFrameStudio() {
   const isInWorkbenchGroup = [
     'storyboard_studio',
     'video_editor',
+    'asset_library',
+  ].includes(activeTab);
+  const isInStudioGroup = [
+    'storyboard_studio',
+    'video_editor',
     'image_generator',
     'ai_voice_studio',
     'asset_library',
     'create_video',
+    'caption_defects',
   ].includes(activeTab);
 
   const isInProjectsGroup = ['video_projects', 'rendering_queue'].includes(activeTab);
@@ -1694,9 +1725,9 @@ export default function StoryFrameStudio() {
           <button
             type="button"
             onClick={() => setActiveTab('storyboard_studio')}
-            aria-pressed={isInWorkbenchGroup}
+            aria-pressed={isInStudioGroup}
             className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              isInWorkbenchGroup ? 'text-amber-400 underline underline-offset-4' : ''
+              isInStudioGroup ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
           >
             Studio
@@ -1890,10 +1921,7 @@ export default function StoryFrameStudio() {
                 [
                   { id: 'storyboard_studio', label: 'Storyboard & Brief' },
                   { id: 'video_editor', label: 'Timeline Editor' },
-                  { id: 'image_generator', label: 'Image Studio' },
-                  { id: 'ai_voice_studio', label: 'Voiceover' },
                   { id: 'asset_library', label: 'R2 Asset Vault' },
-                  { id: 'create_video', label: 'Custom Pipeline Builder' },
                 ] as const
               ).map((sub) => (
                 <button
