@@ -330,6 +330,17 @@ export function getProviderAuditReport(): ProviderStatus[] {
       blockerReason: cfg.elevenlabs.configured ? undefined : 'ELEVENLABS_API_KEY not set; using StoryFrame 24kHz harmonic WAV fallback.',
     },
     {
+      id: 'deepgram_tts',
+      name: 'Deepgram Aura-2 Text-to-Speech',
+      category: 'voice',
+      configured: cfg.deepgram.configured,
+      status: cfg.deepgram.configured ? 'ACTIVE' : 'BLOCKED',
+      envKeys: ['DEEPGRAM_API_KEY'],
+      capabilities: ['Spoken Narration', 'English Aura-2 Voices', 'Automatic ElevenLabs Failover'],
+      activeModelOrEndpoint: cfg.deepgram.configured ? 'Aura-2 /v1/speak' : 'DEEPGRAM_API_KEY not configured',
+      blockerReason: cfg.deepgram.configured ? undefined : 'DEEPGRAM_API_KEY is required for Deepgram text-to-speech.',
+    },
+    {
       id: 'deepgram',
       name: 'Deepgram Nova-2 Alignment',
       category: 'transcription',
