@@ -308,7 +308,7 @@ export function planSmartMixedVideoScenes(params: {
   const routingMode = normalizeVideoRoutingMode(params.routingMode);
   const mediaStrategy: MediaStrategy =
     params.mediaStrategy ||
-    (routingMode === 'pexels_first' ? 'stock_only' : 'stock_plus_ai');
+    (routingMode === 'pexels_first' ? 'stock_only' : 'stock_only');
 
   const rawCap = Number(params.budgetCapUsd);
   const budgetCapUsd =
@@ -329,23 +329,18 @@ export function planSmartMixedVideoScenes(params: {
 
   if (stockOnly) {
     if (params.available.pexels) pushImage('pexels_photo');
-    pushImage('studio_vault');
   } else if (routingMode === 'leonardo_first') {
     if (params.available.leonardo) pushImage('leonardo_ai');
-    if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
-    if (allowStock && params.available.pexels) pushImage('pexels_photo');
-    pushImage('studio_vault');
+    else if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
   } else if (routingMode === 'pexels_first' && allowStock) {
     if (params.available.pexels) pushImage('pexels_photo');
     if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
     if (params.available.leonardo) pushImage('leonardo_ai');
     pushImage('studio_vault');
   } else {
-    // Cohesive default: prefer Cloudflare FLUX (high consistency, near-zero cost), failover to Leonardo
+    // One provider is locked for the entire AI project. Never switch art engines scene-to-scene.
     if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
-    if (params.available.leonardo) pushImage('leonardo_ai');
-    if (allowStock && params.available.pexels) pushImage('pexels_photo');
-    pushImage('studio_vault');
+    else if (params.available.leonardo) pushImage('leonardo_ai');
   }
 
   // Pick ONE locked image engine that fits the full-video visual budget
@@ -364,7 +359,8 @@ export function planSmartMixedVideoScenes(params: {
       budgetStretchActivated = true;
     }
   }
-  const failoverImageEngines = imageCandidates.filter((e) => e !== lockedImageEngine);
+  // Provider changes can alter medium/style; retry the locked provider internally instead.
+  const failoverImageEngines: SceneImageChoice[] = [];
 
   // 2. Build ordered candidate video engine chain respecting mediaStrategy & routingMode
   const videoCandidates: SceneVideoChoice[] = [];
