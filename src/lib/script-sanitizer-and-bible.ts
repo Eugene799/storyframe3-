@@ -313,8 +313,8 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   const isStylizedAnim = STYLIZED_ANIMATION_MEDIUM_REGEX.test(genreText);
   const isNarrativeFiction = NARRATIVE_FICTION_GENRE_REGEX.test(combined);
   const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(combined);
-  const hasExplicitDocumentaryIntent = /\\b(documentary|explainer|history of|science of|case study|deep dive|mini[\\s-]?doc)\\b/i.test(combined);
-  const hasExplicitFictionIntent = /\\b(science[\\s-]?fiction|sci[\\s-]?fi|fiction(?:al)?|fantasy|novel|short story|tale of|time travel|parallel world)\\b/i.test(combined);
+  const hasExplicitDocumentaryIntent = /\b(documentary|explainer|history of|science of|case study|deep dive|mini[\s-]?doc)\b/i.test(combined);
+  const hasExplicitFictionIntent = /\b(science[\s-]?fiction|sci[\s-]?fi|fiction(?:al)?|fantasy|novel|short story|tale of|time travel|parallel world)\b/i.test(combined);
 
   let mode: PlannerGenreMode;
   if (isStylizedAnim) {
