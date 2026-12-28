@@ -45,30 +45,57 @@ async function syncPendingRealtimeJobsForUser(userUid: string): Promise<void> {
         if (vgStatus.status === 'succeeded' && vgStatus.downloadUrl) {
           const safeCheck = validateSafeExternalUrl(vgStatus.downloadUrl);
           if (safeCheck.valid) {
-            const dlRes = await fetch(vgStatus.downloadUrl, { signal: AbortSignal.timeout(15000) });
-            if (dlRes.ok) {
-              const arrBuf = await dlRes.arrayBuffer();
-              if (arrBuf.byteLength > 1024) {
-                const cloudKey = `renders/${userUid}/project_${job.projectId}_videogen_${job.id}.mp4`;
-                const uploaded = await uploadMediaBufferToR2({
-                  objectKey: cloudKey,
-                  body: Buffer.from(arrBuf),
-                  contentType: 'video/mp4',
-                });
-                await db
-                  .update(renderJobs)
-                  .set({
-                    status: 'completed',
-                    progress: 100,
-                    outputUrl: uploaded.signedUrl,
-                    r2ObjectKey: cloudKey,
-                    fileSizeBytes: arrBuf.byteLength,
-                    videoCodec: 'h264/aac (videogen)',
-                    updatedAt: new Date(),
-                  })
-                  .where(eq(renderJobs.id, job.id));
-              }
+            const dlRes = await fetch(vgStatus.downloadUrl, {
+              signal: AbortSignal.timeout(30000),
+              redirect: 'error',
+            });
+            if (!dlRes.ok) {
+              throw new Error(`VideoGen background download failed with HTTP ${dlRes.status}.`);
             }
+            const contentType = (dlRes.headers.get('content-type') || '')
+              .split(';')[0]
+              .trim()
+              .toLowerCase();
+            if (
+              contentType &&
+              !['video/mp4', 'application/octet-stream', 'binary/octet-stream'].includes(contentType)
+            ) {
+              throw new Error(`VideoGen background download returned unexpected content type: ${contentType}.`);
+            }
+            const declaredSize = Number(dlRes.headers.get('content-length') || 0);
+            const maxVideoBytes = 512 * 1024 * 1024;
+            if (declaredSize > maxVideoBytes) {
+              throw new Error('VideoGen background MP4 exceeds the 512 MB asset limit.');
+            }
+            const arrBuf = await dlRes.arrayBuffer();
+            if (
+              arrBuf.byteLength <= 1024 ||
+              arrBuf.byteLength > maxVideoBytes ||
+              (declaredSize > 0 && arrBuf.byteLength !== declaredSize)
+            ) {
+              throw new Error('VideoGen background MP4 is empty, oversized, or truncated.');
+            }
+            const cloudKey = `renders/${userUid}/project_${job.projectId}_videogen_${job.id}.mp4`;
+            const uploaded = await uploadMediaBufferToR2({
+              objectKey: cloudKey,
+              body: Buffer.from(arrBuf),
+              contentType: 'video/mp4',
+            });
+            if (!uploaded.uploadedToR2 || uploaded.storageProvider !== 'cloudflare_r2') {
+              throw new Error('VideoGen background MP4 was not durably persisted to Cloudflare R2.');
+            }
+            await db
+              .update(renderJobs)
+              .set({
+                status: 'completed',
+                progress: 100,
+                outputUrl: uploaded.signedUrl,
+                r2ObjectKey: cloudKey,
+                fileSizeBytes: uploaded.sizeBytes,
+                videoCodec: 'h264/aac (videogen)',
+                updatedAt: new Date(),
+              })
+              .where(eq(renderJobs.id, job.id));
           }
         } else if (vgStatus.status === 'failed') {
           await db
