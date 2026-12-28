@@ -68,7 +68,7 @@ export function getSafeAiImageDimensions(aspectRatio: string): { width: number; 
 }
 
 export function evaluateVisionQaResponse(raw: string): { passed: boolean; reason?: string } {
-  const jsonMatch = String(raw || '').match(/\\{[\\s\\S]*\\}/);
+  const jsonMatch = String(raw || '').match(/\{[\s\S]*\}/);
   if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict; fail-closed.' };
   let verdict: Record<string, unknown>;
   try {
@@ -90,8 +90,8 @@ export function evaluateVisionQaResponse(raw: string): { passed: boolean; reason
 function removeInventedCharacterSentences(text: string, sourcePrompt: string): string {
   const allowedSource = sourcePrompt.toLowerCase();
   const sentences = String(text || '').match(/[^.!?]+[.!?]*/g) || [String(text || '')];
-  const characterAction = /\\b([A-Z][a-z]{2,14})(?:'s)?\\s+(?:steps?|walks?|moves?|turns?|looks?|stands?|enters?|leads?|travels?|explores?|speaks?|says?|smiles?|reaches?|follows?|discovers?|pauses?|stares?|runs?|rides?|sails?|climbs?)\\b/;
-  const narratorLabel = /\\b(?:narrator|host|protagonist|explorer|traveler|traveller)\\s+(?:named|called)\\s+([A-Z][a-z]{2,14})\\b/;
+  const characterAction = /\b([A-Z][a-z]{2,14})(?:'s)?\s+(?:steps?|walks?|moves?|turns?|looks?|stands?|enters?|leads?|travels?|explores?|speaks?|says?|smiles?|reaches?|follows?|discovers?|pauses?|stares?|runs?|rides?|sails?|climbs?)\b/;
+  const narratorLabel = /\b(?:narrator|host|protagonist|explorer|traveler|traveller)\s+(?:named|called)\s+([A-Z][a-z]{2,14})\b/;
   const kept = sentences.filter((sentence) => {
     const match = sentence.match(characterAction) || sentence.match(narratorLabel);
     if (!match?.[1] || allowedSource.includes(match[1].toLowerCase())) return true;
