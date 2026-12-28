@@ -1143,7 +1143,7 @@ export async function generateSceneImageAsset(params: {
 }): Promise<{ imageUrl: string; providerUsed: string; modelUsed: string; latencyMs: number; isFallback?: boolean; qaNotes?: string }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
-  const resolvedMediaStrategy = params.mediaStrategy || params.storyBible?.media_strategy || classifyPromptGenreAndMediaStrategy({
+  const resolvedMediaStrategy = params.storyBible?.media_strategy || params.mediaStrategy || classifyPromptGenreAndMediaStrategy({
     prompt: params.prompt,
     visualStyle: params.globalStyle?.camera_style,
   }).media_strategy;
