@@ -309,7 +309,8 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   llmMediaStrategy?: string | null;
 }): GenreAndMediaStrategy {
   const combined = `${params.prompt || ''} ${params.title || ''} ${params.visualStyle || ''}`.trim();
-  const isStylizedAnim = STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined);
+  const genreText = `${params.prompt || ''} ${params.title || ''}`;
+  const isStylizedAnim = STYLIZED_ANIMATION_MEDIUM_REGEX.test(genreText);
   const isNarrativeFiction = NARRATIVE_FICTION_GENRE_REGEX.test(combined);
   const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(combined);
   const hasExplicitDocumentaryIntent = /\\b(documentary|explainer|history of|science of|case study|deep dive|mini[\\s-]?doc)\\b/i.test(combined);
@@ -1153,8 +1154,10 @@ export function resolveCohesiveStoryVisualStyle(params: {
 } {
   const combined = `${params.prompt} ${params.title || ''} ${params.visualStyle || ''}`;
   const lower = combined.toLowerCase();
-  const isStylized =
-    params.mode === 'stylized_animation' || STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined);
+  const isNonFictionMode = params.mode === 'documentary_explainer' || params.mode === 'cinematic_essay';
+  const isStylized = !isNonFictionMode && (
+    params.mode === 'stylized_animation' || STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined)
+  );
 
   if (!isStylized) {
     return {
