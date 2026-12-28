@@ -1980,6 +1980,7 @@ export default function StoryFrameStudio() {
                   key={sub.id}
                   type="button"
                   onClick={() => setActiveTab(sub.id)}
+                  aria-pressed={activeTab === sub.id}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === sub.id
                       ? 'bg-amber-500 text-slate-950 font-semibold'
@@ -2004,6 +2005,7 @@ export default function StoryFrameStudio() {
                   key={sub.id}
                   type="button"
                   onClick={() => setActiveTab(sub.id)}
+                  aria-pressed={activeTab === sub.id}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === sub.id
                       ? 'bg-amber-500 text-slate-950 font-semibold'
