@@ -216,6 +216,8 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     assert.equal(routing.failoverImageEngines.length, 0);
     assert.equal(routing.imageProviderCounts.cloudflare_workers_ai, 10);
     assert.equal(routing.imageProviderCounts.pexels_photo, 0);
+    assert.equal(routing.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(routing.failoverVideoEngines.length, 0);
   });
 
   it('3. Ken Burns camera motion filter produces visibly smooth 1.00->1.12 zoom-in, 1.12->1.00 pull-out, and 1.12 pan/tilt', () => {
