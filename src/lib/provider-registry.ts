@@ -544,9 +544,9 @@ export async function runOrchestrationReasoning(params: {
 
     const fictionNarrationTemplates = [
       `${heroName ? `${heroName} steps` : `${shortSubject} begins as ${heroSubject} steps`} into the open expanse before the horizon fades.`,
-      `Ahead in the thin haze, a faint marker flickers once against the dark ridge.`,
+      `Ahead, a faint marker flickers once against the dark ridge.`,
       `${heroName || 'The explorer'} checks the narrow track and follows the quiet signal forward.`,
-      `A steady blue pulse answers from a distant spire rising above the crater rim.`,
+      `A steady blue pulse answers from a distant spire above the crater rim.`,
       `Wind drags fine dust across the stone floor while the distant beacon holds steady.`,
       `Every step reveals another weathered landmark left behind by whoever crossed here first.`,
       `Near the ridge pass, the faint transmission sharpens into a clear, repeating pattern.`,
