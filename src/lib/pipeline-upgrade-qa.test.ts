@@ -705,7 +705,7 @@ test('7. v4 Story Bible locks character, vehicle, cohesive stylized art directio
   assert.equal(styleCheck.is_stylized_fiction, true);
   assert.equal(
     styleCheck.canonical_visual_style,
-    'stylized 3D animated film still, soft cinematic lighting, clean depth of field'
+    'stylized 3D animated film still, consistent character design, cohesive materials, soft cinematic lighting'
   );
 
   const orchestration = await runOrchestrationReasoning({
