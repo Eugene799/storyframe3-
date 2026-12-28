@@ -114,7 +114,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       new Set(plan.slots.map((s) => s.videoChoice)),
       new Set(['ffmpeg_motion'])
     );
-    assert.ok(plan.failoverImageEngines.includes('leonardo_ai'));
+    assert.deepEqual(plan.failoverImageEngines, []);
     assert.equal(plan.failoverImageEngines.includes('pexels_photo'), false);
     assert.equal(plan.failoverVideoEngines.includes('pexels_video'), false);
   });
@@ -147,7 +147,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       budgetCapUsd: 0.75,
       qualityTier: 'standard',
       routingMode: 'videogen_first',
-      mediaStrategy: 'stock_plus_ai',
+      mediaStrategy: 'stock_only',
       available: {
         videogen: true,
         everypixel: true,
@@ -170,6 +170,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       sceneCount: 6,
       budgetCapUsd: 5.0,
       routingMode: 'videogen_first',
+      mediaStrategy: 'ai_only',
       available: {
         videogen: true,
         everypixel: true,
@@ -185,6 +186,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       sceneCount: 6,
       budgetCapUsd: 5.0,
       routingMode: 'everypixel_first',
+      mediaStrategy: 'ai_only',
       available: {
         videogen: true,
         everypixel: true,
@@ -210,6 +212,8 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       },
     });
     assert.equal(stretchPlan.budgetStretchActivated, true);
+    assert.equal(stretchPlan.lockedImageEngine, 'pexels_photo');
+    assert.equal(stretchPlan.providerCounts.pexels_video, 8);
     assert.equal(stretchPlan.providerCounts.videogen, 0);
     assert.equal(stretchPlan.providerCounts.everypixel_video, 0);
     assert.equal(stretchPlan.providerCounts.leonardo_motion, 0);
@@ -279,6 +283,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       sceneCount: 6,
       budgetCapUsd: 3.5,
       routingMode: 'json2video_first',
+      mediaStrategy: 'ai_only',
       available: {
         videogen: true,
         everypixel: true,
