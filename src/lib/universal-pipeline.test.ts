@@ -176,6 +176,9 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     assert.equal(result.payload.story_bible.protagonistName, null);
     assert.equal(result.payload.storyboard.characterBible.length, 0);
     assert.equal(result.payload.story_bible.media_strategy, 'stock_only');
+    for (const scene of result.payload.scenes) {
+      assert.equal(/\\b[A-Z][a-z]{2,14}(?:'s)?\\s+(?:steps?|walks?|moves?|turns?|looks?|stands?|enters?|leads?|travels?|explores?|speaks?|says?|smiles?|reaches?|follows?|discovers?|pauses?)\\b/.test(scene.narration), false, `Invented character action in non-fiction narration: ${scene.narration}`);
+    }
     const routing = planSmartMixedVideoScenes({
       sceneCount: 10,
       mediaStrategy: result.payload.story_bible.media_strategy,
