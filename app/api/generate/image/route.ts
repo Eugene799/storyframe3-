@@ -85,7 +85,9 @@ export async function POST(req: NextRequest) {
         ? 'pexels_photo'
         : firstProjectImage?.providerName === 'leonardo_ai'
           ? 'leonardo_ai'
-          : 'cloudflare_workers_ai';
+          : firstProjectImage?.providerName === 'cloudflare_workers_ai'
+            ? 'cloudflare_workers_ai'
+            : undefined;
 
     const ledger = await checkAndDeductCredits({
       userUid: decoded.uid,
