@@ -62,6 +62,20 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+function removeInventedCharacterSentences(text: string, sourcePrompt: string): string {
+  const allowedSource = sourcePrompt.toLowerCase();
+  const sentences = String(text || '').match(/[^.!?]+[.!?]*/g) || [String(text || '')];
+  const characterAction = /\\b([A-Z][a-z]{2,14})(?:'s)?\\s+(?:steps?|walks?|moves?|turns?|looks?|stands?|enters?|leads?|travels?|explores?|speaks?|says?|smiles?|reaches?|follows?|discovers?|pauses?|stares?|runs?|rides?|sails?|climbs?)\\b/;
+  const narratorLabel = /\\b(?:narrator|host|protagonist|explorer|traveler|traveller)\\s+(?:named|called)\\s+([A-Z][a-z]{2,14})\\b/;
+  const kept = sentences.filter((sentence) => {
+    const match = sentence.match(characterAction) || sentence.match(narratorLabel);
+    if (!match?.[1] || allowedSource.includes(match[1].toLowerCase())) return true;
+    console.warn(`[StoryFrame Script] removed invented non-fiction character reference: ${match[1]}`);
+    return false;
+  });
+  return kept.join(' ').replace(/\\s+/g, ' ').trim();
+}
+
 function parseRetryAfterMs(headerVal: string | null): number | undefined {
   if (!headerVal) return undefined;
   const sec = Number(headerVal.trim());
@@ -261,7 +275,10 @@ export async function runOrchestrationReasoning(params: {
     const draftScenes: GeneratedStoryboardPayload['scenes'] = rawScenes.map((sc, idx) => {
       const sceneNum = Number(sc.sceneNumber || idx + 1);
       const rawSpoken = String(sc.narration ?? sc.narrationText ?? '').trim();
-      const preCheck = rewriteAndValidateNarrationNaturalness(rawSpoken, { isFictionMode });
+      const narrationCandidate = isFictionMode
+        ? rawSpoken
+        : removeInventedCharacterSentences(rawSpoken, `${params.prompt} ${params.title}`);
+      const preCheck = rewriteAndValidateNarrationNaturalness(narrationCandidate, { isFictionMode });
       if (!preCheck.valid) invalidCount += 1;
 
       const repaired = repairOrRegenerateSceneNarration({
