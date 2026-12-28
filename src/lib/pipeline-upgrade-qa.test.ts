@@ -1435,7 +1435,7 @@ test('E2E B. Narrative fiction stays AI-only with one locked style, safe portrai
     prompt,
     visualStyle: 'cinematic 3D animated film',
   });
-  assert.equal(classification.mode, 'stylized_animation');
+  assert.equal(classification.mode, 'narrative_fiction');
   assert.equal(classification.media_strategy, 'ai_only');
 
   const result = await runOrchestrationReasoning({
