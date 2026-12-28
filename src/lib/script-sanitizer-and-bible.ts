@@ -351,11 +351,8 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   if (mode === 'stylized_animation' || mode === 'narrative_fiction') {
     // Hard platform invariant: fiction/animation/sci-fi/fantasy NEVER mix stock footage
     mediaStrategy = 'ai_only';
-  } else if (wantsStockOnly) {
-    mediaStrategy = 'stock_only';
-  } else if (validStrategies.includes(normalizedLlmStrategy)) {
-    mediaStrategy = normalizedLlmStrategy;
   } else {
+    // Every non-fiction/editorial prompt is stock-only; model suggestions cannot mix AI art in.
     mediaStrategy = 'stock_only';
   }
 
