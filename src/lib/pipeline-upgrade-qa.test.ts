@@ -20,6 +20,7 @@ import {
   extractCleanStockQuery,
   evaluateStockMetadataRelevance,
   calculateTargetWordRange,
+  classifyPromptGenreAndMediaStrategy,
   ANTI_COLLAGE_NEGATIVE_PROMPT,
   resolveCohesiveStoryVisualStyle,
   extractCanonicalStoryBible,
