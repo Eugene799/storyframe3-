@@ -1757,10 +1757,12 @@ export async function generateSceneVideoClip(params: {
   let pendingEverypixelTaskId: string | null = null;
   let pendingVideoGenRunId: string | null = null;
 
-  const isStylizedStory = Boolean(
-    params.forceAiGeneration ||
+  const isStylizedStory = params.storyBible?.media_strategy === 'ai_only' || (
+    params.storyBible?.media_strategy !== 'stock_only' && Boolean(
+      params.forceAiGeneration ||
       params.storyBible?.is_stylized_fiction ||
       params.globalStyle?.is_stylized_fiction
+    )
   );
 
   // Explicit FFmpeg motion slot (used by Smart Budget Router, stylized fiction, or visual metaphor scenes to animate bespoke AI keyframes cleanly)
@@ -1777,23 +1779,34 @@ export async function generateSceneVideoClip(params: {
     };
   }
 
-  const shouldTryVideoGen =
-    params.enableVideoGen === true ||
-    params.forceAiGeneration === true ||
-    (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false);
-  const shouldTryLeonardoMotion =
-    params.enableLeonardoMotion === true ||
-    params.forceAiGeneration === true ||
-    (params.preferredVideoProvider === 'leonardo_motion' && params.enableLeonardoMotion !== false);
+  const lockedAiVideo = params.storyBible?.media_strategy === 'ai_only';
+  const stockOnlyVideo = params.storyBible?.media_strategy === 'stock_only';
+  const shouldTryVideoGen = !stockOnlyVideo && (
+    lockedAiVideo
+      ? params.preferredVideoProvider === 'videogen'
+      : params.enableVideoGen === true || params.forceAiGeneration === true ||
+        (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false)
+  );
+  const shouldTryLeonardoMotion = !stockOnlyVideo && (
+    lockedAiVideo
+      ? params.preferredVideoProvider === 'leonardo_motion'
+      : params.enableLeonardoMotion === true || params.forceAiGeneration === true ||
+        (params.preferredVideoProvider === 'leonardo_motion' && params.enableLeonardoMotion !== false)
+  );
   const excludeVideoProviders: string[] = [];
   if (!shouldTryVideoGen) excludeVideoProviders.push('videogen');
   if (!shouldTryLeonardoMotion) excludeVideoProviders.push('leonardo_motion');
-  if (params.enableEverypixelVideo === false && !params.forceAiGeneration) {
+  if (stockOnlyVideo || (params.enableEverypixelVideo === false && !params.forceAiGeneration)) {
     excludeVideoProviders.push('everypixel_video');
   }
   if (isStylizedStory) {
-    // Do not fall back to live-action Pexels B-roll for stylized fiction or visual metaphors
+    // Do not fall back to live-action Pexels B-roll for AI-only projects.
     excludeVideoProviders.push('pexels_video');
+  }
+  if (lockedAiVideo) {
+    for (const providerId of ['videogen', 'everypixel_video', 'leonardo_motion']) {
+      if (providerId !== params.preferredVideoProvider) excludeVideoProviders.push(providerId);
+    }
   }
 
   const tryPexelsVideo = async (queryText: string) => {
