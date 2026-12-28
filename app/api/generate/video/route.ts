@@ -33,7 +33,10 @@ async function downloadAndStoreGeneratedVideo(params: {
 }> {
   const safe = validateSafeExternalUrl(params.sourceUrl);
   if (!safe.valid) throw new Error('Generated video URL failed external URL safety validation.');
-  const response = await fetch(params.sourceUrl, { signal: AbortSignal.timeout(30000) });
+  const response = await fetch(params.sourceUrl, {
+    signal: AbortSignal.timeout(30000),
+    redirect: 'error',
+  });
   if (!response.ok) throw new Error(`Generated video download failed with HTTP ${response.status}.`);
   const contentLength = Number(response.headers.get('content-length') || 0);
   if (contentLength > 512 * 1024 * 1024) throw new Error('Generated video exceeds the 512 MB asset limit.');
