@@ -97,7 +97,9 @@ export async function PATCH(req: NextRequest) {
         ? 'pexels_photo'
         : firstProjectImage?.providerName === 'leonardo_ai'
           ? 'leonardo_ai'
-          : 'cloudflare_workers_ai';
+          : firstProjectImage?.providerName === 'cloudflare_workers_ai'
+            ? 'cloudflare_workers_ai'
+            : undefined;
 
     if (action === 'split_scene') {
       const halfDur = Math.max(3, Math.floor(existingScene.durationSec / 2));
