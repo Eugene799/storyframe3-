@@ -1161,9 +1161,9 @@ export async function generateSceneImageAsset(params: {
                 seed: randomSeed + attempt,
               }),
             }
-          );
+          ).catch(() => null);
 
-          if (cfRes.ok) {
+          if (cfRes?.ok) {
             const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
             let candidateUri: string | null = null;
             if (contentType.includes('application/json')) {
@@ -1200,6 +1200,9 @@ export async function generateSceneImageAsset(params: {
               }
               if (attempt < 2) continue;
             }
+          } else if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 850));
+            continue;
           } else if (attempt === 2) {
             // SDXL is a last-resort fallback only after FLUX has failed all fresh-seed attempts.
             const fallbackRes = await fetch(
@@ -1248,9 +1251,6 @@ export async function generateSceneImageAsset(params: {
                 }
               }
             }
-          } else if (cfRes.status === 429 || cfRes.status >= 500) {
-            await new Promise((r) => setTimeout(r, 850));
-            continue;
           }
           break;
         }
