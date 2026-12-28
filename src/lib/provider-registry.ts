@@ -767,6 +767,24 @@ const SCENE_CAMERA_VARIATIONS = [
  * to catch multi-panel grids, upper-frame stickers/logos, garbled signs, or duplicate heroes.
  * Gracefully returns { passed: true } if Vision API is unconfigured or unavailable.
  */
+function logImageProviderDiagnostic(event: string, details: Record<string, unknown> = {}): void {
+  console.warn(JSON.stringify({
+    ts: new Date().toISOString(),
+    level: 'warn',
+    category: 'image_provider_diagnostic',
+    event,
+    ...details,
+  }));
+}
+
+async function safeProviderErrorDetail(res: Response): Promise<string> {
+  return (await res.text().catch(() => ''))
+    .replace(/Bearer\\s+[^\\s"']+/gi, 'Bearer [redacted]')
+    .replace(/(?:api[_ -]?key|token|secret)\\s*[:=]\\s*[^,\\s"']+/gi, '[credential redacted]')
+    .replace(/https?:\\/\\/[^\\s"']+/gi, '[url]')
+    .slice(0, 220);
+}
+
 async function checkImageWithVisionModel(params: {
   dataUri: string;
   protagonistHint?: string;
@@ -805,7 +823,10 @@ async function checkImageWithVisionModel(params: {
         }),
       }
     );
-    if (!res.ok) return { passed: true };
+    if (!res.ok) {
+      logImageProviderDiagnostic('vision_http_error', { statusCode: res.status, detail: await safeProviderErrorDetail(res) });
+      return { passed: true };
+    }
     const json = await res.json().catch(() => null);
     const rawDesc = String(json?.result?.description || json?.result?.response || '').trim();
     const jsonMatch = rawDesc.match(/\{[\s\S]*\}/);
@@ -833,8 +854,8 @@ async function checkImageWithVisionModel(params: {
         reason: `Vision QA scene mismatch: ${String(verdict.reason || verdict.detectedSubjects || 'visible content does not match the requested scene').slice(0, 220)}`,
       };
     }
-  } catch {
-    // Non-fatal pass-open when vision endpoint unavailable
+  } catch (error) {
+    logImageProviderDiagnostic('vision_request_failed', { error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
   }
   return { passed: true };
 }
@@ -913,7 +934,8 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       reasons: [],
       autoCropFilter: decision.autoCropFilter,
     };
-  } catch {
+  } catch (error) {
+    logImageProviderDiagnostic('visual_qa_internal_error', { error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
     return { passed: true, reasons: [] };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
@@ -944,13 +966,22 @@ async function tryPexelsImageCandidate(params: {
         headers: { Authorization: params.apiKey },
         signal: AbortSignal.timeout(6500),
       }
-    ).catch(() => null);
-    if (!res?.ok) continue;
+    ).catch((error) => {
+      logImageProviderDiagnostic('pexels_network_error', { page, error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+      return null;
+    });
+    if (!res?.ok) {
+      logImageProviderDiagnostic('pexels_http_error', { page, statusCode: res?.status ?? null, detail: res ? await safeProviderErrorDetail(res) : 'No HTTP response' });
+      continue;
+    }
 
     const data = await res.json().catch(() => null);
     const photos: Array<{ alt?: string; url?: string; width?: number; height?: number; src?: { large2x?: string; large?: string } }> =
       Array.isArray(data?.photos) ? data.photos : [];
-    if (photos.length === 0) continue;
+    if (photos.length === 0) {
+      logImageProviderDiagnostic('pexels_empty_results', { page });
+      continue;
+    }
 
     for (let i = 0; i < Math.min(photos.length, 10); i++) {
       const candidate = photos[(params.sceneIdx + i) % photos.length];
@@ -961,7 +992,10 @@ async function tryPexelsImageCandidate(params: {
         `${candidate?.alt || ''} ${candidate?.url || ''}`,
         params.globalStyle
       );
-      if (!relevance.accepted) continue;
+      if (!relevance.accepted) {
+        logImageProviderDiagnostic('pexels_metadata_rejected', { page, candidateIndex: i, reason: String((relevance as any).reason || 'metadata relevance rejected').slice(0, 140) });
+        continue;
+      }
 
       const qa = await runQaGateOnRemoteOrDataVisual({
         sourceUrl: url,
@@ -972,10 +1006,13 @@ async function tryPexelsImageCandidate(params: {
         runVisionCheck: true,
       });
       if (qa.passed) {
+        logImageProviderDiagnostic('pexels_candidate_accepted', { page, candidateIndex: i });
         return url;
       }
+      logImageProviderDiagnostic('pexels_qa_rejected', { page, candidateIndex: i, reasons: qa.reasons.slice(0, 3) });
     }
   }
+  logImageProviderDiagnostic('pexels_exhausted', { sceneIndex: params.sceneIdx });
   return null;
 }
 
@@ -1009,9 +1046,15 @@ async function tryLeonardoImageCandidate(params: {
       num_images: 1,
       alchemy: false,
     }),
-  }).catch(() => null);
+  }).catch((error) => {
+    logImageProviderDiagnostic('leonardo_create_network_error', { error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+    return null;
+  });
 
-  if (!createRes?.ok) return null;
+  if (!createRes?.ok) {
+    logImageProviderDiagnostic('leonardo_create_http_error', { statusCode: createRes?.status ?? null, detail: createRes ? await safeProviderErrorDetail(createRes) : 'No HTTP response' });
+    return null;
+  }
   const createData = await createRes.json().catch(() => null);
   const generationId = createData?.sdGenerationJob?.generationId;
   if (!generationId) return null;
@@ -1027,7 +1070,13 @@ async function tryLeonardoImageCandidate(params: {
         },
         signal: AbortSignal.timeout(4500),
       }
-    ).catch(() => null);
+    ).catch((error) => {
+      logImageProviderDiagnostic('leonardo_poll_network_error', { attempt: attempt + 1, error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+      return null;
+    });
+    if (!pollRes?.ok && pollRes) {
+      logImageProviderDiagnostic('leonardo_poll_http_error', { attempt: attempt + 1, statusCode: pollRes.status, detail: await safeProviderErrorDetail(pollRes) });
+    }
     if (pollRes?.ok) {
       const pollData = await pollRes.json().catch(() => null);
       const generatedUrl = pollData?.generations_by_pk?.generated_images?.[0]?.url;
@@ -1035,6 +1084,7 @@ async function tryLeonardoImageCandidate(params: {
         return generatedUrl;
       }
       if (pollData?.generations_by_pk?.status === 'FAILED') {
+        logImageProviderDiagnostic('leonardo_generation_failed', { attempt: attempt + 1 });
         break;
       }
     }
@@ -1158,6 +1208,9 @@ export async function generateSceneImageAsset(params: {
             }
           );
 
+          if (!cfRes.ok) {
+            logImageProviderDiagnostic('cloudflare_http_error', { statusCode: cfRes.status, model: primaryModel, detail: await safeProviderErrorDetail(cfRes) });
+          }
           if (cfRes.ok) {
             const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
             let candidateUri: string | null = null;
@@ -1185,6 +1238,7 @@ export async function generateSceneImageAsset(params: {
                 runVisionCheck: true,
               });
               if (qa.passed) {
+                logImageProviderDiagnostic('cloudflare_candidate_accepted', { model: primaryModel, attempt: attempt + 1 });
                 return {
                   imageUrl: candidateUri,
                   providerUsed: 'cloudflare_workers_ai',
@@ -1195,7 +1249,10 @@ export async function generateSceneImageAsset(params: {
                       : 'Passed visual + anti-collage QA gate after simplified prompt retry.',
                 };
               }
+              logImageProviderDiagnostic('cloudflare_candidate_qa_rejected', { model: primaryModel, attempt: attempt + 1, reasons: qa.reasons.slice(0, 3) });
               if (attempt === 0) continue;
+            } else {
+              logImageProviderDiagnostic('cloudflare_empty_image_response', { model: primaryModel, attempt: attempt + 1 });
             }
           } else if (cfRes.status === 429 || cfRes.status >= 500) {
             if (attempt === 0) {
