@@ -2127,7 +2127,7 @@ export async function generateSceneVideoClip(params: {
         const apiKey = cfg.leonardo.apiKey.trim();
         const dims =
           validAspect === '9:16'
-            ? { width: 576, height: 1024 }
+            ? { width: 768, height: 1024 }
             : validAspect === '1:1'
             ? { width: 768, height: 768 }
             : { width: 1024, height: 576 };
@@ -2146,7 +2146,8 @@ export async function generateSceneVideoClip(params: {
             width: dims.width,
             height: dims.height,
             num_images: 1,
-            alchemy: false,
+            alchemy: true,
+            modelId: 'de7d3faf-762f-48e0-b3b7-9d0ac3a3fcf3',
           }),
         });
         if (createRes.status === 429 || createRes.status >= 500) {
