@@ -85,8 +85,8 @@ export async function PATCH(req: NextRequest) {
     }).media_strategy;
     const savedBrief = parentProject?.creativeBriefJson as Record<string, unknown> | null;
     const savedStoryBible = savedBrief?.storyBible as StoryBible | undefined;
-    const projectMediaStrategy = savedStoryBible?.media_strategy === 'ai_only'
-      ? 'ai_only'
+    const projectMediaStrategy = savedStoryBible?.media_strategy === 'ai_only' || savedStoryBible?.media_strategy === 'stock_only'
+      ? savedStoryBible.media_strategy
       : classifiedMediaStrategy;
     const savedGlobalStyle = savedBrief?.globalStyle as GlobalStyleBible | undefined;
     const isSavedEnvironmentShot = /no people|no human figures|unoccupied (?:landscape|architecture|environment)/i.test(
