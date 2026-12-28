@@ -26,6 +26,9 @@ import {
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const execFileAsync = promisify(execFile);
 import {
   type GlobalStyleBible,
   type StoryBible,
@@ -772,60 +775,64 @@ async function checkImageWithVisionModel(params: {
   protagonistHint?: string;
 }): Promise<{ passed: boolean; reason?: string }> {
   const cfg = getServerEnvConfig();
-  if (
-    !cfg.cloudflare.workersAiConfigured ||
-    !cfg.cloudflare.apiToken ||
-    !cfg.cloudflare.accountId ||
-    !params.dataUri.startsWith('data:image/')
-  ) {
-    return { passed: true };
+  if (!params.dataUri.startsWith('data:image/')) {
+    return { passed: false, reason: 'Vision QA requires a valid image data URI.' };
   }
-  const m = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(params.dataUri);
-  if (!m) return { passed: true };
+  const match = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(params.dataUri);
+  if (!match) return { passed: false, reason: 'Vision QA received malformed image data.' };
 
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-vision-'));
   try {
-    const accountId = cfg.cloudflare.accountId.trim();
-    const apiToken = cfg.cloudflare.apiToken.trim();
-    const imgBytes = Array.from(Buffer.from(m[1].replace(/\s+/g, ''), 'base64'));
-    const res = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/llava-hf/llava-1.5-7b-hf`,
+    const inputPath = path.join(tmpDir, 'candidate.bin');
+    const previewPath = path.join(tmpDir, 'preview.jpg');
+    await fs.writeFile(inputPath, Buffer.from(match[1].replace(/\s+/g, ''), 'base64'));
+    await execFileAsync('ffmpeg', [
+      '-y', '-hide_banner', '-loglevel', 'error', '-i', inputPath,
+      '-frames:v', '1', '-vf', 'scale=384:512:force_original_aspect_ratio=decrease,pad=384:512:(ow-iw)/2:(oh-ih)/2',
+      '-q:v', '5', previewPath,
+    ], { timeout: 10000 });
+    const preview = await fs.readFile(previewPath);
+    if (preview.length < 128) return { passed: false, reason: 'Vision QA preview conversion failed.' };
+    const imageUrl = `data:image/jpeg;base64,${preview.toString('base64')}`;
+    const prompt = [
+      'Inspect this single video frame. Return ONLY JSON with boolean keys:',
+      'stackedBodies, duplicateFigures, missingOrMeltedFaces, extremeBlur, styleShift, eraClash, collageGrid.',
+      'Flag stacked/duplicated human figures, missing/deformed faces, severe blur, cartoon/claymation or incompatible medium changes, ancient clothing with modern skyscrapers, or multi-panel collage layouts.',
+      `Expected consistent project style. Subject hint: ${params.protagonistHint || 'none'}.`,
+    ].join(' ');
+    if (!cfg.cloudflare.workersAiConfigured || !cfg.cloudflare.apiToken || !cfg.cloudflare.accountId) {
+      console.warn('[StoryFrame Vision QA] unavailable: Cloudflare credentials not configured; rejecting AI candidate.');
+      return { passed: false, reason: 'Vision QA unavailable; AI candidate rejected (fail-closed).' };
+    }
+    const response = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.cloudflare.accountId.trim())}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`,
       {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiToken}`,
-          'Content-Type': 'application/json',
-        },
-        signal: AbortSignal.timeout(4500),
-        body: JSON.stringify({
-          image: imgBytes,
-          prompt: `Reply ONLY valid JSON: {"isCollageOrGrid": boolean, "hasFloatingLogoOrText": boolean, "hasDuplicateHero": boolean}. Is this image a multi-panel collage/grid, has floating sticker/logo/garbled text, or duplicates ${params.protagonistHint || 'the main hero'}?`,
-          max_tokens: 90,
-        }),
+        headers: { Authorization: `Bearer ${cfg.cloudflare.apiToken.trim()}`, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: imageUrl } }] }], max_tokens: 180 }),
       }
     );
-    if (!res.ok) return { passed: true };
-    const json = await res.json().catch(() => null);
-    const rawDesc = String(json?.result?.description || json?.result?.response || '').trim();
-    const jsonMatch = rawDesc.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return { passed: true };
-    const verdict = JSON.parse(jsonMatch[0]) as {
-      isCollageOrGrid?: boolean;
-      hasFloatingLogoOrText?: boolean;
-      hasDuplicateHero?: boolean;
-    };
-    if (verdict.isCollageOrGrid) {
-      return { passed: false, reason: 'Vision QA flagged multi-panel collage/grid.' };
+    if (!response.ok) {
+      console.warn(`[StoryFrame Vision QA] provider error HTTP ${response.status}; rejecting candidate.`);
+      return { passed: false, reason: `Vision QA provider HTTP ${response.status}; fail-closed.` };
     }
-    if (verdict.hasFloatingLogoOrText) {
-      return { passed: false, reason: 'Vision QA flagged floating logo, sticker overlay, or garbled text.' };
-    }
-    if (verdict.hasDuplicateHero) {
-      return { passed: false, reason: 'Vision QA flagged duplicate hero characters in frame.' };
-    }
-  } catch {
-    // Non-fatal pass-open when vision endpoint unavailable
+    const body = await response.json();
+    const raw = String(body?.result?.response || body?.result?.description || '');
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict; fail-closed.' };
+    const verdict = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+    const failures = ['stackedBodies', 'duplicateFigures', 'missingOrMeltedFaces', 'extremeBlur', 'styleShift', 'eraClash', 'collageGrid'].filter((key) => verdict[key] === true);
+    console.info(`[StoryFrame Vision QA] verdict=${failures.length ? 'REJECT' : 'PASS'} flags=${failures.join(',') || 'NONE'}`);
+    return failures.length
+      ? { passed: false, reason: `Vision QA rejected image: ${failures.join(', ')}.` }
+      : { passed: true };
+  } catch (error) {
+    console.error('[StoryFrame Vision QA] failed closed:', error instanceof Error ? error.message : String(error));
+    return { passed: false, reason: 'Vision QA execution failed; fail-closed.' };
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
-  return { passed: true };
 }
 
 async function runQaGateOnRemoteOrDataVisual(params: {
@@ -895,8 +902,9 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       reasons: [],
       autoCropFilter: decision.autoCropFilter,
     };
-  } catch {
-    return { passed: true, reasons: [] };
+  } catch (error) {
+    console.error('[StoryFrame Visual QA] candidate rejected after QA exception:', error instanceof Error ? error.message : String(error));
+    return { passed: false, reasons: ['Visual QA execution failed; fail-closed.'] };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -967,7 +975,7 @@ async function tryLeonardoImageCandidate(params: {
 }): Promise<string | null> {
   const dims =
     params.aspectRatio === '9:16'
-      ? { width: 576, height: 1024 }
+      ? { width: 768, height: 1024 }
       : params.aspectRatio === '1:1'
       ? { width: 768, height: 768 }
       : { width: 1024, height: 576 };
@@ -986,7 +994,8 @@ async function tryLeonardoImageCandidate(params: {
       width: dims.width,
       height: dims.height,
       num_images: 1,
-      alchemy: false,
+      alchemy: true,
+      modelId: 'de7d3faf-762f-48e0-b3b7-9d0ac3a3fcf3',
     }),
   }).catch(() => null);
 
@@ -1132,7 +1141,9 @@ export async function generateSceneImageAsset(params: {
               signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
               body: JSON.stringify({
                 prompt: promptForAttempt,
-                steps: 4,
+                steps: 8,
+                width: 768,
+                height: 1024,
               }),
             }
           );
