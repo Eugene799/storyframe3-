@@ -73,19 +73,30 @@ export async function POST(req: NextRequest) {
         excludeUrls: recentImages.map((r) => r.mediaUrl).filter(Boolean),
       });
 
-      const persisted = result.isFallback
-        ? {
-            mediaUrl: result.imageUrl,
-            objectKey: `vault/${decoded.uid}/images/fallback_${Date.now()}.jpg`,
-            storageProvider: 'local_vault',
-            mimeType: 'image/jpeg',
-            sizeBytes: 0,
-            uploadedToR2: false,
-          }
-        : await persistSceneImageToR2({
-            imageUrl: result.imageUrl,
-            objectKeyPrefix: `vault/${decoded.uid}/images/img_${Date.now()}`,
-          });
+      if (result.isFallback) {
+        await refundCreditsOnFailure({
+          userUid: decoded.uid,
+          creditsToRefund: ledger.creditsDeducted,
+          operationType: 'generate_image',
+          projectId,
+          reason: 'No live image provider returned a generated image; static fallback was rejected.',
+        });
+        return NextResponse.json(
+          {
+            error: 'No live image provider succeeded. No placeholder image was saved and your credits were refunded.',
+            providerUsed: result.providerUsed,
+            modelUsed: result.modelUsed,
+            isFallback: true,
+            creditsRefunded: ledger.creditsDeducted,
+          },
+          { status: 503 }
+        );
+      }
+
+      const persisted = await persistSceneImageToR2({
+        imageUrl: result.imageUrl,
+        objectKeyPrefix: `vault/${decoded.uid}/images/img_${Date.now()}`,
+      });
 
       const [savedAsset] = await db
         .insert(assets)
