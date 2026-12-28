@@ -40,6 +40,7 @@ import {
   runOrchestrationReasoning,
   generateVoiceoverNarration,
   alignAudioWithDeepgramNova2,
+  evaluateVisionQaDescription,
 } from './provider-registry.ts';
 import {
   compileRealMp4MasterFromScenes,
@@ -1355,3 +1356,23 @@ test('10. Character Cast Cards, Next Episode chaining, Channel Presets, Retentio
 });
 
 
+
+
+test('Vision QA fails closed unless the model explicitly confirms scene relevance', () => {
+  const accepted = evaluateVisionQaDescription(
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true,"detectedSubjects":"a climber on a ridge"}'
+  );
+  assert.equal(accepted.passed, true);
+
+  for (const invalid of [
+    '',
+    'not json',
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false}',
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":false,"reason":"unrelated football match"}',
+    '{"isCollageOrGrid":true,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true}',
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":true,"hasDuplicateHero":false,"isSceneRelevant":true}',
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":true,"isSceneRelevant":true}',
+  ]) {
+    assert.equal(evaluateVisionQaDescription(invalid).passed, false, `Expected rejection for: ${invalid}`);
+  }
+});
