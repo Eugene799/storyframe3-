@@ -309,12 +309,13 @@ export function planSmartMixedVideoScenes(params: {
 }): SmartMixedVideoPlan {
   const count = Math.max(1, Math.min(200, Math.round(params.sceneCount || 1)));
   const routingMode = normalizeVideoRoutingMode(params.routingMode);
-  const classifiedStrategy = params.mediaStrategy || classifyPromptGenreAndMediaStrategy({
+  const promptStrategy = classifyPromptGenreAndMediaStrategy({
     prompt: params.prompt || '',
     title: params.title,
     visualStyle: params.visualStyle,
   }).media_strategy;
-  const mediaStrategy: MediaStrategy = classifiedStrategy === 'ai_only' ? 'ai_only' : 'stock_only';
+  const mediaStrategy: MediaStrategy =
+    params.mediaStrategy === 'ai_only' || promptStrategy === 'ai_only' ? 'ai_only' : 'stock_only';
 
   const rawCap = Number(params.budgetCapUsd);
   const budgetCapUsd =
