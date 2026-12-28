@@ -497,13 +497,13 @@ export async function runOrchestrationReasoning(params: {
       `${heroName || 'The traveler'} faces the open beacon ahead, finally ready to cross the ridge.`,
     ];
     const documentaryNarrationTemplates = [
-      `${shortSubject} starts when every distraction fades, and your real work begins.`,
-      `Most people chase busy habits all week, yet miss what steady execution truly demands.`,
+      `${shortSubject} starts when distractions fade, and your real work begins.`,
+      `Most people chase busy habits all week, yet miss what execution truly demands.`,
       `One focused hour without noise beats a long, scattered afternoon of half-finished effort.`,
       `Clear the clutter in front of you before small distractions derail the evening.`,
-      `A steady working rhythm turns intimidating problems into small, clear steps you can finish.`,
-      `Nobody sees the quiet preparation, yet every worthwhile result depends on those calm hours.`,
-      `Once outside noise drops away, stubborn challenges start making honest, practical sense to you.`,
+      `A steady rhythm turns intimidating problems into small, clear steps you can finish.`,
+      `Nobody sees quiet preparation, yet every worthwhile result depends on those calm hours.`,
+      `Once outside noise drops away, stubborn challenges start making practical sense to you.`,
       `Calm persistence always outlasts loud bursts of urgency whenever the real pressure arrives.`,
       `Carry that simple standard into tomorrow, and let honest craft guide your next step.`,
       `Real progress belongs to the builders who stay patient long after everyone else quits.`,
