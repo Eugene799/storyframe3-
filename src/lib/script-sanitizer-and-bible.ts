@@ -2368,13 +2368,21 @@ export function calculateTargetWordRange(
 } {
   const safeDur = Math.max(15, targetDurationSec);
   const safeScenes = Math.max(1, sceneCount);
-  const netPaddingSec = safeScenes * 0.35 - Math.max(0, safeScenes - 1) * 0.25;
+  // Projects above eight scenes use hard cuts (no overlap), so account for every scene pause.
+  const netPaddingSec = safeScenes > 8
+    ? safeScenes * 0.35
+    : safeScenes * 0.35 - Math.max(0, safeScenes - 1) * 0.25;
 
   if (safeDur <= 60) {
     const scale = safeDur / 60;
-    const targetTotalWords = Math.round(125 * scale);
+    const maxDeliverySec = Math.min(58.5, safeDur * 0.975);
+    const maxSpeechSec = Math.max(1, maxDeliverySec - netPaddingSec);
     const minTotalWords = Math.round(115 * scale);
-    const maxTotalWords = Math.round(135 * scale);
+    const maxTotalWords = Math.max(
+      minTotalWords,
+      Math.min(Math.round(135 * scale), Math.floor(maxSpeechSec * 2.34))
+    );
+    const targetTotalWords = Math.round((minTotalWords + maxTotalWords) / 2);
     return {
       targetTotalWords,
       minTotalWords,
