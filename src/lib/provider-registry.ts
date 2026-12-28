@@ -876,6 +876,7 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       targetAspectRatio: params.targetAspectRatio,
       globalStyle: params.globalStyle,
     });
+    console.info(`[StoryFrame Visual QA] verdict=${decision.passed ? 'PASS' : 'REJECT'} source=${params.sourceUrl.startsWith('data:') ? 'data-uri' : new URL(params.sourceUrl).hostname} reasons=${decision.reasons.join('; ') || 'NONE'}`);
     if (!decision.passed) {
       return {
         passed: false,
