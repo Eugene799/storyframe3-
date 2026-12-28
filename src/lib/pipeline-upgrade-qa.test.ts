@@ -726,6 +726,13 @@ test('7. v4 Story Bible locks character, vehicle, cohesive stylized art directio
   });
 
   const { story_bible, global_style, scenes } = orchestration.payload;
+  const styleDriftProbe = buildSingleShotVisualPrompt({
+    rawDescription: 'A watercolor claymation photorealistic rabbit beside a glossy oil painting landscape.',
+    storyBible: story_bible,
+    globalStyle: global_style,
+  });
+  assert.equal(/watercolor|claymation|photorealistic|oil painting/i.test(styleDriftProbe), false, styleDriftProbe);
+  assert.ok(styleDriftProbe.includes(story_bible.canonical_visual_style));
   assert.equal(story_bible.is_stylized_fiction, true);
   assert.equal(story_bible.mode, 'stylized_animation');
   assert.equal(story_bible.media_strategy, 'ai_only');
