@@ -3906,6 +3906,146 @@ export default function StoryFrameStudio() {
           )}
 
           {/* PAGE 9: RENDERING QUEUE */}
+          {activeTab === 'caption_defects' && (
+            <div className="space-y-6">
+              <div className="border-b border-slate-800 pb-4">
+                <h1 className="text-2xl font-bold text-white">Caption Defects &amp; Narration Sync</h1>
+                <p className="text-xs text-slate-400 mt-1">
+                  Independent QA for the selected project. Checks missing captions, malformed timing,
+                  overlaps, and caption text that differs from the spoken narration. Repairs rebuild
+                  caption cues from saved narration without changing the script or spending generation credits.
+                </p>
+              </div>
+
+              {!activeProject ? (
+                <div className="border border-slate-800 bg-slate-900/70 rounded-lg p-5 text-sm text-slate-300">
+                  Select a saved project from the Active Project selector to inspect caption defects.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border border-slate-800 bg-slate-900/70 rounded-lg p-4">
+                    <div>
+                      <div className="text-sm font-semibold text-white">{activeProject.title}</div>
+                      <div className="text-xs text-slate-400">
+                        {activeProjectScenes.length} scene(s) · {activeProjectQualityGate?.projectId === activeProject.id
+                          ? activeProjectQualityGate.report.issues.filter((issue) => issue.code === 'caption_problem' || issue.code === 'subtitle_overlap').length
+                          : '—'} caption defect(s)
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('ai_voice_studio')}
+                      className="px-3 py-2 rounded border border-slate-700 text-xs text-slate-200 hover:border-amber-500"
+                    >
+                      Open Narration Studio
+                    </button>
+                  </div>
+
+                  {isLoadingQualityGate && (
+                    <div className="text-xs text-slate-400">Running caption and narration quality checks...</div>
+                  )}
+                  {qualityGateLoadError && (
+                    <div role="alert" className="border border-rose-800 bg-rose-950/40 rounded p-3 text-xs text-rose-200">
+                      {qualityGateLoadError}
+                    </div>
+                  )}
+                  {!isLoadingQualityGate && !qualityGateLoadError && activeProjectQualityGate?.projectId === activeProject.id && (
+                    <div className="space-y-3">
+                      {activeProjectScenes.map((scene) => {
+                        const sceneIssues = activeProjectQualityGate.report.issues.filter(
+                          (issue) =>
+                            issue.sceneNumber === scene.sceneNumber &&
+                            (issue.code === 'caption_problem' || issue.code === 'subtitle_overlap')
+                        );
+                        const cueCount = Array.isArray(scene.captionCuesJson) ? scene.captionCuesJson.length : 0;
+                        return (
+                          <div key={scene.id} className="border border-slate-800 bg-slate-900/70 rounded-lg p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="text-sm font-semibold text-white">
+                                  Scene {scene.sceneNumber}: {scene.title}
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  {cueCount} caption cue(s) · {scene.durationSec}s
+                                </div>
+                              </div>
+                              <span className={`text-[10px] font-semibold uppercase ${sceneIssues.length ? 'text-rose-300' : 'text-emerald-300'}`}>
+                                {sceneIssues.length ? `${sceneIssues.length} defect(s)` : 'Captions pass'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                              <div className="rounded bg-slate-950 border border-slate-800 p-3">
+                                <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Spoken narration source</div>
+                                <p className="text-xs text-slate-200 whitespace-pre-wrap">{scene.narrationText || 'No narration text saved.'}</p>
+                              </div>
+                              <div className="rounded bg-slate-950 border border-slate-800 p-3">
+                                <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Caption text</div>
+                                <p className="text-xs text-slate-200 whitespace-pre-wrap">
+                                  {cueCount
+                                    ? scene.captionCuesJson!.map((cue) => cue.text).join(' ')
+                                    : 'No caption cues saved.'}
+                                </p>
+                              </div>
+                            </div>
+                            {sceneIssues.map((issue, index) => (
+                              <div key={`${issue.code}-${index}`} className="text-xs text-rose-300">
+                                {issue.message}
+                              </div>
+                            ))}
+                            {sceneIssues.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={repairingCaptionSceneId === scene.id || !scene.narrationText.trim()}
+                                onClick={async () => {
+                                  setRepairingCaptionSceneId(scene.id);
+                                  try {
+                                    const res = await fetch('/api/scenes', {
+                                      method: 'PATCH',
+                                      headers: {
+                                        'Content-Type': 'application/json',
+                                        Authorization: `Bearer ${idToken}`,
+                                      },
+                                      body: JSON.stringify({
+                                        action: 'update_scene',
+                                        sceneId: scene.id,
+                                        narrationText: scene.narrationText,
+                                        durationSec: scene.durationSec,
+                                      }),
+                                    });
+                                    const data = await res.json().catch(() => ({}));
+                                    if (!res.ok) throw new Error(data.error || 'Caption repair failed.');
+                                    await fetchStudioWorkspace(idToken);
+                                    setActionBanner({
+                                      type: 'success',
+                                      message: `Rebuilt captions for Scene #${scene.sceneNumber} from its saved narration.`,
+                                    });
+                                  } catch (error) {
+                                    setActionBanner({
+                                      type: 'error',
+                                      message: error instanceof Error ? error.message : 'Caption repair failed.',
+                                    });
+                                  } finally {
+                                    setRepairingCaptionSceneId(null);
+                                  }
+                                }}
+                                className="px-3 py-2 rounded bg-amber-500 text-slate-950 text-xs font-semibold disabled:opacity-50"
+                              >
+                                {repairingCaptionSceneId === scene.id ? 'Repairing...' : 'Repair captions from narration'}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {activeProjectScenes.length === 0 && (
+                        <div className="text-xs text-slate-400">No scenes are available for caption QA.</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {activeTab === 'rendering_queue' && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
