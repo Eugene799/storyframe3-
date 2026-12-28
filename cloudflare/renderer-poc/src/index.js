@@ -48,7 +48,7 @@ const json = (status, body) => Response.json(body, { status, headers: { "cache-c
 const safeId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
 const MAX_MANIFEST_BYTES = 32 * 1024;
 async function readManifest(request) {
-  if (!/^application\\/json(?:\\s*;|$)/i.test(request.headers.get("content-type") || "")) throw new Error("Content-Type must be application/json");
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") || "")) throw new Error("Content-Type must be application/json");
   const declared = Number(request.headers.get("content-length") || 0);
   if (declared > MAX_MANIFEST_BYTES) throw new Error("Manifest exceeds 32 KiB");
   if (!request.body) throw new Error("Manifest body is required");
