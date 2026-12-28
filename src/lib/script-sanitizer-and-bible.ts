@@ -1549,10 +1549,10 @@ export function syncNarrationColorCuesToVisualPrompt(
  */
 function stripUncontrolledArtMediumTerms(raw: string): string {
   return String(raw || '')
-    .replace(/\\b(?:photorealistic|photoreal|live[\\s-]?action|film[\\s-]?photography|35mm|2d|3d|cgi|computer[\\s-]?generated|cartoon(?:ish)?|anime|manga|illustrat(?:ed|ion)|hand[\\s-]?drawn|watercolor|gouache|oil[\\s-]?paint(?:ing)?|painterly|claymation|stop[\\s-]?motion|low[\\s-]?poly|sims|plastic[\\s-]?skin)\\b/gi, ' ')
-    .replace(/\\s+/g, ' ')
-    .replace(/\\s+([,.;])/g, '$1')
-    .replace(/[,;\\s]+/g, ' ')
+    .replace(/\b(?:photorealistic|photoreal|live[\s-]?action|film[\s-]?photography|35mm|2d|3d|cgi|computer[\s-]?generated|cartoon(?:ish)?|anime|manga|illustrat(?:ed|ion)|hand[\s-]?drawn|watercolor|gouache|oil[\s-]?paint(?:ing)?|painterly|claymation|stop[\s-]?motion|low[\s-]?poly|sims|plastic[\s-]?skin)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;])/g, '$1')
+    .replace(/[,;\s]+/g, ' ')
     .trim();
 }
 
