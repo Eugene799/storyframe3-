@@ -1280,7 +1280,7 @@ export async function generateSceneImageAsset(params: {
 
       if (ctx.provider.id === 'leonardo_ai') {
         if (!cfg.leonardo.configured || !cfg.leonardo.apiKey) return null;
-        for (let leoAttempt = 0; leoAttempt < 2; leoAttempt++) {
+        for (let leoAttempt = 0; leoAttempt < 3; leoAttempt++) {
           const leoUrl = await tryLeonardoImageCandidate({
             apiKey: cfg.leonardo.apiKey,
             prompt: leoAttempt === 0 ? concisePrompt : simplifiedRetryPrompt,
@@ -1289,7 +1289,7 @@ export async function generateSceneImageAsset(params: {
             excludeSet,
             seed: randomSeed + leoAttempt,
           });
-          if (!leoUrl) break;
+          if (!leoUrl) continue;
           const qa = await runQaGateOnRemoteOrDataVisual({
             sourceUrl: leoUrl,
             targetAspectRatio: validRatio,
