@@ -245,10 +245,10 @@ export function getProviderAuditReport(): ProviderStatus[] {
       ],
       activeModelOrEndpoint: cfg.cloudflare.workersAiConfigured
         ? cfg.cloudflare.imageModel
-        : 'Fallback -> Leonardo AI / Pexels Photos',
+        : 'Fallback -> Leonardo AI',
       blockerReason: cfg.cloudflare.workersAiConfigured
         ? undefined
-        : 'CF_WORKER_AI_API_KEY or CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID not set; falling back to Leonardo AI / Pexels.',
+        : 'CF_WORKER_AI_API_KEY or CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID not set; falling back to Leonardo AI.',
     },
     {
       id: 'everypixel_video',
@@ -315,8 +315,8 @@ export function getProviderAuditReport(): ProviderStatus[] {
       status: cfg.leonardo.configured ? 'ACTIVE' : 'FALLBACK_READY',
       envKeys: ['LEONARDO_API_KEY'],
       capabilities: ['Character Reference Sheets', 'Concept Art', 'Scene Storyboard Frames', 'Motion SVD Source Frames'],
-      activeModelOrEndpoint: cfg.leonardo.configured ? 'Leonardo Phoenix 1.0' : 'Fallback -> Cloudflare Workers AI / Pexels',
-      blockerReason: cfg.leonardo.configured ? undefined : 'LEONARDO_API_KEY not set; routed to Cloudflare Workers AI / Pexels.',
+      activeModelOrEndpoint: cfg.leonardo.configured ? 'Leonardo Phoenix 1.0' : 'Fallback -> Cloudflare Workers AI',
+      blockerReason: cfg.leonardo.configured ? undefined : 'LEONARDO_API_KEY not set; routed to Cloudflare Workers AI.',
     },
     {
       id: 'elevenlabs',
