@@ -321,10 +321,10 @@ export function classifyPromptGenreAndMediaStrategy(params: {
     mode = 'documentary_explainer';
   } else if (hasExplicitFictionIntent && !hasExplicitNonFictionIntent) {
     mode = 'narrative_fiction';
-  } else if (isDocExplainer) {
-    mode = 'documentary_explainer';
   } else if (hasExplicitNonFictionIntent) {
     mode = 'cinematic_essay';
+  } else if (isDocExplainer) {
+    mode = 'documentary_explainer';
   } else if (isNarrativeFiction) {
     mode = 'narrative_fiction';
   } else {
