@@ -9,14 +9,14 @@ This is an isolated infrastructure proof of concept. It is not connected to the 
 - The container downloads one short-lived HTTPS source asset from an allowlisted Cloudflare R2 host.
 - FFmpeg creates H.264 High Profile, Level 4.1, 30fps output and AAC 48kHz audio when the source has audio.
 - FFprobe verifies the output before it is accepted.
-- The Worker streams the resulting MP4 into R2 and returns its actual object key, ETag, and byte size.
+- The Worker streams the resulting MP4 into the existing R2 bucket `story-frames` and returns its actual object key, ETag, and byte size.
 
 The first milestone handles one source clip, not a complete multi-scene StoryFrame master.
 
 ## Prerequisites
 
-- Cloudflare Workers Paid; Containers are not available on the Workers Free plan.
-- An R2 bucket named storyframe-render-output, or change the bucket_name in wrangler.jsonc.
+- Cloudflare Workers Paid with Containers enabled.
+- The existing R2 bucket `story-frames` (already provisioned).
 - Docker running locally for the first container image build.
 - A current Node.js version supported by Wrangler.
 
@@ -30,13 +30,13 @@ From this directory:
 
 Use a long random secret dedicated to this proof of concept. Never reuse Firebase, R2, Deepgram, or application secrets. Do not commit secrets.
 
-Check the Worker /health endpoint, then submit a short-lived signed HTTPS URL for a small MP4 stored in the configured R2 account. The URL hostname must end in r2.cloudflarestorage.com unless you intentionally configure a different trusted suffix in ALLOWED_SOURCE_HOST_SUFFIXES.
+Check the Worker `/health` endpoint, then submit a short-lived signed HTTPS URL for a small MP4 stored in the configured R2 account. The URL hostname must end in `r2.cloudflarestorage.com` unless you intentionally configure a different trusted suffix in `ALLOWED_SOURCE_HOST_SUFFIXES`.
 
 Example request body:
 
     {"projectId":"poc-project","jobId":"smoke-001","sourceUrl":"https://<account>.r2.cloudflarestorage.com/<bucket>/<object>?<signed-query>"}
 
-Send it to /render with Authorization: Bearer <RENDERER_SHARED_SECRET> and Content-Type: application/json.
+Send it to `/render` with `Authorization: Bearer <RENDERER_SHARED_SECRET>` and `Content-Type: application/json`.
 
 The response contains an R2 object key, ETag, and verified byte size. It does not return a public URL. StoryFrame can use its existing R2 S3 client to create a short-lived download URL after the object key is persisted.
 
