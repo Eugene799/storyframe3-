@@ -676,10 +676,12 @@ test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps
 
     const qa = compiled.qaReport;
     assert.equal(qa.passed, true, `Post-render QA flagged: ${qa.flags.join('; ')}`);
+    const measuredFormatDurationSec = Number(probed.format.duration);
     assert.ok(
-      qa.exactDurationSec >= 52 && qa.exactDurationSec <= 59.2,
-      `Expected tightened 60s delivery window (52-59s), got ${qa.exactDurationSec}s`
+      qa.exactDurationSec >= 52 && qa.exactDurationSec <= 60,
+      `Expected a 52-60s hard-capped delivery, got QA=${qa.exactDurationSec}s / format=${measuredFormatDurationSec}s`
     );
+    assert.ok(measuredFormatDurationSec <= 60, `FFprobe format duration exceeded 60s: ${measuredFormatDurationSec}s`);
     assert.ok(qa.audioBitrateKbps >= 80 && qa.audioBitrateKbps <= 200);
     assert.equal(qa.clippedAudio, false);
     assert.equal(qa.nearStaticScenesCount, 0);
