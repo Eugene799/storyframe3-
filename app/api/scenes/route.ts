@@ -12,9 +12,9 @@ import {
 } from '@/src/lib/credit-ledger.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
-import { scenes, agentRuns, projects } from '@/src/db/schema.ts';
+import { scenes, agentRuns, projects, assets } from '@/src/db/schema.ts';
 import { createProjectVersionSnapshot } from '@/src/lib/project-versions.ts';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
 import {
   generateSceneImageAsset,
@@ -24,6 +24,7 @@ import {
 import { persistSceneImageToR2 } from '@/src/lib/crypto-and-storage.ts';
 import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
 import { normalizeSceneAudioControl } from '@/src/lib/production-presets.ts';
+import { classifyPromptGenreAndMediaStrategy } from '@/src/lib/script-sanitizer-and-bible.ts';
 
 export async function PATCH(req: NextRequest) {
   try {
@@ -58,6 +59,35 @@ export async function PATCH(req: NextRequest) {
     if (!(await verifyProjectOwnership(existingScene.projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to modify this scene.');
     }
+
+    const [parentProject] = await db
+      .select({
+        qualityTier: projects.qualityTier,
+        title: projects.title,
+        description: projects.description,
+        visualStyle: projects.visualStyle,
+        aspectRatio: projects.aspectRatio,
+      })
+      .from(projects)
+      .where(eq(projects.id, existingScene.projectId))
+      .limit(1);
+    const [firstProjectImage] = await db
+      .select({ providerName: assets.providerName })
+      .from(assets)
+      .where(and(eq(assets.projectId, existingScene.projectId), eq(assets.assetType, 'image')))
+      .orderBy(asc(assets.createdAt))
+      .limit(1);
+    const projectMediaStrategy = classifyPromptGenreAndMediaStrategy({
+      prompt: parentProject?.description || existingScene.imagePrompt || '',
+      title: parentProject?.title || existingScene.title,
+      visualStyle: parentProject?.visualStyle,
+    }).media_strategy;
+    const lockedImageProvider =
+      projectMediaStrategy === 'stock_only'
+        ? 'pexels_photo'
+        : firstProjectImage?.providerName === 'leonardo_ai'
+          ? 'leonardo_ai'
+          : 'cloudflare_workers_ai';
 
     if (action === 'split_scene') {
       const halfDur = Math.max(3, Math.floor(existingScene.durationSec / 2));
@@ -136,6 +166,9 @@ export async function PATCH(req: NextRequest) {
           const imgRes = await generateSceneImageAsset({
             prompt: `${basePrompt}, ${angleHint}`,
             aspectRatio,
+            mediaStrategy: projectMediaStrategy,
+            preferredImageProvider: lockedImageProvider,
+            forceAiGeneration: projectMediaStrategy === 'ai_only',
             fallbackIndex: existingScene.sceneNumber + idx + 1,
             seed,
             excludeUrls: excludeList,
@@ -178,11 +211,6 @@ export async function PATCH(req: NextRequest) {
         windowMs: 60_000,
         label: 'scene regeneration',
       });
-
-      const [parentProject] = await db
-        .select({ qualityTier: projects.qualityTier })
-        .from(projects)
-        .where(eq(projects.id, existingScene.projectId));
 
       const creditsRequired = estimateOperationCreditCost({
         operation: 'regenerate_scene',
@@ -250,6 +278,9 @@ export async function PATCH(req: NextRequest) {
             generateSceneImageAsset({
               prompt: body.imagePrompt || existingScene.imagePrompt,
               aspectRatio,
+              mediaStrategy: projectMediaStrategy,
+              preferredImageProvider: lockedImageProvider,
+              forceAiGeneration: projectMediaStrategy === 'ai_only',
               fallbackIndex: existingScene.sceneNumber + (existingScene.retryCount || 0) + 1,
               seed: regenSeed,
               excludeUrls: existingScene.imageUrl ? [existingScene.imageUrl] : [],
@@ -259,6 +290,8 @@ export async function PATCH(req: NextRequest) {
                   prompt: body.videoPrompt || existingScene.videoPrompt,
                   aspectRatio,
                   durationSec: roundedSceneDur,
+                  mediaStrategy: projectMediaStrategy,
+                  preferredVideoProvider: projectMediaStrategy === 'ai_only' ? 'ffmpeg_motion' : 'pexels_video',
                 })
               : Promise.resolve(null),
           ]);
