@@ -1393,6 +1393,13 @@ test('10. Character Cast Cards, Next Episode chaining, Channel Presets, Retentio
 
 
 test('E2E A. Devotional essay stays stock-only with no invented lead or top keyword banners', async () => {
+  const devotionalClassification = classifyPromptGenreAndMediaStrategy({
+    title: 'A Devotional Reflection on Patience',
+    prompt: 'Create a grounded real-world devotional essay about patience, prayer, and finding steadiness during ordinary daily life. Use authentic live-action nature, community, and everyday-life footage; do not invent a fictional protagonist.',
+    visualStyle: 'cinematic live-action film photography',
+  });
+  assert.equal(devotionalClassification.mode, 'cinematic_essay');
+  assert.equal(devotionalClassification.media_strategy, 'stock_only');
   const result = await runOrchestrationReasoning({
     title: 'A Devotional Reflection on Patience',
     prompt: 'Create a grounded real-world devotional essay about patience, prayer, and finding steadiness during ordinary daily life. Use authentic live-action nature, community, and everyday-life footage; do not invent a fictional protagonist.',
