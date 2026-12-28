@@ -2295,7 +2295,56 @@ function synthesizeHarmonicVoiceWavDataUrl(durationSec: number): string {
 }
 
 /**
- * Agent 7 — Voiceover and Narration Generation via ElevenLabs (`ELEVENLABS_API_KEY`, `eleven_multilingual_v2`),
+ * Deepgram Aura REST limits each request to 2,000 characters. Split at sentence
+ * boundaries where possible and preserve exact chunk order for audio concatenation.
+ */
+function splitDeepgramTtsText(text: string, maxChars = 1900): string[] {
+  const remaining = text.trim();
+  if (!remaining) return [];
+  const chunks: string[] = [];
+  let rest = remaining;
+  while (rest.length > maxChars) {
+    const window = rest.slice(0, maxChars + 1);
+    let splitAt = Math.max(
+      window.lastIndexOf('. '),
+      window.lastIndexOf('! '),
+      window.lastIndexOf('? '),
+      window.lastIndexOf('; '),
+      window.lastIndexOf(', ')
+    );
+    if (splitAt < Math.floor(maxChars * 0.55)) {
+      splitAt = window.lastIndexOf(' ');
+    }
+    if (splitAt <= 0) splitAt = maxChars;
+    const chunk = rest.slice(0, splitAt).trim();
+    if (!chunk) throw new Error('Deepgram TTS could not split narration into safe request sizes.');
+    chunks.push(chunk);
+    rest = rest.slice(splitAt).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
+}
+
+function deepgramAuraModelForVoice(voiceName?: string): string {
+  const map: Record<string, string> = {
+    Kore: 'aura-2-thalia-en',
+    Rachel: 'aura-2-thalia-en',
+    Bella: 'aura-2-asteria-en',
+    Zephyr: 'aura-2-luna-en',
+    Puck: 'aura-2-orion-en',
+    Josh: 'aura-2-orion-en',
+    Charon: 'aura-2-hermes-en',
+    Adam: 'aura-2-hermes-en',
+    Fenrir: 'aura-2-zeus-en',
+    Arnold: 'aura-2-zeus-en',
+  };
+  return map[voiceName || ''] || 'aura-2-thalia-en';
+}
+
+/**
+ * Agent 7 — Voiceover and Narration Generation via ElevenLabs with Deepgram Aura-2
+ * as a real spoken-audio failover. Stage directions are removed before either provider.
+ (`ELEVENLABS_API_KEY`, `eleven_multilingual_v2`),
  * protected by deterministic pre-TTS sanitization so ZERO stage directions or audio cues ever enter TTS.
  */
 export async function generateVoiceoverNarration(params: {
@@ -2344,6 +2393,56 @@ export async function generateVoiceoverNarration(params: {
       inputChars: sanitizedText.length,
     },
     async (ctx) => {
+      if (ctx.provider.id === 'deepgram_tts') {
+        if (!cfg.deepgram.configured || !cfg.deepgram.apiKey) return null;
+        const model = deepgramAuraModelForVoice(params.voiceName);
+        const chunks = splitDeepgramTtsText(sanitizedText);
+        if (!chunks.length) return null;
+        const audioParts: Buffer[] = [];
+        for (const chunk of chunks) {
+          const url = new URL('https://api.deepgram.com/v1/speak');
+          url.searchParams.set('model', model);
+          url.searchParams.set('encoding', 'mp3');
+          const res = await fetch(url.toString(), {
+            method: 'POST',
+            headers: {
+              Authorization: `Token ${cfg.deepgram.apiKey.trim()}`,
+              'Content-Type': 'application/json',
+              Accept: 'audio/mpeg',
+            },
+            body: JSON.stringify({ text: chunk }),
+            signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 20000)),
+          });
+          if (res.status === 429 || res.status >= 500) {
+            throw new ProviderInvocationError(`Deepgram TTS HTTP ${res.status}`, {
+              statusCode: res.status,
+              retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after')),
+              retryable: true,
+            });
+          }
+          if (!res.ok) {
+            throw new ProviderInvocationError(`Deepgram TTS HTTP ${res.status}`, {
+              statusCode: res.status,
+              retryable: res.status >= 500,
+            });
+          }
+          const audio = Buffer.from(await res.arrayBuffer());
+          if (audio.byteLength < 128 || !String(res.headers.get('content-type') || '').toLowerCase().includes('audio')) {
+            throw new ProviderInvocationError('Deepgram TTS returned an empty or non-audio response.', {
+              retryable: true,
+            });
+          }
+          audioParts.push(audio);
+        }
+        const audioBuffer = Buffer.concat(audioParts);
+        return {
+          audioDataUrl: `data:audio/mpeg;base64,${audioBuffer.toString('base64')}`,
+          sanitizedText,
+          estimatedSpokenDurationSec: fallbackDurationSec,
+          modelUsed: model,
+        };
+      }
+
       if (ctx.provider.id === 'elevenlabs') {
         if (!cfg.elevenlabs.configured || !cfg.elevenlabs.apiKey) return null;
         const voiceId =
@@ -2390,13 +2489,16 @@ export async function generateVoiceoverNarration(params: {
         return null;
       }
 
-      return {
-        audioDataUrl: synthesizeHarmonicVoiceWavDataUrl(fallbackDurationSec),
+      if (ctx.provider.id === 'storyframe_dsp_fallback') {
+        return {
+          audioDataUrl: synthesizeHarmonicVoiceWavDataUrl(fallbackDurationSec),
         sanitizedText,
         estimatedSpokenDurationSec: fallbackDurationSec,
         modelUsed: 'synthetic-harmonic-wav',
-        isSyntheticFallback: true,
-      };
+          isSyntheticFallback: true,
+        };
+      }
+      return null;
     }
   );
 
