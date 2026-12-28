@@ -645,15 +645,10 @@ function assTime(sec: number): string {
 export function buildHookOverlayEvents(
   _width: number,
   _height: number,
-  segments: TimelineSubtitleSegment[]
+  _segments: TimelineSubtitleSegment[]
 ): string[] {
-  return segments.flatMap((seg) => {
-    const text = (seg.textOverlay || '').replace(/[{}\\\r\n]+/g, ' ').trim().toUpperCase();
-    // "BEAT 07" is a placeholder label, not viewer-facing copy.
-    if (!text || /^BEAT \d+$/.test(text)) return [];
-    const end = seg.sceneStartSec + Math.min(2.5, seg.sceneDurationSec - 0.1);
-    return [`Dialogue: 1,${assTime(seg.sceneStartSec)},${assTime(end)},Hook,,0,0,0,,{\\fad(80,120)}${text}`];
-  });
+  // Editorial keyword banners are disabled by default. Keep only bottom-safe subtitles.
+  return [];
 }
 
 function escapeFFmpegFilterPath(filePath: string): string {
