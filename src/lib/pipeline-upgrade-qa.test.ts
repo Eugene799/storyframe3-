@@ -151,6 +151,7 @@ test('1b. generateVoiceoverNarration rejects cue-only input and strips audio_cue
       voice.sanitizedText,
       'Deep focus happens when only your desk lamp stays lit.'
     );
+    assert.equal(voice.isSyntheticFallback, true, 'Offline tone output must never masquerade as spoken narration.');
     const measured = await measureAudioDataUriDurationSec(voice.audioDataUrl, 3);
     assert.ok(measured >= 1.5, `Expected valid WAV audio duration >= 1.5s, got ${measured}`);
   } finally {
