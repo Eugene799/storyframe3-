@@ -309,25 +309,12 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   llmMediaStrategy?: string | null;
 }): GenreAndMediaStrategy {
   const combined = `${params.prompt || ''} ${params.title || ''} ${params.visualStyle || ''}`.trim();
-  const validModes: PlannerGenreMode[] = [
-    'narrative_fiction',
-    'stylized_animation',
-    'documentary_explainer',
-    'cinematic_essay',
-  ];
   const isStylizedAnim = STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined);
   const isNarrativeFiction = NARRATIVE_FICTION_GENRE_REGEX.test(combined);
   const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(combined);
-  let mode: PlannerGenreMode;
-  const normalizedLlmMode = String(params.llmMode || '').trim().toLowerCase() as PlannerGenreMode;
 
-  if (validModes.includes(normalizedLlmMode)) {
-    mode = normalizedLlmMode;
-    // Safety override: explicit stylized animation keywords in user prompt cannot be downgraded to documentary stock
-    if (isStylizedAnim && (mode === 'documentary_explainer' || mode === 'cinematic_essay')) {
-      mode = 'stylized_animation';
-    }
-  } else if (isStylizedAnim) {
+  let mode: PlannerGenreMode;
+  if (isStylizedAnim) {
     mode = 'stylized_animation';
   } else if (isNarrativeFiction && !isDocExplainer) {
     mode = 'narrative_fiction';
