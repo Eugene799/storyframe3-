@@ -1920,6 +1920,7 @@ export default function StoryFrameStudio() {
                     key={sub.id}
                     type="button"
                     onClick={() => setActiveTab(sub.id)}
+                    aria-pressed={activeTab === sub.id}
                     className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       activeTab === sub.id
                         ? 'bg-amber-500 text-slate-950 font-semibold'
@@ -1979,6 +1980,7 @@ export default function StoryFrameStudio() {
                   key={sub.id}
                   type="button"
                   onClick={() => setActiveTab(sub.id)}
+                  aria-pressed={activeTab === sub.id}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === sub.id
                       ? 'bg-amber-500 text-slate-950 font-semibold'
@@ -2003,6 +2005,7 @@ export default function StoryFrameStudio() {
                   key={sub.id}
                   type="button"
                   onClick={() => setActiveTab(sub.id)}
+                  aria-pressed={activeTab === sub.id}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === sub.id
                       ? 'bg-amber-500 text-slate-950 font-semibold'
@@ -2933,8 +2936,8 @@ export default function StoryFrameStudio() {
                 </h1>
                 <p className="text-xs text-slate-400 mt-1">
                   Synthesize character concepts, storyboard frames, and thumbnails for free via
-                  Cloudflare Workers AI (FLUX.1-schnell), with Leonardo AI &amp; Pexels
-                  fallback, stored directly in the R2 Asset Library.
+                  Cloudflare Workers AI (FLUX.1-schnell), with Leonardo AI fallback,
+                  stored directly in the R2 Asset Library. Stock video is used for motion footage.
                 </p>
               </div>
 
