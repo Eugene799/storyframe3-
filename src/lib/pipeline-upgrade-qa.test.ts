@@ -1423,6 +1423,17 @@ test('E2E A. Devotional essay stays stock-only with no invented lead or top keyw
   assert.ok(scenes.filter((scene) => scene.shot_type === 'establishing' || scene.shot_type === 'detail_insert').length >= 3);
   assert.ok(scenes.every((scene) => !scene.textOverlay), 'No forehead-covering keyword overlays should be generated.');
   assert.ok(scenes.every((scene) => !scene.entities_in_shot?.length || scene.entities_in_shot.every((name) => bible.entities.some((entity) => entity.name === name))));
+  const routing = planSmartMixedVideoScenes({
+    sceneCount: scenes.length,
+    prompt: 'Create a grounded real-world devotional essay about patience, prayer, and ordinary daily life; do not invent a fictional protagonist.',
+    title: 'A Devotional Reflection on Patience',
+    visualStyle: 'cinematic live-action film photography',
+    available: { cloudflareAi: true, leonardo: true, pexels: true, videogen: true, everypixel: true },
+  });
+  assert.equal(routing.mediaStrategy, 'stock_only');
+  assert.equal(routing.lockedImageEngine, 'pexels_photo');
+  assert.equal(routing.failoverImageEngines.length, 0);
+  assert.equal(routing.imageProviderCounts.pexels_photo, scenes.length);
 });
 
 
@@ -1463,6 +1474,9 @@ test('E2E B. Narrative fiction stays AI-only with one locked style, safe portrai
   const routing = planSmartMixedVideoScenes({
     sceneCount: scenes.length,
     mediaStrategy: bible.media_strategy,
+    prompt,
+    title: 'Signal Beneath Europa',
+    visualStyle: 'cinematic 3D animated film',
     available: { cloudflareAi: true, leonardo: true, pexels: true, videogen: true, everypixel: true },
   });
   assert.equal(routing.lockedImageEngine, 'cloudflare_workers_ai');
