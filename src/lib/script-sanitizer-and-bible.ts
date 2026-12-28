@@ -2215,9 +2215,8 @@ export function buildGlobalStyleBible(params: {
     time_of_day: timeOfDay,
     palette: (llm.palette || '').trim() || defaultPalette,
     setting_world: (llm.setting_world || '').trim() || defaultSettingWorld,
-    camera_style: styleLock.is_stylized_fiction
-      ? styleLock.canonical_visual_style
-      : (llm.camera_style || '').trim() || defaultCameraStyle,
+    // The canonical style is immutable across scenes; LLM-proposed per-project style drift is ignored.
+    camera_style: styleLock.canonical_visual_style,
     negative_rules: (llm.negative_rules || '').trim() || defaultNegativeRules,
     is_dark_night_mood: resolvedDark,
     is_stylized_fiction: styleLock.is_stylized_fiction,
