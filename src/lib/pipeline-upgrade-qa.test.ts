@@ -204,6 +204,7 @@ test('2 & 3. Orchestration enforces Global Visual Bible, complete sentences, zer
   );
   assert.equal(wordBudget.minDurationSec, 52.2);
   assert.equal(wordBudget.maxDurationSec, 59);
+  assert.ok(calculateTargetWordRange(300, 50).maxTotalWords > 135, 'Long-form scripts must retain duration-scaled word budgets.');
 
   const totalSpokenWords = scenes.reduce(
     (sum, s) => sum + s.narration.split(/\s+/).filter(Boolean).length,
