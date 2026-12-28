@@ -1265,13 +1265,12 @@ export async function generateSceneImageAsset(params: {
         return null;
       }
 
-      return {
-        imageUrl: getStudioReferenceImage(sceneIdx, validRatio),
-        providerUsed: 'studio_vault_fallback',
-        modelUsed: 'curated-reference-frame',
-        isFallback: true,
-        qaNotes: 'Curated studio vault still selected for clean Ken Burns motion.',
-      };
+      // Never silently substitute an unrelated studio reference for a requested scene.
+      // A missing scene-specific visual is a production blocker, not a successful fallback.
+      throw new ProviderInvocationError(
+        'No scene-relevant image provider succeeded; refusing to render an unrelated generic fallback image.',
+        { retryable: false }
+      );
     }
   );
 
