@@ -2401,6 +2401,7 @@ export async function generateVoiceoverNarration(params: {
           const url = new URL('https://api.deepgram.com/v1/speak');
           url.searchParams.set('model', model);
           url.searchParams.set('encoding', 'mp3');
+          url.searchParams.set('container', 'none');
           const res = await fetch(url.toString(), {
             method: 'POST',
             headers: {
