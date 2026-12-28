@@ -1158,7 +1158,7 @@ export async function compileRealMp4MasterFromScenes(params: {
       : 0;
     const maximumOutputDurationSec = targetDurationSec
       ? targetDurationSec <= 60
-        ? Math.min(59, Number((targetDurationSec * 0.99).toFixed(3)))
+        ? Math.min(58.9, Number((targetDurationSec * 0.99).toFixed(3)))
         : Number((targetDurationSec * 1.05).toFixed(3))
       : 59;
     const minimumRuntimePaddingSec = Math.max(0, Number((minimumOutputDurationSec - masterDurationSec).toFixed(3)));
