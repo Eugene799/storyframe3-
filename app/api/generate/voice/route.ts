@@ -107,6 +107,28 @@ export async function POST(req: NextRequest) {
         durationSec: requestedDurationSec,
       });
 
+      // A harmonic placeholder is playable audio, but it is not spoken narration.
+      // Never attach it to a scene or report it as a successful voice generation.
+      if (result.isSyntheticFallback) {
+        await refundCreditsOnFailure({
+          userUid: decoded.uid,
+          creditsToRefund: ledger.creditsDeducted,
+          operationType: 'generate_voice',
+          projectId: verifiedProjectId,
+          reason: 'No speech synthesis provider returned spoken audio; synthetic tone fallback was rejected.',
+        });
+        return NextResponse.json(
+          {
+            error: 'No speech synthesis provider succeeded. No placeholder audio was saved and your credits were refunded.',
+            providerUsed: result.providerUsed,
+            modelUsed: result.modelUsed,
+            isSyntheticFallback: true,
+            creditsRefunded: ledger.creditsDeducted,
+          },
+          { status: 503 }
+        );
+      }
+
       const measuredDurationSec = await measureAudioDataUriDurationSec(
         result.audioDataUrl,
         result.estimatedSpokenDurationSec || requestedDurationSec
@@ -192,7 +214,7 @@ export async function POST(req: NextRequest) {
         taskType: 'speech',
         modelName: result.modelUsed,
         unitsConsumed: text.length,
-        costUsd: 0.015,
+        costUsd: result.providerUsed === 'deepgram_tts' ? 0.008 : 0.015,
         latencyMs: result.latencyMs,
         success: true,
       });
