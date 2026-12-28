@@ -936,7 +936,7 @@ test('stage failure marks job and project failed, refunds queued credits once, a
     .update(schema.scenes)
     .set({
       imageUrl: '/assets/images/scene_fixed.jpg',
-      captionCuesJson: [{ index: 1, text: 'Fixed caption', startSec: 0, endSec: 1 }],
+      captionCuesJson: [{ index: 1, text: firstScene.narrationText, startSec: 0, endSec: 1 }],
     })
     .where(eq(schema.scenes.id, firstScene.id));
   const retriedSuccess = await pipeline.retryProductionStage({
@@ -1133,7 +1133,7 @@ test('quality gate fails quality_assurance and blocks rendering and publishing u
     .update(schema.scenes)
     .set({
       imageUrl: '/assets/images/scene_fixed.jpg',
-      captionCuesJson: [{ index: 1, text: 'Fixed caption', startSec: 0, endSec: 1 }],
+      captionCuesJson: [{ index: 1, text: firstScene.narrationText, startSec: 0, endSec: 1 }],
     })
     .where(eq(schema.scenes.id, firstScene.id));
 
