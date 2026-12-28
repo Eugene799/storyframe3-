@@ -199,23 +199,25 @@ function readStudioTabFromUrl(): StudioTab {
 
 export default function StoryFrameStudio() {
   const [activeTab, setActiveTab] = useState<StudioTab>(readStudioTabFromUrl);
-  const handlingBrowserNavigation = useRef(false);
   useEffect(() => {
-    const syncFromBrowserHistory = () => {
-      handlingBrowserNavigation.current = true;
-      setActiveTab(readStudioTabFromUrl());
-    };
+    const syncFromBrowserHistory = () => setActiveTab(readStudioTabFromUrl());
     window.addEventListener('popstate', syncFromBrowserHistory);
     return () => window.removeEventListener('popstate', syncFromBrowserHistory);
   }, []);
 
   useEffect(() => {
-    if (handlingBrowserNavigation.current) {
-      handlingBrowserNavigation.current = false;
+    const url = new URL(window.location.href);
+    const urlTab = url.searchParams.get('tab');
+    const normalizedUrlTab = STUDIO_TABS.includes(urlTab as StudioTab)
+      ? (urlTab as StudioTab)
+      : 'dashboard';
+    if (normalizedUrlTab === activeTab) {
+      if (urlTab !== activeTab && urlTab !== null) {
+        url.searchParams.set('tab', activeTab);
+        window.history.replaceState({ studioTab: activeTab }, '', url);
+      }
       return;
     }
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('tab') === activeTab) return;
     url.searchParams.set('tab', activeTab);
     window.history.pushState({ studioTab: activeTab }, '', url);
   }, [activeTab]);
