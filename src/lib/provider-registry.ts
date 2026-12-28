@@ -779,9 +779,9 @@ function logImageProviderDiagnostic(event: string, details: Record<string, unkno
 
 async function safeProviderErrorDetail(res: Response): Promise<string> {
   return (await res.text().catch(() => ''))
-    .replace(/Bearer\\s+[^\\s"']+/gi, 'Bearer [redacted]')
-    .replace(/(?:api[_ -]?key|token|secret)\\s*[:=]\\s*[^,\\s"']+/gi, '[credential redacted]')
-    .replace(/https?:\\/\\/[^\\s"']+/gi, '[url]')
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+    .replace(/(?:api[_ -]?key|token|secret)\s*[:=]\s*[^,\s"']+/gi, '[credential redacted]')
+    .replace(/https?:\/\/[^\s"']+/gi, '[url]')
     .slice(0, 220);
 }
 
