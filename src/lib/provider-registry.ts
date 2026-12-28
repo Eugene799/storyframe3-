@@ -1212,10 +1212,10 @@ export async function generateSceneImageAsset(params: {
       preferredProvider,
       excludeProviders: isStylizedStory
         ? preferredProvider === 'leonardo_ai'
-          ? ['pexels_photo', 'cloudflare_workers_ai', 'studio_vault']
-          : ['pexels_photo', 'leonardo_ai', 'studio_vault']
+          ? ['pexels_photo', 'cloudflare_workers_ai', 'studio_vault_fallback']
+          : ['pexels_photo', 'leonardo_ai', 'studio_vault_fallback']
         : params.mediaStrategy === 'stock_only'
-        ? ['cloudflare_workers_ai', 'leonardo_ai', 'studio_vault']
+        ? ['cloudflare_workers_ai', 'leonardo_ai', 'studio_vault_fallback']
         : undefined,
     },
     async (ctx) => {
