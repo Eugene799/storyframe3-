@@ -61,6 +61,31 @@ import {
 } from './unified-provider-registry.ts';
 
 const execFileAsync = promisify(execFile);
+export function getSafeAiImageDimensions(aspectRatio: string): { width: number; height: number } {
+  if (aspectRatio === '9:16') return { width: 768, height: 1024 };
+  if (aspectRatio === '1:1') return { width: 768, height: 768 };
+  return { width: 1024, height: 576 };
+}
+
+export function evaluateVisionQaResponse(raw: string): { passed: boolean; reason?: string } {
+  const jsonMatch = String(raw || '').match(/\\{[\\s\\S]*\\}/);
+  if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict; fail-closed.' };
+  let verdict: Record<string, unknown>;
+  try {
+    verdict = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+  } catch {
+    return { passed: false, reason: 'Vision QA returned malformed JSON; fail-closed.' };
+  }
+  const requiredFlags = ['stackedBodies', 'duplicateFigures', 'missingOrMeltedFaces', 'extremeBlur', 'styleShift', 'eraClash', 'collageGrid'];
+  if (!requiredFlags.every((key) => typeof verdict[key] === 'boolean')) {
+    return { passed: false, reason: 'Vision QA returned an incomplete verdict; fail-closed.' };
+  }
+  const failures = requiredFlags.filter((key) => verdict[key] === true);
+  return failures.length
+    ? { passed: false, reason: `Vision QA rejected image: ${failures.join(', ')}.` }
+    : { passed: true };
+}
+
 
 function removeInventedCharacterSentences(text: string, sourcePrompt: string): string {
   const allowedSource = sourcePrompt.toLowerCase();
@@ -838,19 +863,9 @@ async function checkImageWithVisionModel(params: {
     }
     const body = await response.json();
     const raw = String(body?.result?.response || body?.result?.description || '');
-    const jsonMatch = raw.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict; fail-closed.' };
-    const verdict = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
-    const requiredFlags = ['stackedBodies', 'duplicateFigures', 'missingOrMeltedFaces', 'extremeBlur', 'styleShift', 'eraClash', 'collageGrid'];
-    if (!requiredFlags.every((key) => typeof verdict[key] === 'boolean')) {
-      console.warn('[StoryFrame Vision QA] verdict=REJECT flags=INVALID_SCHEMA');
-      return { passed: false, reason: 'Vision QA returned an incomplete verdict; fail-closed.' };
-    }
-    const failures = requiredFlags.filter((key) => verdict[key] === true);
-    console.info(`[StoryFrame Vision QA] verdict=${failures.length ? 'REJECT' : 'PASS'} flags=${failures.join(',') || 'NONE'}`);
-    return failures.length
-      ? { passed: false, reason: `Vision QA rejected image: ${failures.join(', ')}.` }
-      : { passed: true };
+    const verdict = evaluateVisionQaResponse(raw);
+    console.info(`[StoryFrame Vision QA] verdict=${verdict.passed ? 'PASS' : 'REJECT'} reason=${verdict.reason || 'NONE'}`);
+    return verdict;
   } catch (error) {
     console.error('[StoryFrame Vision QA] failed closed:', error instanceof Error ? error.message : String(error));
     return { passed: false, reason: 'Vision QA execution failed; fail-closed.' };
@@ -1001,12 +1016,7 @@ async function tryLeonardoImageCandidate(params: {
   excludeSet: Set<string>;
   seed?: number;
 }): Promise<string | null> {
-  const dims =
-    params.aspectRatio === '9:16'
-      ? { width: 768, height: 1024 }
-      : params.aspectRatio === '1:1'
-      ? { width: 768, height: 768 }
-      : { width: 1024, height: 576 };
+  const dims = getSafeAiImageDimensions(params.aspectRatio);
 
   const createRes = await fetch('https://cloud.leonardo.ai/api/rest/v1/generations', {
     method: 'POST',
@@ -1086,6 +1096,7 @@ export async function generateSceneImageAsset(params: {
   const validRatio = ['1:1', '3:4', '4:3', '9:16', '16:9'].includes(params.aspectRatio)
     ? params.aspectRatio
     : '16:9';
+  const aiDims = getSafeAiImageDimensions(validRatio);
   const sceneIdx = Math.max(0, params.fallbackIndex ?? 0);
   const excludeSet = new Set((params.excludeUrls || []).filter(Boolean));
   const randomSeed =
@@ -1181,8 +1192,8 @@ export async function generateSceneImageAsset(params: {
               body: JSON.stringify({
                 prompt: promptForAttempt,
                 steps: 8,
-                width: 768,
-                height: 1024,
+                width: aiDims.width,
+                height: aiDims.height,
                 seed: randomSeed + attempt,
               }),
             }
@@ -1241,8 +1252,8 @@ export async function generateSceneImageAsset(params: {
                   negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
                   num_steps: 24,
                   guidance: 7.5,
-                  width: 768,
-                  height: 1024,
+                  width: aiDims.width,
+                  height: aiDims.height,
                   seed: randomSeed + 100,
                 }),
               }
