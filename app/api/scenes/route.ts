@@ -24,7 +24,7 @@ import {
 import { persistSceneImageToR2 } from '@/src/lib/crypto-and-storage.ts';
 import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
 import { normalizeSceneAudioControl } from '@/src/lib/production-presets.ts';
-import { classifyPromptGenreAndMediaStrategy } from '@/src/lib/script-sanitizer-and-bible.ts';
+import { classifyPromptGenreAndMediaStrategy, type StoryBible, type GlobalStyleBible } from '@/src/lib/script-sanitizer-and-bible.ts';
 
 export async function PATCH(req: NextRequest) {
   try {
@@ -67,6 +67,7 @@ export async function PATCH(req: NextRequest) {
         description: projects.description,
         visualStyle: projects.visualStyle,
         aspectRatio: projects.aspectRatio,
+        creativeBriefJson: projects.creativeBriefJson,
       })
       .from(projects)
       .where(eq(projects.id, existingScene.projectId))
@@ -82,6 +83,12 @@ export async function PATCH(req: NextRequest) {
       title: parentProject?.title || existingScene.title,
       visualStyle: parentProject?.visualStyle,
     }).media_strategy;
+    const savedBrief = parentProject?.creativeBriefJson as Record<string, unknown> | null;
+    const savedStoryBible = savedBrief?.storyBible as StoryBible | undefined;
+    const savedGlobalStyle = savedBrief?.globalStyle as GlobalStyleBible | undefined;
+    const isSavedEnvironmentShot = /no people|no human figures|unoccupied (?:landscape|architecture|environment)/i.test(
+      existingScene.imagePrompt || existingScene.visualDescription || ''
+    );
     const lockedImageProvider =
       projectMediaStrategy === 'stock_only'
         ? 'pexels_photo'
@@ -168,6 +175,10 @@ export async function PATCH(req: NextRequest) {
             aspectRatio,
             mediaStrategy: projectMediaStrategy,
             preferredImageProvider: lockedImageProvider,
+            storyBible: savedStoryBible,
+            globalStyle: savedGlobalStyle,
+            shotType: isSavedEnvironmentShot ? 'establishing' : undefined,
+            entitiesInShot: isSavedEnvironmentShot ? [] : undefined,
             forceAiGeneration: projectMediaStrategy === 'ai_only',
             fallbackIndex: existingScene.sceneNumber + idx + 1,
             seed,
@@ -280,6 +291,10 @@ export async function PATCH(req: NextRequest) {
               aspectRatio,
               mediaStrategy: projectMediaStrategy,
               preferredImageProvider: lockedImageProvider,
+              storyBible: savedStoryBible,
+              globalStyle: savedGlobalStyle,
+              shotType: isSavedEnvironmentShot ? 'establishing' : undefined,
+              entitiesInShot: isSavedEnvironmentShot ? [] : undefined,
               forceAiGeneration: projectMediaStrategy === 'ai_only',
               fallbackIndex: existingScene.sceneNumber + (existingScene.retryCount || 0) + 1,
               seed: regenSeed,
@@ -291,6 +306,8 @@ export async function PATCH(req: NextRequest) {
                   aspectRatio,
                   durationSec: roundedSceneDur,
                   mediaStrategy: projectMediaStrategy,
+                  storyBible: savedStoryBible,
+                  globalStyle: savedGlobalStyle,
                   preferredVideoProvider: projectMediaStrategy === 'ai_only' ? 'ffmpeg_motion' : 'pexels_video',
                 })
               : Promise.resolve(null),
