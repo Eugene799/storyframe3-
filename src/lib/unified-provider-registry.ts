@@ -737,7 +737,6 @@ export const UNIFIED_PROVIDER_SPECS: UnifiedProviderSpec[] = [
 
 // Alias profiles mapped back to canonical specs for transparency reporting
 const PROVIDER_ALIAS_MAP: Record<string, string> = {
-  pexels: 'pexels_photo',
   ffmpeg_motion: 'ffmpeg_motion_compiler',
   studio_vault: 'studio_vault_fallback',
   local_signed: 'local_signed_vault',
