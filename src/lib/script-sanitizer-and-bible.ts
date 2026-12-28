@@ -1161,34 +1161,21 @@ export function resolveCohesiveStoryVisualStyle(params: {
     };
   }
 
-  if (/\b(watercolor|gouache|storybook|2d|sketch|pencil|illustrated|illustration|picture book|hand[\s-]?drawn|anime|cel[\s-]?shaded)\b/i.test(lower)) {
-    const cleanStyle = stripCollageAndTextTriggers(params.visualStyle || '')
-      .split(/\s+/)
-      .slice(0, 8)
-      .join(' ');
+  if (/\b(3d|pixar|cgi|computer[\s-]?generated)\b/i.test(lower)) {
     return {
       is_stylized_fiction: true,
       canonical_visual_style:
-        cleanStyle ||
-        'cinematic storybook illustration, cohesive palette, soft atmospheric lighting',
-      medium_noun: 'illustration',
-    };
-  }
-
-  if (/\b(claymation|stop[\s-]?motion|paper[\s-]?cut|papercraft)\b/i.test(lower)) {
-    return {
-      is_stylized_fiction: true,
-      canonical_visual_style:
-        'tactile handcrafted miniature stop-motion film still, soft studio lighting, shallow depth of field',
+        'stylized 3D animated film still, consistent character design, cohesive materials, soft cinematic lighting',
       medium_noun: '3D animated film still',
     };
   }
 
+  // One stable 2D medium is the default for cartoons, watercolor, anime, and other stylized animation.
   return {
     is_stylized_fiction: true,
     canonical_visual_style:
-      'stylized 3D animated film still, soft cinematic lighting, clean depth of field',
-    medium_noun: '3D animated film still',
+      '2D hand-drawn illustration, consistent ink linework, cohesive color palette, soft atmospheric lighting',
+    medium_noun: 'illustration',
   };
 }
 
