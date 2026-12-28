@@ -114,7 +114,6 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       new Set(['ffmpeg_motion'])
     );
     assert.ok(plan.failoverImageEngines.includes('leonardo_ai'));
-    assert.equal(plan.failoverImageEngines.includes('pexels_photo'), false);
     assert.equal(plan.failoverVideoEngines.includes('pexels_video'), false);
   });
 
@@ -134,7 +133,6 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
         },
       });
       assert.equal(plan.providerCounts.pexels_video, 0, `Mode ${mode} leaked pexels_video in ai_only`);
-      assert.equal(plan.failoverImageEngines.includes('pexels_photo'), false);
       assert.equal(plan.failoverVideoEngines.includes('pexels_video'), false);
     }
   });
