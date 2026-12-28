@@ -95,3 +95,53 @@ test('invalid deep links normalize without swallowing the next navigation action
   await page.getByRole('button', { name: 'Publish & Analytics', exact: true }).click();
   await expect(page).toHaveURL(/[?&]tab=publishing_studio(?:&|$)/);
 });
+
+test('every grouped sub-navigation button opens its matching tab', async ({ page }) => {
+  await signIn(page);
+
+  const groups = [
+    {
+      sidebar: 'Scenes & Timeline',
+      tabs: [
+        ['Storyboard & Brief', 'storyboard_studio'],
+        ['Timeline Editor', 'video_editor'],
+        ['Image Studio', 'image_generator'],
+        ['Voiceover', 'ai_voice_studio'],
+        ['R2 Asset Vault', 'asset_library'],
+        ['Custom Pipeline Builder', 'create_video'],
+      ],
+    },
+    {
+      sidebar: 'Projects & Renders',
+      tabs: [
+        ['Saved Projects', 'video_projects'],
+        ['Rendering Queue & Checkpoints', 'rendering_queue'],
+      ],
+    },
+    {
+      sidebar: 'Publish & Analytics',
+      tabs: [
+        ['Multi-Platform Publisher', 'publishing_studio'],
+        ['Usage & Cost Analytics', 'analytics'],
+      ],
+    },
+    {
+      sidebar: 'Providers & Billing',
+      tabs: [
+        ['AI Providers & Limits', 'settings_providers'],
+        ['Plans & Studio Credits', 'billing'],
+      ],
+    },
+  ] as const;
+
+  for (const group of groups) {
+    await page.getByRole('button', { name: group.sidebar, exact: true }).click();
+    for (const [label, tab] of group.tabs) {
+      const subTab = page.getByRole('button', { name: label, exact: true });
+      await subTab.click();
+      await expect(page).toHaveURL(new RegExp(`[?&]tab=${tab}(?:&|$)`));
+      await expect(subTab).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('main').getByRole('heading').first()).toBeVisible();
+    }
+  }
+});
