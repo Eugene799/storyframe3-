@@ -1573,6 +1573,8 @@ async function handleAssetGeneration(ctx: StageContext): Promise<StageHandlerRes
             storyBible,
             mediaStrategy: storyBible.media_strategy,
             preferredImageProvider: smartMixPlan.lockedImageEngine,
+            shotType: scene.shot_type,
+            entitiesInShot: scene.entities_in_shot,
             aspectRatio: ctx.input.aspectRatio,
             fallbackIndex: scene.sceneNumber - 1,
             preferFastStock: forceAiScene
