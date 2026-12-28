@@ -386,12 +386,8 @@ export async function runOrchestrationReasoning(params: {
         cameraMovement,
         lightingNotes: mustMatchLighting,
         transitionType: String(sc.transitionType || 'Cross Dissolve'),
-        textOverlay: String(sc.textOverlay || '')
-          .split(/\s+/)
-          .filter(Boolean)
-          .slice(0, 4)
-          .join(' ')
-          .toUpperCase(),
+        // Keyword banners are disabled by default; bottom-safe burned subtitles remain authoritative.
+        textOverlay: '',
         requiresAiVisualMetaphor,
       };
     });
