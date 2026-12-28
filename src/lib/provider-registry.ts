@@ -555,16 +555,16 @@ export async function runOrchestrationReasoning(params: {
       `${heroName || 'The traveler'} faces the open beacon ahead, finally ready to cross the ridge.`,
     ];
     const documentaryNarrationTemplates = [
-      `${shortSubject} offers a useful lens on the choices people make every day.`,
-      'Its meaning becomes clearer when we look beyond the familiar first impression.',
-      'Small details reveal how this idea shapes ordinary moments and larger decisions.',
-      'The surrounding context matters as much as the central question itself.',
-      'Different experiences can help people understand the same lesson in new ways.',
-      'A thoughtful pause makes room for perspective rather than quick assumptions.',
-      'The strongest insight often appears where evidence and lived experience meet.',
-      'That perspective connects the subject to the world beyond this single moment.',
-      'It leaves a practical question worth carrying into the next day.',
-      'Consider what this means, and decide which lesson deserves your attention.',
+      `${shortSubject} offers a useful lens on the choices people make every day in ordinary life.`,
+      'Its meaning becomes clearer when we look carefully beyond the familiar first impression.',
+      'Small details reveal how this idea shapes ordinary moments and larger personal decisions.',
+      'The surrounding context matters as much as the central question itself in practice.',
+      'Different experiences can help people understand the same lesson in new ways together.',
+      'A thoughtful pause makes room for perspective rather than quick assumptions or reactions.',
+      'The strongest insight often appears where evidence and lived experience meet clearly.',
+      'That perspective connects the subject to the world beyond this single important moment.',
+      'It leaves a practical question worth carrying into the next day with care.',
+      'Consider what this means, and decide which lesson deserves your attention in practice.',
     ];
     const narrationTemplates = isFictionMode
       ? fictionNarrationTemplates
