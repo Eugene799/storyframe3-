@@ -2365,6 +2365,38 @@ export function calculateTargetWordRange(
   minDurationSec: number;
   maxDurationSec: number;
 } {
+  const safeDur = Math.max(15, targetDurationSec);
+  const safeScenes = Math.max(1, sceneCount);
+  const netPaddingSec = safeScenes * 0.35 - Math.max(0, safeScenes - 1) * 0.25;
+
+  if (safeDur <= 60) {
+    const scale = safeDur / 60;
+    const targetTotalWords = Math.round(125 * scale);
+    const minTotalWords = Math.round(115 * scale);
+    const maxTotalWords = Math.round(135 * scale);
+    return {
+      targetTotalWords,
+      minTotalWords,
+      maxTotalWords,
+      wordsPerScene: Math.max(6, Math.round(targetTotalWords / safeScenes)),
+      minDurationSec: Number((safeDur * 0.87).toFixed(1)),
+      maxDurationSec: Math.min(59, Number((safeDur * 0.99).toFixed(1))),
+    };
+  }
+
+  const activeSpeechSec = Math.max(8, safeDur * 0.96 - netPaddingSec);
+  const targetTotalWords = Math.max(24, Math.round(activeSpeechSec * 2.38));
+  const minTotalWords = Math.max(20, Math.round(targetTotalWords * 0.92));
+  const maxTotalWords = Math.round(targetTotalWords * 1.05);
+  return {
+    targetTotalWords,
+    minTotalWords,
+    maxTotalWords,
+    wordsPerScene: Math.max(6, Math.round(targetTotalWords / safeScenes)),
+    minDurationSec: Number((safeDur * 0.9).toFixed(1)),
+    maxDurationSec: Number((safeDur * 1.05).toFixed(1)),
+  };
+} {
   const safeDur = Math.max(15, Math.min(60, targetDurationSec));
   const safeScenes = Math.max(1, sceneCount);
   const scale = safeDur / 60;
