@@ -1,4 +1,4 @@
-import type { MediaStrategy } from './script-sanitizer-and-bible.ts';
+import { classifyPromptGenreAndMediaStrategy, type MediaStrategy } from './script-sanitizer-and-bible.ts';
 
 export type VideoRoutingMode =
   | 'smart_mix'
@@ -301,12 +301,20 @@ export function planSmartMixedVideoScenes(params: {
   qualityTier?: 'fast_preview' | 'standard' | 'high_quality';
   routingMode?: string;
   mediaStrategy?: MediaStrategy;
+  prompt?: string;
+  title?: string;
+  visualStyle?: string;
   available: AvailableVideoProviders;
   rotationSeed?: number;
 }): SmartMixedVideoPlan {
   const count = Math.max(1, Math.min(200, Math.round(params.sceneCount || 1)));
   const routingMode = normalizeVideoRoutingMode(params.routingMode);
-  const mediaStrategy: MediaStrategy = params.mediaStrategy === 'ai_only' ? 'ai_only' : 'stock_only';
+  const classifiedStrategy = params.mediaStrategy || classifyPromptGenreAndMediaStrategy({
+    prompt: params.prompt || '',
+    title: params.title,
+    visualStyle: params.visualStyle,
+  }).media_strategy;
+  const mediaStrategy: MediaStrategy = classifiedStrategy === 'ai_only' ? 'ai_only' : 'stock_only';
 
   const rawCap = Number(params.budgetCapUsd);
   const budgetCapUsd =
