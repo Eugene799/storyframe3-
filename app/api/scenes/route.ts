@@ -78,13 +78,16 @@ export async function PATCH(req: NextRequest) {
       .where(and(eq(assets.projectId, existingScene.projectId), eq(assets.assetType, 'image')))
       .orderBy(asc(assets.createdAt))
       .limit(1);
-    const projectMediaStrategy = classifyPromptGenreAndMediaStrategy({
+    const classifiedMediaStrategy = classifyPromptGenreAndMediaStrategy({
       prompt: parentProject?.description || existingScene.imagePrompt || '',
       title: parentProject?.title || existingScene.title,
       visualStyle: parentProject?.visualStyle,
     }).media_strategy;
     const savedBrief = parentProject?.creativeBriefJson as Record<string, unknown> | null;
     const savedStoryBible = savedBrief?.storyBible as StoryBible | undefined;
+    const projectMediaStrategy = savedStoryBible?.media_strategy === 'ai_only'
+      ? 'ai_only'
+      : classifiedMediaStrategy;
     const savedGlobalStyle = savedBrief?.globalStyle as GlobalStyleBible | undefined;
     const isSavedEnvironmentShot = /no people|no human figures|unoccupied (?:landscape|architecture|environment)/i.test(
       existingScene.imagePrompt || existingScene.visualDescription || ''
