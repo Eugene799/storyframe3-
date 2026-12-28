@@ -480,10 +480,22 @@ export class CloudflareR2StorageAdapter {
     const bufferBody =
       typeof params.body === 'string' ? Buffer.from(params.body, 'utf8') : params.body;
     const bucketName = this.getBucketName();
+    const isProductionVideo = process.env.NODE_ENV === 'production' && contentType.startsWith('video/');
+
+    // Render's local filesystem is ephemeral. Never report a production video as saved
+    // unless Cloudflare R2 is configured and the object is durably stored there.
+    const initialR2 = this.getOrCreateS3Client();
+    if (isProductionVideo && !initialR2) {
+      throw new R2StorageError(
+        'Durable video storage is unavailable: configure Cloudflare R2 before rendering.',
+        'R2_VIDEO_STORAGE_REQUIRED',
+        503
+      );
+    }
 
     let uploadedToR2 = false;
     let etag: string | undefined;
-    const r2 = this.getOrCreateS3Client();
+    const r2 = initialR2;
 
     if (r2) {
       try {
@@ -499,7 +511,7 @@ export class CloudflareR2StorageAdapter {
         uploadedToR2 = true;
         etag = res?.ETag;
       } catch (err) {
-        if (params.mirrorLocalOnR2Failure === false) {
+        if (params.mirrorLocalOnR2Failure === false || isProductionVideo) {
           throw new R2StorageError(
             `Cloudflare R2 upload failed: ${err instanceof Error ? err.message : String(err)}`,
             'R2_PUT_FAILED',
@@ -514,11 +526,26 @@ export class CloudflareR2StorageAdapter {
       await writeLocalVaultObject(objectKey, bufferBody, this.vaultRoot);
     }
 
+    if (isProductionVideo) {
+      const verified = await this.headObject(objectKey);
+      if (
+        !verified.exists ||
+        verified.source !== 'cloudflare_r2' ||
+        verified.sizeBytes !== bufferBody.byteLength
+      ) {
+        throw new R2StorageError(
+          'Cloudflare R2 video upload could not be verified after storage.',
+          'R2_VIDEO_UPLOAD_VERIFY_FAILED',
+          502
+        );
+      }
+    }
+
     const signed = await this.generateSignedUrl({
       objectKey,
       operation: 'get',
       contentType,
-      expiresInSec: params.expiresInSec,
+      expiresInSec: params.expiresInSec ?? (contentType.startsWith('video/') ? R2_MAX_SIGNED_TTL_SEC : undefined),
       forceLocalSigned: !uploadedToR2,
     });
 

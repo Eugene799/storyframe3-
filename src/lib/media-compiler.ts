@@ -850,7 +850,7 @@ export async function probeCompiledMp4(filePath: string): Promise<{
 }
 
 /**
- * Compiles a broadcast-grade H.264 High Profile (30 fps, CRF 21, +faststart) + 48kHz/160k AAC MP4 master
+ * Compiles a broadcast-grade H.264 High Profile (30 fps, CRF 18, +faststart) + 48kHz/160k AAC MP4 master
  * with audio-driven scene durations (+0.35s breathing room), 0.05s voice fades, visual QA gating,
  * 0.25s crossfades, ducked ambient music bed, consistent color grading, and burned-in 9:16 subtitles.
  */
@@ -1298,7 +1298,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         '-r',
         String(fps),
         '-crf',
-        '21',
+        '18',
         '-preset',
         preset,
         '-threads',
