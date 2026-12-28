@@ -21,6 +21,7 @@ import {
 } from '@/src/lib/script-sanitizer-and-bible.ts';
 import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
 import { uploadMediaBufferToR2 } from '@/src/lib/crypto-and-storage.ts';
+import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, scenes, providerUsage } from '@/src/db/schema.ts';
 import { eq } from 'drizzle-orm';
@@ -177,7 +178,9 @@ export async function POST(req: NextRequest) {
             durationSec: roundedSceneDurationSec,
             trimStartSec: 0,
             trimEndSec: sceneDurationWithBreathing,
-            ...(alignment?.cues?.length ? { captionCuesJson: alignment.cues } : {}),
+            captionCuesJson: alignment?.cues?.length
+              ? alignment.cues
+              : buildCaptionCues(text, sceneDurationWithBreathing),
             updatedAt: new Date(),
           })
           .where(eq(scenes.id, sceneId));
