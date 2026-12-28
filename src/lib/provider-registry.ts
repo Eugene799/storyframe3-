@@ -588,7 +588,7 @@ export async function runOrchestrationReasoning(params: {
           storyBible: baseStoryBible,
         });
 
-        const isEnvironmentScene = isStockOnly && idx % 3 === 0;
+        const isEnvironmentScene = idx % 3 === 0;
         const actionText = isEnvironmentScene ? environmentActions[Math.floor(idx / 3) % environmentActions.length] : sceneActions[idx % sceneActions.length];
         const shotType = isEnvironmentScene ? (idx % 2 === 0 ? 'establishing' : 'detail_insert') : 'subject_medium';
         const singleShot = buildSingleShotVisualPrompt({
