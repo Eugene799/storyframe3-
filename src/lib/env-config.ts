@@ -353,17 +353,17 @@ export function getProviderAuditReport(): ProviderStatus[] {
     },
     {
       id: 'stock_media_providers',
-      name: 'Pexels & Everypixel Stock Media',
+      name: 'Pexels & Everypixel Stock Video',
       category: 'stock',
       configured: cfg.pexels.configured || cfg.everypixel.configured,
       status: cfg.pexels.configured || cfg.everypixel.configured ? 'ACTIVE' : 'FALLBACK_READY',
       envKeys: ['PEXELS_API_KEY', 'EVERYPIXEL_API_KEY'],
-      capabilities: ['Licensed B-Roll Footage', '4K Editorial Photography', 'Visual Reference Discovery'],
-      activeModelOrEndpoint: cfg.pexels.configured ? 'Pexels V1 API' : 'Curated Studio Vault Assets',
+      capabilities: ['Licensed B-Roll Video Footage', 'HD/4K MP4 Clips', 'Scene-Matched Motion Footage'],
+      activeModelOrEndpoint: cfg.pexels.configured ? 'Pexels Video Search API' : 'FFmpeg motion fallback',
       blockerReason:
         cfg.pexels.configured || cfg.everypixel.configured
           ? undefined
-          : 'PEXELS_API_KEY / EVERYPIXEL_API_KEY not set; serving curated high-res studio assets.',
+          : 'PEXELS_API_KEY / EVERYPIXEL_API_KEY not set; using FFmpeg motion over AI keyframes.',
     },
     {
       id: 'youtube_publishing',
