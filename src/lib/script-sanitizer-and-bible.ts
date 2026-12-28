@@ -2194,10 +2194,6 @@ export function buildGlobalStyleBible(params: {
     stripCollageAndTextTriggers(sanitizeNarrationForTts(params.prompt)).slice(0, 100) ||
     `${params.visualStyle} cohesive world`;
 
-  const defaultCameraStyle = styleLock.is_stylized_fiction
-    ? styleLock.canonical_visual_style
-    : `clean 35mm ${params.aspectRatio === '9:16' ? 'vertical' : 'cinematic'} lens, shallow depth of field`;
-
   const defaultNegativeRules = isDarkNightMood
     ? `${ANTI_COLLAGE_NEGATIVE_PROMPT}, harsh fluorescent office lighting, watermarks`
     : `${ANTI_COLLAGE_NEGATIVE_PROMPT}, washed-out overexposure, watermarks`;
