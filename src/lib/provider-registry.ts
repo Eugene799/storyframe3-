@@ -770,6 +770,8 @@ const SCENE_CAMERA_VARIATIONS = [
 async function checkImageWithVisionModel(params: {
   dataUri: string;
   protagonistHint?: string;
+  expectedScenePrompt?: string;
+  narrationText?: string;
 }): Promise<{ passed: boolean; reason?: string }> {
   const cfg = getServerEnvConfig();
   if (
@@ -798,7 +800,7 @@ async function checkImageWithVisionModel(params: {
         signal: AbortSignal.timeout(4500),
         body: JSON.stringify({
           image: imgBytes,
-          prompt: `Reply ONLY valid JSON: {"isCollageOrGrid": boolean, "hasFloatingLogoOrText": boolean, "hasDuplicateHero": boolean}. Is this image a multi-panel collage/grid, has floating sticker/logo/garbled text, or duplicates ${params.protagonistHint || 'the main hero'}?`,
+          prompt: `Compare the image to this exact intended scene. SCENE PROMPT: "${(params.expectedScenePrompt || '').slice(0, 700)}". NARRATION: "${(params.narrationText || '').slice(0, 350)}". Reply ONLY valid JSON: {"isCollageOrGrid":boolean,"hasFloatingLogoOrText":boolean,"hasDuplicateHero":boolean,"isSceneRelevant":boolean,"detectedSubjects":"short list","reason":"short explanation"}. Set isSceneRelevant=false when the main visible subject/action does not clearly match the scene prompt and narration, including unrelated sports, football players, vehicles, professions, settings, or random stock imagery not requested. Do not reject merely for a different camera angle or reasonable visual metaphor. Also check for collage/grid, floating sticker/logo/garbled text, and duplicate ${params.protagonistHint || 'main hero'}.`,
           max_tokens: 90,
         }),
       }
@@ -812,6 +814,9 @@ async function checkImageWithVisionModel(params: {
       isCollageOrGrid?: boolean;
       hasFloatingLogoOrText?: boolean;
       hasDuplicateHero?: boolean;
+      isSceneRelevant?: boolean;
+      detectedSubjects?: string;
+      reason?: string;
     };
     if (verdict.isCollageOrGrid) {
       return { passed: false, reason: 'Vision QA flagged multi-panel collage/grid.' };
@@ -821,6 +826,12 @@ async function checkImageWithVisionModel(params: {
     }
     if (verdict.hasDuplicateHero) {
       return { passed: false, reason: 'Vision QA flagged duplicate hero characters in frame.' };
+    }
+    if (verdict.isSceneRelevant === false) {
+      return {
+        passed: false,
+        reason: `Vision QA scene mismatch: ${String(verdict.reason || verdict.detectedSubjects || 'visible content does not match the requested scene').slice(0, 220)}`,
+      };
     }
   } catch {
     // Non-fatal pass-open when vision endpoint unavailable
@@ -834,6 +845,8 @@ async function runQaGateOnRemoteOrDataVisual(params: {
   globalStyle?: GlobalStyleBible | null;
   storyBible?: StoryBible | null;
   runVisionCheck?: boolean;
+  expectedScenePrompt?: string;
+  narrationText?: string;
 }): Promise<{ passed: boolean; reasons: string[]; autoCropFilter?: string }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-visqa-'));
   try {
@@ -876,15 +889,20 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       };
     }
 
-    if (params.runVisionCheck && params.sourceUrl.startsWith('data:image/')) {
+    if (params.runVisionCheck && !targetFile.endsWith('.mp4')) {
+      const imageBytes = await fs.readFile(targetFile);
+      const imageMime = targetFile.endsWith('.png') ? 'image/png'
+        : targetFile.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
       const vision = await checkImageWithVisionModel({
-        dataUri: params.sourceUrl,
+        dataUri: `data:${imageMime};base64,${imageBytes.toString('base64')}`,
         protagonistHint: params.storyBible?.protagonist,
+        expectedScenePrompt: params.expectedScenePrompt,
+        narrationText: params.narrationText,
       });
       if (!vision.passed) {
         return {
           passed: false,
-          reasons: [vision.reason || 'Vision QA flagged collage/overlay defect.'],
+          reasons: [vision.reason || 'Vision QA flagged scene relevance, collage, or overlay defect.'],
           autoCropFilter: decision.autoCropFilter,
         };
       }
@@ -949,6 +967,9 @@ async function tryPexelsImageCandidate(params: {
         sourceUrl: url,
         targetAspectRatio: params.aspectRatio,
         globalStyle: params.globalStyle,
+        expectedScenePrompt: params.query,
+        narrationText: params.query,
+        runVisionCheck: true,
       });
       if (qa.passed) {
         return url;
@@ -1159,6 +1180,8 @@ export async function generateSceneImageAsset(params: {
                 targetAspectRatio: validRatio,
                 globalStyle: params.globalStyle,
                 storyBible: params.storyBible,
+                expectedScenePrompt: params.prompt,
+                narrationText: params.stockQuery || params.prompt,
                 runVisionCheck: true,
               });
               if (qa.passed) {
@@ -1226,6 +1249,9 @@ export async function generateSceneImageAsset(params: {
             targetAspectRatio: validRatio,
             globalStyle: params.globalStyle,
             storyBible: params.storyBible,
+            expectedScenePrompt: params.prompt,
+            narrationText: params.stockQuery || params.prompt,
+            runVisionCheck: true,
           });
           if (qa.passed) {
             return {
