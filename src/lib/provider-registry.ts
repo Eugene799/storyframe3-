@@ -32,6 +32,7 @@ import {
   type GlobalStyleBible,
   type StoryBible,
   type ShotType,
+  VALID_SHOT_TYPES,
   ANTI_COLLAGE_NEGATIVE_PROMPT,
   buildGlobalStyleBible,
   buildSingleShotVisualPrompt,
@@ -335,7 +336,25 @@ export async function runOrchestrationReasoning(params: {
         Boolean(sc.requires_ai_visual || sc.requiresAiVisualMetaphor) ||
         detectVisualMetaphorRequirement(rawVisualPrompt, repaired.narration);
 
+      // Enforce at least one third environment/detail-only shots regardless of LLM compliance.
+      const isEnvironmentOnlyScene = idx % 3 === 0;
+      const requestedShotType = String(sc.shot_type || '').trim() as ShotType;
+      const shotType: ShotType = isEnvironmentOnlyScene
+        ? (idx % 2 === 0 ? 'establishing' : 'detail_insert')
+        : VALID_SHOT_TYPES.includes(requestedShotType)
+          ? requestedShotType
+          : 'subject_medium';
+      const entitiesInShot: string[] = isEnvironmentOnlyScene
+        ? []
+        : Array.isArray(sc.entities_in_shot)
+          ? sc.entities_in_shot.map((entity) => String(entity || '').trim()).filter(Boolean)
+          : isFictionMode
+            ? ['protagonist']
+            : [];
+
       const singleShotPrompt = buildSingleShotVisualPrompt({
+        shotType,
+        entitiesInShot,
         rawDescription: rawVisualPrompt,
         narration: repaired.narration,
         lighting: mustMatchLighting,
@@ -359,7 +378,9 @@ export async function runOrchestrationReasoning(params: {
         negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
         stock_query: stockQuery,
         must_match_lighting: mustMatchLighting,
-        visualDescription: String(sc.visualDescription || rawVisualPrompt),
+        shot_type: shotType,
+        entities_in_shot: entitiesInShot,
+        visualDescription: isEnvironmentOnlyScene ? singleShotPrompt : String(sc.visualDescription || rawVisualPrompt),
         imagePrompt: singleShotPrompt,
         videoPrompt: `${singleShotPrompt}. ${cameraMovement}`,
         cameraMovement,
