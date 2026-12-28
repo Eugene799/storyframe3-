@@ -5,7 +5,6 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { randomUUID } from "node:crypto";
 
 const PORT = Number(process.env.PORT || 8080);
 const MAX_BYTES = 512 * 1024 * 1024;
@@ -19,7 +18,7 @@ function validateUrl(raw) {
   let url;
   try { url = new URL(raw); } catch { throw new Error("sourceUrl must be a valid HTTPS URL"); }
   const host = url.hostname.toLowerCase();
-  if (url.protocol !== "https:" || url.username || url.password || !ALLOWED_SUFFIXES.some((s) => host === s || host.endsWith("." + s))) {
+  if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash || !ALLOWED_SUFFIXES.some((s) => host === s || host.endsWith("." + s))) {
     throw new Error("Source URL is not on the HTTPS host allowlist");
   }
   return url;
