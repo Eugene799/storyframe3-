@@ -1268,24 +1268,26 @@ export async function generateSceneImageAsset(params: {
             continue;
           } else if (attempt === 2) {
             // SDXL is a last-resort fallback only after FLUX has failed all fresh-seed attempts.
-            const fallbackRes = await fetch(
-              `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/stabilityai/stable-diffusion-xl-base-1.0`,
-              {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
-                signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
-                body: JSON.stringify({
-                  prompt: promptForAttempt,
-                  negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
-                  num_steps: 24,
-                  guidance: 7.5,
-                  width: aiDims.width,
-                  height: aiDims.height,
-                  seed: randomSeed + 100,
-                }),
-              }
-            ).catch(() => null);
-            if (fallbackRes?.ok) {
+            // It receives the same two fresh-seed retries as the primary AI image provider.
+            for (let fallbackAttempt = 0; fallbackAttempt < 3; fallbackAttempt++) {
+              const fallbackRes = await fetch(
+                `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/stabilityai/stable-diffusion-xl-base-1.0`,
+                {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
+                  signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
+                  body: JSON.stringify({
+                    prompt: promptForAttempt,
+                    negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
+                    num_steps: 24,
+                    guidance: 7.5,
+                    width: aiDims.width,
+                    height: aiDims.height,
+                    seed: randomSeed + 100 + fallbackAttempt,
+                  }),
+                }
+              ).catch(() => null);
+              if (!fallbackRes?.ok) continue;
               const fallbackType = (fallbackRes.headers.get('content-type') || '').toLowerCase();
               let fallbackUri: string | null = null;
               if (fallbackType.includes('application/json')) {
@@ -1296,23 +1298,24 @@ export async function generateSceneImageAsset(params: {
                 const bytes = await fallbackRes.arrayBuffer();
                 if (bytes.byteLength > 256) fallbackUri = `data:${fallbackType.split(';')[0]};base64,${Buffer.from(bytes).toString('base64')}`;
               }
-              if (fallbackUri) {
-                const qa = await runQaGateOnRemoteOrDataVisual({
-                  sourceUrl: fallbackUri,
-                  targetAspectRatio: validRatio,
-                  globalStyle: params.globalStyle,
-                  storyBible: params.storyBible,
-                  runVisionCheck: true,
-                });
-                if (qa.passed) {
-                  return {
-                    imageUrl: fallbackUri,
-                    providerUsed: 'cloudflare_workers_ai',
-                    modelUsed: '@cf/stabilityai/stable-diffusion-xl-base-1.0',
-                    qaNotes: 'Passed visual and vision QA on SDXL fallback after FLUX errors.',
-                  };
-                }
+              if (!fallbackUri) continue;
+              const qa = await runQaGateOnRemoteOrDataVisual({
+                sourceUrl: fallbackUri,
+                targetAspectRatio: validRatio,
+                globalStyle: params.globalStyle,
+                storyBible: params.storyBible,
+                runVisionCheck: true,
+              });
+              if (qa.passed) {
+                console.info(`[StoryFrame Visual QA] verdict=PASS provider=cloudflare-sdxl attempt=${fallbackAttempt + 1}`);
+                return {
+                  imageUrl: fallbackUri,
+                  providerUsed: 'cloudflare_workers_ai',
+                  modelUsed: '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+                  qaNotes: 'Passed visual and vision QA on SDXL fallback after FLUX errors.',
+                };
               }
+              console.warn(`[StoryFrame Visual QA] verdict=REJECT provider=cloudflare-sdxl attempt=${fallbackAttempt + 1} reasons=${qa.reasons.join('; ')}`);
             }
           }
           break;
