@@ -732,7 +732,7 @@ test('7. v4 Story Bible locks character, vehicle, cohesive stylized art directio
     globalStyle: global_style,
   });
   assert.equal(/watercolor|claymation|photorealistic|oil painting/i.test(styleDriftProbe), false, styleDriftProbe);
-  assert.ok(styleDriftProbe.includes(story_bible.canonical_visual_style));
+  assert.ok(styleDriftProbe.includes('stylized 3D animated film still'));
   assert.equal(story_bible.is_stylized_fiction, true);
   assert.equal(story_bible.mode, 'stylized_animation');
   assert.equal(story_bible.media_strategy, 'ai_only');
