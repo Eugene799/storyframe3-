@@ -215,11 +215,11 @@ export function buildCameraMotionFilter(params: {
   const lower = (params.cameraMovement || '').toLowerCase();
   const idx = Math.max(0, params.sceneIndex ?? 0);
 
-  // Supersample the source image mildly (1.25x, long side capped at 1600) before zoompan
-  // to limit subpixel jitter during slow pans and zooms without a heavy 2x working frame.
+  // Render source stills at 2x with Lanczos before zoompan, then downsample to delivery size.
+  // This materially improves detail retention and reduces shimmer during visible camera motion.
   const longSide = Math.max(params.width, params.height);
   const shortSide = Math.min(params.width, params.height);
-  const supersample = Math.max(1, Math.min(1.25, 1600 / longSide));
+  const supersample = 2;
   const workLong = Math.round(longSide * supersample);
   const workShort = Math.round(shortSide * supersample);
   const workW = params.width >= params.height ? workLong : workShort;
