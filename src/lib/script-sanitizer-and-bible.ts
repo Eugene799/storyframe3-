@@ -1547,6 +1547,15 @@ export function syncNarrationColorCuesToVisualPrompt(
  * - Only injects `visual_lock` for entities listed in `entitiesInShot`.
  * - Pure `establishing` and `detail_insert` shots with `entitiesInShot: []` have ZERO forced hero injection.
  */
+function stripUncontrolledArtMediumTerms(raw: string): string {
+  return String(raw || '')
+    .replace(/\\b(?:photorealistic|photoreal|live[\\s-]?action|film[\\s-]?photography|35mm|2d|3d|cgi|computer[\\s-]?generated|cartoon(?:ish)?|anime|manga|illustrat(?:ed|ion)|hand[\\s-]?drawn|watercolor|gouache|oil[\\s-]?paint(?:ing)?|painterly|claymation|stop[\\s-]?motion|low[\\s-]?poly|sims|plastic[\\s-]?skin)\\b/gi, ' ')
+    .replace(/\\s+/g, ' ')
+    .replace(/\\s+([,.;])/g, '$1')
+    .replace(/[,;\\s]+/g, ' ')
+    .trim();
+}
+
 export function buildSingleShotVisualPrompt(params: {
   shotType?: ShotType;
   shotFraming?: string;
@@ -1620,7 +1629,7 @@ export function buildSingleShotVisualPrompt(params: {
   const rawActionSource = rewriteAiBreakerVisualPhrases(
     params.action || params.rawDescription || ''
   ).text;
-  let actionPart = stripCollageAndTextTriggers(rawActionSource)
+  let actionPart = stripUncontrolledArtMediumTerms(stripCollageAndTextTriggers(rawActionSource))
     .replace(
       /^(?:wide\s+atmospheric\s+establishing|centered\s+close[\s-]?up\s+portrait|medium\s+eye[\s-]?level|focused\s+tactile\s+detail\s+insert|dynamic\s+wide\s+action|medium|wide|close[\s-]?up|low[\s-]?angle|high[\s-]?angle|over[\s-]?the[\s-]?shoulder)\s+(?:wide\s+)?(?:shot|view|angle|framing|portrait)\s*(?:of\s+)?/i,
       ''
@@ -1636,9 +1645,9 @@ export function buildSingleShotVisualPrompt(params: {
     Array.isArray(params.entitiesInShot) &&
     params.entitiesInShot.length === 0;
   const settingPart = (
-    stripCollageAndTextTriggers(params.setting || '') ||
-    bible?.setting ||
-    stripCollageAndTextTriggers(params.globalStyle?.setting_world || '') ||
+    stripUncontrolledArtMediumTerms(stripCollageAndTextTriggers(params.setting || '')) ||
+    stripUncontrolledArtMediumTerms(bible?.setting || '') ||
+    stripUncontrolledArtMediumTerms(stripCollageAndTextTriggers(params.globalStyle?.setting_world || '')) ||
     ''
   )
     .split(/\s+/)
@@ -1666,7 +1675,7 @@ export function buildSingleShotVisualPrompt(params: {
 
   // 2. Lighting / color mood
   const lightingPart = (
-    stripCollageAndTextTriggers(params.lighting || '') ||
+    stripUncontrolledArtMediumTerms(stripCollageAndTextTriggers(params.lighting || '')) ||
     bible?.color_grade_lock ||
     (params.globalStyle?.is_dark_night_mood
       ? 'low-key moody practical lighting'
