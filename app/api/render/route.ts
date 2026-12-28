@@ -352,6 +352,7 @@ export async function POST(req: NextRequest) {
               aspectRatio: targetAspect,
               resolution: String(body.resolution || '720p'),
               fps: 30,
+              targetDurationSec: Number(body.targetDurationSec || projectRow?.targetDurationSec || 60),
               globalStyle: brief.globalStyle || null,
               enableMusicBed: body.enableMusicBed !== false,
               burnSubtitles: body.burnSubtitles !== false,
