@@ -41,6 +41,8 @@ import {
   runOrchestrationReasoning,
   generateVoiceoverNarration,
   alignAudioWithDeepgramNova2,
+  getSafeAiImageDimensions,
+  evaluateVisionQaResponse,
 } from './provider-registry.ts';
 import {
   compileRealMp4MasterFromScenes,
@@ -1402,5 +1404,32 @@ test('E2E A. Devotional essay stays stock-only with no invented lead or top keyw
   assert.ok(scenes.filter((scene) => scene.shot_type === 'establishing' || scene.shot_type === 'detail_insert').length >= 3);
   assert.ok(scenes.every((scene) => !scene.textOverlay), 'No forehead-covering keyword overlays should be generated.');
   assert.ok(scenes.every((scene) => !scene.entities_in_shot?.length || scene.entities_in_shot.every((name) => bible.entities.some((entity) => entity.name === name))));
+});
+
+
+
+test('AI image QA safety: portrait generation dimensions and vision verdicts fail closed', () => {
+  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 768, height: 1024 });
+  assert.equal(getSafeAiImageDimensions('9:16').height, 1024);
+  assert.equal(evaluateVisionQaResponse('not json').passed, false);
+  assert.equal(evaluateVisionQaResponse(JSON.stringify({ stackedBodies: false })).passed, false);
+  assert.equal(evaluateVisionQaResponse(JSON.stringify({
+    stackedBodies: false,
+    duplicateFigures: false,
+    missingOrMeltedFaces: false,
+    extremeBlur: false,
+    styleShift: false,
+    eraClash: false,
+    collageGrid: false,
+  })).passed, true);
+  assert.equal(evaluateVisionQaResponse(JSON.stringify({
+    stackedBodies: true,
+    duplicateFigures: false,
+    missingOrMeltedFaces: false,
+    extremeBlur: false,
+    styleShift: false,
+    eraClash: false,
+    collageGrid: false,
+  })).passed, false);
 });
 
