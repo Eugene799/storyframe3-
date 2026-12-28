@@ -763,9 +763,9 @@ const SCENE_CAMERA_VARIATIONS = [
 ];
 
 /**
- * Optional lightweight Cloudflare Vision QA check on generated AI images
- * to catch multi-panel grids, upper-frame stickers/logos, garbled signs, or duplicate heroes.
- * Gracefully returns { passed: true } if Vision API is unconfigured or unavailable.
+ * Required Cloudflare Vision QA check on generated still images.
+ * Missing credentials, transport failures, and malformed model responses fail closed:
+ * an image is never accepted as scene-relevant without an explicit positive verdict.
  */
 function logImageProviderDiagnostic(event: string, details: Record<string, unknown> = {}): void {
   console.warn(JSON.stringify({
@@ -785,6 +785,36 @@ async function safeProviderErrorDetail(res: Response): Promise<string> {
     .slice(0, 220);
 }
 
+export function evaluateVisionQaDescription(rawDescription: string): { passed: boolean; reason?: string } {
+  const jsonMatch = rawDescription.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict.' };
+
+  let verdict: {
+    isCollageOrGrid?: boolean;
+    hasFloatingLogoOrText?: boolean;
+    hasDuplicateHero?: boolean;
+    isSceneRelevant?: boolean;
+    detectedSubjects?: string;
+    reason?: string;
+  };
+  try {
+    verdict = JSON.parse(jsonMatch[0]);
+  } catch {
+    return { passed: false, reason: 'Vision QA returned malformed JSON.' };
+  }
+
+  if (verdict.isCollageOrGrid) return { passed: false, reason: 'Vision QA flagged multi-panel collage/grid.' };
+  if (verdict.hasFloatingLogoOrText) return { passed: false, reason: 'Vision QA flagged floating logo, sticker overlay, or garbled text.' };
+  if (verdict.hasDuplicateHero) return { passed: false, reason: 'Vision QA flagged duplicate hero characters in frame.' };
+  if (verdict.isSceneRelevant !== true) {
+    return {
+      passed: false,
+      reason: `Vision QA did not confirm scene relevance: ${String(verdict.reason || verdict.detectedSubjects || 'no positive scene match verdict').slice(0, 220)}`,
+    };
+  }
+  return { passed: true };
+}
+
 async function checkImageWithVisionModel(params: {
   dataUri: string;
   protagonistHint?: string;
@@ -795,13 +825,15 @@ async function checkImageWithVisionModel(params: {
   if (
     !cfg.cloudflare.workersAiConfigured ||
     !cfg.cloudflare.apiToken ||
-    !cfg.cloudflare.accountId ||
-    !params.dataUri.startsWith('data:image/')
+    !cfg.cloudflare.accountId
   ) {
-    return { passed: true };
+    return { passed: false, reason: 'Vision QA is unavailable because Cloudflare Workers AI is not configured.' };
+  }
+  if (!params.dataUri.startsWith('data:image/')) {
+    return { passed: false, reason: 'Vision QA received an unsupported image payload.' };
   }
   const m = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(params.dataUri);
-  if (!m) return { passed: true };
+  if (!m) return { passed: false, reason: 'Vision QA received a malformed image payload.' };
 
   try {
     const accountId = cfg.cloudflare.accountId.trim();
@@ -825,39 +857,19 @@ async function checkImageWithVisionModel(params: {
     );
     if (!res.ok) {
       logImageProviderDiagnostic('vision_http_error', { statusCode: res.status, detail: await safeProviderErrorDetail(res) });
-      return { passed: true };
+      return { passed: false, reason: `Vision QA request failed with HTTP ${res.status}.` };
     }
     const json = await res.json().catch(() => null);
     const rawDesc = String(json?.result?.description || json?.result?.response || '').trim();
-    const jsonMatch = rawDesc.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return { passed: true };
-    const verdict = JSON.parse(jsonMatch[0]) as {
-      isCollageOrGrid?: boolean;
-      hasFloatingLogoOrText?: boolean;
-      hasDuplicateHero?: boolean;
-      isSceneRelevant?: boolean;
-      detectedSubjects?: string;
-      reason?: string;
-    };
-    if (verdict.isCollageOrGrid) {
-      return { passed: false, reason: 'Vision QA flagged multi-panel collage/grid.' };
+    const decision = evaluateVisionQaDescription(rawDesc);
+    if (!decision.passed) {
+      logImageProviderDiagnostic('vision_invalid_or_rejected_verdict', { reason: decision.reason });
     }
-    if (verdict.hasFloatingLogoOrText) {
-      return { passed: false, reason: 'Vision QA flagged floating logo, sticker overlay, or garbled text.' };
-    }
-    if (verdict.hasDuplicateHero) {
-      return { passed: false, reason: 'Vision QA flagged duplicate hero characters in frame.' };
-    }
-    if (verdict.isSceneRelevant === false) {
-      return {
-        passed: false,
-        reason: `Vision QA scene mismatch: ${String(verdict.reason || verdict.detectedSubjects || 'visible content does not match the requested scene').slice(0, 220)}`,
-      };
-    }
+    return decision;
   } catch (error) {
     logImageProviderDiagnostic('vision_request_failed', { error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+    return { passed: false, reason: 'Vision QA request failed; candidate rejected rather than bypassing semantic checks.' };
   }
-  return { passed: true };
 }
 
 async function runQaGateOnRemoteOrDataVisual(params: {
@@ -936,7 +948,7 @@ async function runQaGateOnRemoteOrDataVisual(params: {
     };
   } catch (error) {
     logImageProviderDiagnostic('visual_qa_internal_error', { error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
-    return { passed: true, reasons: [] };
+    return { passed: false, reasons: ['Visual QA could not complete; candidate rejected fail-closed.'] };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
