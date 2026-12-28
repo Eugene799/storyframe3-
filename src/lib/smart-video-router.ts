@@ -401,11 +401,8 @@ export function planSmartMixedVideoScenes(params: {
     // smart_mix & json2video_first:
     // Lock ONE cohesive engine across every scene so the video never shifts look mid-story.
     if (mediaStrategy === 'ai_only') {
-      // Animate cohesive AI keyframes via smooth Ken Burns motion (failover order preserved)
+      // AI-only scenes keep their one locked still-image provider; FFmpeg animates those keyframes.
       pushVideo('ffmpeg_motion');
-      if (params.available.leonardo) pushVideo('leonardo_motion');
-      if (params.available.videogen) pushVideo('videogen');
-      if (params.available.everypixel) pushVideo('everypixel_video');
     } else {
       // stock_plus_ai: if lockedImageEngine is AI (FLUX/Leonardo), animate those cohesive keyframes;
       // if lockedImageEngine is Pexels stock, use Pexels HD video consistently.
