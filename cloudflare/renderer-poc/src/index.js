@@ -46,6 +46,34 @@ export class RendererContainer extends DurableObject {
 
 const json = (status, body) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const safeId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
+const MAX_MANIFEST_BYTES = 32 * 1024;
+async function readManifest(request) {
+  if (!/^application\\/json(?:\\s*;|$)/i.test(request.headers.get("content-type") || "")) throw new Error("Content-Type must be application/json");
+  const declared = Number(request.headers.get("content-length") || 0);
+  if (declared > MAX_MANIFEST_BYTES) throw new Error("Manifest exceeds 32 KiB");
+  if (!request.body) throw new Error("Manifest body is required");
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_MANIFEST_BYTES) {
+        await reader.cancel();
+        throw new Error("Manifest exceeds 32 KiB");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
 
 export default {
   async fetch(request, env) {
@@ -55,12 +83,18 @@ export default {
     if (!env.RENDERER_SHARED_SECRET || request.headers.get("authorization") !== "Bearer " + env.RENDERER_SHARED_SECRET) return json(401, { error: "Unauthorized" });
 
     let manifest;
-    try { manifest = await request.json(); } catch { return json(400, { error: "Invalid JSON manifest" }); }
+    try { manifest = await readManifest(request); }
+    catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid JSON manifest" }); }
     if (!safeId(manifest?.projectId) || !safeId(manifest?.jobId) || typeof manifest?.sourceUrl !== "string") return json(400, { error: "projectId, jobId, and sourceUrl are required" });
     let source;
     try { source = new URL(manifest.sourceUrl); } catch { return json(400, { error: "Invalid source URL" }); }
     const suffixes = (env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com").split(",").map((s) => s.trim().toLowerCase());
-    if (source.protocol !== "https:" || !suffixes.some((s) => s && (source.hostname === s || source.hostname.endsWith("." + s)))) return json(400, { error: "Source host is not allowed" });
+    const expectedHost = env.R2_ACCOUNT_ID ? env.R2_ACCOUNT_ID.toLowerCase() + ".r2.cloudflarestorage.com" : "";
+    if (source.protocol !== "https:" || source.username || source.password || source.port || source.hash ||
+        !expectedHost || source.hostname.toLowerCase() !== expectedHost ||
+        !suffixes.some((s) => s && (source.hostname === s || source.hostname.endsWith("." + s)))) {
+      return json(400, { error: "Source URL must use this account's HTTPS R2 endpoint without credentials or a custom port" });
+    }
 
     const id = env.RENDERER.idFromName("storyframe-ffmpeg-renderer-poc");
     const rendered = await env.RENDERER.get(id).fetch("https://container/render", {
