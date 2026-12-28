@@ -170,6 +170,9 @@ const BANNED_TRAILING_FILLER_ADVERBS = new Set([
   'still',
   'above',
   'tonight',
+  'today',
+  'daily',
+  'steadily',
 ]);
 
 const TRAILING_ADVERB_UNSAFE_PREDECESSORS = new Set([
@@ -2356,6 +2359,23 @@ export function calculateTargetWordRange(
   wordsPerScene: number;
   minDurationSec: number;
   maxDurationSec: number;
+} {
+  const safeDur = Math.max(15, Math.min(60, targetDurationSec));
+  const safeScenes = Math.max(1, sceneCount);
+  const scale = safeDur / 60;
+  const targetTotalWords = Math.round(125 * scale);
+  const minTotalWords = Math.round(115 * scale);
+  const maxTotalWords = Math.round(135 * scale);
+  const wordsPerScene = Math.max(6, Math.round(targetTotalWords / safeScenes));
+
+  return {
+    targetTotalWords,
+    minTotalWords,
+    maxTotalWords,
+    wordsPerScene,
+    minDurationSec: Number((safeDur * 0.87).toFixed(1)),
+    maxDurationSec: Math.min(59, Number((safeDur * 0.99).toFixed(1))),
+  };
 } {
   const safeDur = Math.max(15, targetDurationSec);
   const safeScenes = Math.max(1, sceneCount);
