@@ -1766,6 +1766,7 @@ export async function generateSceneVideoClip(params: {
   convertImagesToVideos?: boolean;
   globalStyle?: GlobalStyleBible | null;
   storyBible?: StoryBible | null;
+  mediaStrategy?: StoryBible['media_strategy'];
   stockQuery?: string;
 }): Promise<{
   videoUrl: string | null;
@@ -1791,7 +1792,7 @@ export async function generateSceneVideoClip(params: {
   let pendingEverypixelTaskId: string | null = null;
   let pendingVideoGenRunId: string | null = null;
 
-  const isStylizedStory = params.storyBible?.media_strategy === 'ai_only' || (
+  const isStylizedStory = params.mediaStrategy === 'ai_only' || params.storyBible?.media_strategy === 'ai_only' || (
     params.storyBible?.media_strategy !== 'stock_only' && Boolean(
       params.forceAiGeneration ||
       params.storyBible?.is_stylized_fiction ||
@@ -1812,8 +1813,8 @@ export async function generateSceneVideoClip(params: {
     };
   }
 
-  const lockedAiVideo = params.storyBible?.media_strategy === 'ai_only';
-  const stockOnlyVideo = params.storyBible?.media_strategy === 'stock_only';
+  const lockedAiVideo = params.mediaStrategy === 'ai_only' || params.storyBible?.media_strategy === 'ai_only';
+  const stockOnlyVideo = params.mediaStrategy === 'stock_only' || params.storyBible?.media_strategy === 'stock_only';
   const shouldTryVideoGen = !stockOnlyVideo && (
     lockedAiVideo
       ? params.preferredVideoProvider === 'videogen'
