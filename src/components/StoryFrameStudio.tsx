@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { signInWithPopup, signOut, onIdTokenChanged } from 'firebase/auth';
@@ -172,8 +172,54 @@ interface ProviderStatusRecord {
   blockerReason?: string;
 }
 
+const STUDIO_TABS: readonly StudioTab[] = [
+  'dashboard',
+  'production_ops',
+  'guide',
+  'discover_ideas',
+  'create_video',
+  'image_generator',
+  'storyboard_studio',
+  'video_projects',
+  'video_editor',
+  'asset_library',
+  'ai_voice_studio',
+  'rendering_queue',
+  'publishing_studio',
+  'analytics',
+  'settings_providers',
+  'billing',
+];
+
+function readStudioTabFromUrl(): StudioTab {
+  if (typeof window === 'undefined') return 'dashboard';
+  const candidate = new URLSearchParams(window.location.search).get('tab');
+  return STUDIO_TABS.includes(candidate as StudioTab) ? (candidate as StudioTab) : 'dashboard';
+}
+
 export default function StoryFrameStudio() {
-  const [activeTab, setActiveTab] = useState<StudioTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<StudioTab>(readStudioTabFromUrl);
+  const handlingBrowserNavigation = useRef(false);
+  useEffect(() => {
+    const syncFromBrowserHistory = () => {
+      handlingBrowserNavigation.current = true;
+      setActiveTab(readStudioTabFromUrl());
+    };
+    window.addEventListener('popstate', syncFromBrowserHistory);
+    return () => window.removeEventListener('popstate', syncFromBrowserHistory);
+  }, []);
+
+  useEffect(() => {
+    if (handlingBrowserNavigation.current) {
+      handlingBrowserNavigation.current = false;
+      return;
+    }
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('tab') === activeTab) return;
+    url.searchParams.set('tab', activeTab);
+    window.history.pushState({ studioTab: activeTab }, '', url);
+  }, [activeTab]);
+
   const [previewAutostart, setPreviewAutostart] = useState<boolean>(false);
   const [idToken, setIdToken] = useState<string>('');
   const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(null);
