@@ -106,13 +106,13 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     assert.equal(new Set(mixPlan.slots.map((s) => s.videoChoice)).size, 1);
   });
 
-  it('2. Genre B (Documentary Explainer): Roman marine concrete — stock_plus_ai, zero fiction/hero injection, zero hardcoded defaults', async () => {
+  it('2. Genre B (Documentary Explainer): Roman marine concrete — stock_only, zero fiction/hero injection, zero hardcoded defaults', async () => {
     const prompt =
       'A 60-second documentary explainer on how ancient Roman marine concrete heals its own cracks when seawater reacts with volcanic ash and lime clasts inside harbor breakwaters.';
 
     const stage1 = classifyPromptGenreAndMediaStrategy({ prompt });
     assert.equal(stage1.mode, 'documentary_explainer');
-    assert.equal(stage1.media_strategy, 'stock_plus_ai');
+    assert.equal(stage1.media_strategy, 'stock_only');
 
     const orchestrated = await runOrchestrationReasoning({
       title: 'Why Roman Harbor Concrete Lasts 2000 Years',
@@ -128,7 +128,9 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
 
     const { story_bible, global_style, scenes } = orchestrated.payload;
     assert.equal(story_bible.mode, 'documentary_explainer');
-    assert.equal(story_bible.media_strategy, 'stock_plus_ai');
+    assert.equal(story_bible.media_strategy, 'stock_only');
+    assert.equal(story_bible.protagonist, '');
+    assert.equal(story_bible.protagonistName, null);
     assert.equal(story_bible.is_narrative_fiction, false);
 
     for (const sc of scenes) {
@@ -151,6 +153,66 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     assert.equal(HARDCODED_LEAK_REGEX.test(pureDetail), false);
     assert.equal(pureDetail.toLowerCase().includes('standing firmly on ground'), false);
     assert.ok(pureDetail.toLowerCase().includes('volcanic ash'));
+  });
+
+
+  it('2b. Essay/devotional prompts stay stock-only and never invent a protagonist', async () => {
+    const prompt = 'A 60-second devotional essay about practicing gratitude during ordinary family life, with real-world nature, home, and community footage.';
+    const classification = classifyPromptGenreAndMediaStrategy({ prompt });
+    assert.equal(classification.mode, 'cinematic_essay');
+    assert.equal(classification.media_strategy, 'stock_only');
+    const result = await runOrchestrationReasoning({
+      title: 'A Quiet Practice of Gratitude',
+      prompt,
+      formatType: 'short_form',
+      targetDurationSec: 60,
+      aspectRatio: '9:16',
+      visualStyle: 'cinematic documentary',
+      targetPlatform: 'YouTube Shorts',
+      sceneCountToGenerate: 10,
+      skipLiveApis: true,
+    });
+    assert.equal(result.payload.story_bible.protagonist, '');
+    assert.equal(result.payload.story_bible.protagonistName, null);
+    assert.equal(result.payload.storyboard.characterBible.length, 0);
+    assert.equal(result.payload.story_bible.media_strategy, 'stock_only');
+    const routing = planSmartMixedVideoScenes({
+      sceneCount: 10,
+      mediaStrategy: result.payload.story_bible.media_strategy,
+      available: { cloudflareAi: true, leonardo: true, pexels: true, videogen: true, everypixel: true },
+    });
+    assert.equal(routing.lockedImageEngine, 'pexels_photo');
+    assert.equal(routing.failoverImageEngines.length, 0);
+    assert.equal(routing.imageProviderCounts.pexels_photo, 10);
+  });
+
+  it('2c. Narrative fiction stays AI-only with one locked image provider and named lead', async () => {
+    const prompt = 'A 60-second science-fiction short story about a stranded pilot discovering a signal beneath the ice on Europa.';
+    const classification = classifyPromptGenreAndMediaStrategy({ prompt });
+    assert.equal(classification.mode, 'narrative_fiction');
+    assert.equal(classification.media_strategy, 'ai_only');
+    const result = await runOrchestrationReasoning({
+      title: 'Signal Beneath Europa',
+      prompt,
+      formatType: 'short_form',
+      targetDurationSec: 60,
+      aspectRatio: '9:16',
+      visualStyle: 'cinematic science-fiction film',
+      targetPlatform: 'YouTube Shorts',
+      sceneCountToGenerate: 10,
+      skipLiveApis: true,
+    });
+    assert.equal(result.payload.story_bible.media_strategy, 'ai_only');
+    assert.ok(result.payload.story_bible.protagonistName);
+    const routing = planSmartMixedVideoScenes({
+      sceneCount: 10,
+      mediaStrategy: 'ai_only',
+      available: { cloudflareAi: true, leonardo: true, pexels: true, videogen: true, everypixel: true },
+    });
+    assert.equal(routing.lockedImageEngine, 'cloudflare_workers_ai');
+    assert.equal(routing.failoverImageEngines.length, 0);
+    assert.equal(routing.imageProviderCounts.cloudflare_workers_ai, 10);
+    assert.equal(routing.imageProviderCounts.pexels_photo, 0);
   });
 
   it('3. Ken Burns camera motion filter produces visibly smooth 1.00->1.12 zoom-in, 1.12->1.00 pull-out, and 1.12 pan/tilt', () => {
