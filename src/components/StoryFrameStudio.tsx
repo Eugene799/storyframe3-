@@ -464,9 +464,8 @@ export default function StoryFrameStudio() {
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
 
   // Voice Studio Form State
-  const [voiceScript, setVoiceScript] = useState(
-    'Every frame in StoryFrame AI is orchestrated across twelve autonomous production agents with frame-accurate narration.'
-  );
+  const [voiceScript, setVoiceScript] = useState('');
+  const [voiceSceneId, setVoiceSceneId] = useState<number | ''>('');
   const [selectedVoiceName, setSelectedVoiceName] = useState('Kore');
   const [voiceStylePrompt, setVoiceStylePrompt] = useState('Authoritative, warm cinematic documentary narrator');
   const [isGeneratingVoice, setIsGeneratingVoice] = useState(false);
@@ -1486,7 +1485,7 @@ export default function StoryFrameStudio() {
           voiceName: selectedVoiceName,
           stylePrompt: voiceStylePrompt,
           projectId: activeProject?.id,
-          sceneId: activeProjectScenes[0]?.id,
+          sceneId: voiceSceneId || activeProjectScenes[0]?.id,
         }),
       });
       const data = await res.json();
@@ -3864,12 +3863,30 @@ export default function StoryFrameStudio() {
                     </label>
                   </div>
 
+                  {activeProjectScenes.length > 0 && (
+                    <label className="block text-xs font-medium text-slate-200">
+                      Attach narration to scene
+                      <select
+                        value={voiceSceneId || activeProjectScenes[0]?.id || ''}
+                        onChange={(e) => setVoiceSceneId(e.target.value ? Number(e.target.value) : '')}
+                        className="mt-1.5 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                      >
+                        {activeProjectScenes.map((scene) => (
+                          <option key={scene.id} value={scene.id}>
+                            Scene {scene.sceneNumber}: {scene.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
                   <label className="block text-xs font-medium text-slate-200">
                     Narration Script
                     <textarea
                       rows={4}
                       value={voiceScript}
                       onChange={(e) => setVoiceScript(e.target.value)}
+                      placeholder="Paste the exact narration you want synthesized. Stage directions are removed before speech generation."
                       className="mt-1.5 w-full px-3.5 py-2 rounded bg-slate-950 border border-slate-800 text-sm text-white"
                     />
                   </label>
@@ -3880,8 +3897,10 @@ export default function StoryFrameStudio() {
                     className="w-full py-2.5 px-4 rounded bg-amber-500 text-slate-950 font-semibold text-xs hover:bg-amber-400 disabled:opacity-50 transition-colors"
                   >
                     {isGeneratingVoice
-                      ? 'Synthesizing 24kHz WAV Narration...'
-                      : 'Generate Voiceover & Attach to Active Scene'}
+                      ? 'Synthesizing Narration...'
+                      : activeProjectScenes.length > 0
+                        ? 'Generate & Attach to Selected Scene'
+                        : 'Generate Narration Audio'}
                   </button>
                 </form>
 
