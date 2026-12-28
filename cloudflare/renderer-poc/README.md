@@ -43,7 +43,8 @@ The response contains an R2 object key, ETag, and verified byte size. It does no
 ## Guardrails
 
 - One input clip per request; input and output are capped at 512 MiB.
-- Source URLs must use HTTPS and an allowlisted R2 hostname. Redirects are rejected.
+- Source URLs must use HTTPS and this account's exact R2 endpoint (`<account-id>.r2.cloudflarestorage.com`); credentials, custom ports, fragments, and redirects are rejected.
+- The Worker rejects non-JSON manifests and caps the request body at 32 KiB before parsing. The container independently caps its manifest body at 32 KiB and validates the R2 host suffix.
 - FFmpeg is limited to 12 minutes.
 - Output is not recorded as a StoryFrame render job, attached to a scene, or charged to a user.
 - This is not yet a queue-backed production renderer. Production work needs durable queue dispatch, idempotent job completion, authenticated callbacks, and recovery tests.
