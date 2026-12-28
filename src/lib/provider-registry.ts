@@ -2415,6 +2415,7 @@ export async function generateVoiceoverNarration(params: {
   const naturalPass = rewriteAndValidateNarrationNaturalness(params.text);
   const grammarPass = detectAndFixNarrationRepetitionAndGrammar(naturalPass.text);
   let criticText = finalizeNarrationForTts(grammarPass.text, 135);
+  let criticApplied = false;
 
   // Final LLM critic: repair grammar and remove padding without adding facts or changing meaning.
   if (cfg.ollama.configured && cfg.ollama.apiKey && criticText) {
@@ -2436,7 +2437,10 @@ export async function generateVoiceoverNarration(params: {
       if (critic.ok) {
         const data = await critic.json();
         const candidate = String(data?.choices?.[0]?.message?.content || '').trim();
-        if (candidate) criticText = finalizeNarrationForTts(candidate, 135);
+        if (candidate) {
+        criticText = finalizeNarrationForTts(candidate, 135);
+        criticApplied = true;
+      }
       } else {
         console.warn(`[StoryFrame Script Critic] HTTP ${critic.status}; deterministic cleanup retained.`);
       }
@@ -2444,7 +2448,7 @@ export async function generateVoiceoverNarration(params: {
       console.warn('[StoryFrame Script Critic] unavailable; deterministic cleanup retained:', error instanceof Error ? error.message : String(error));
     }
   }
-  if ((!cfg.ollama.configured || !cfg.ollama.apiKey) && cfg.gemini.configured && cfg.gemini.apiKey && criticText) {
+  if (!criticApplied && cfg.gemini.configured && cfg.gemini.apiKey && criticText) {
     try {
       const critic = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.gemini.apiKey.trim())}`,
@@ -2466,6 +2470,7 @@ export async function generateVoiceoverNarration(params: {
         const candidate = String(data?.candidates?.[0]?.content?.parts?.map((part: { text?: string }) => part.text || '').join(' ') || '').trim();
         if (candidate) {
           criticText = finalizeNarrationForTts(candidate, 135);
+          criticApplied = true;
           console.info('[StoryFrame Script Critic] Gemini Flash correction applied.');
         }
       } else {
