@@ -369,7 +369,10 @@ export function planSmartMixedVideoScenes(params: {
     if (!videoCandidates.includes(engine)) videoCandidates.push(engine);
   };
 
-  if (stockOnly) {
+  if (mediaStrategy === 'ai_only') {
+    // AI-only projects animate their locked AI stills with FFmpeg; never introduce a second visual engine.
+    pushVideo('ffmpeg_motion');
+  } else if (stockOnly) {
     if (params.available.pexels) pushVideo('pexels_video');
     pushVideo('ffmpeg_motion');
   } else if (routingMode === 'cloudflare_flux_first' || routingMode === 'stock_and_ai_stretch') {
