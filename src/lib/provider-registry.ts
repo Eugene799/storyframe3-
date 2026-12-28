@@ -1800,16 +1800,15 @@ export async function generateSceneVideoClip(params: {
   );
 
   // Explicit FFmpeg motion slot (used by Smart Budget Router, stylized fiction, or visual metaphor scenes to animate bespoke AI keyframes cleanly)
-  if (
-    params.preferredVideoProvider === 'ffmpeg_motion' ||
-    (isStylizedStory && params.preferredVideoProvider === 'pexels_video')
-  ) {
+  if (isStylizedStory || params.preferredVideoProvider === 'ffmpeg_motion') {
+    // AI-only projects animate the already-locked still provider's keyframes with FFmpeg.
+    // Never invoke a second generative video provider that could introduce a new visual medium.
     return {
       videoUrl: null,
       providerUsed: 'ffmpeg_motion_compiler',
       modelUsed: 'h264-zoompan-motion',
       latencyMs: Date.now() - start,
-      note: 'Smart Rotation assigned stylized AI keyframe + FFmpeg Ken Burns camera motion.',
+      note: 'AI-only project locked to its single still-image provider plus FFmpeg Ken Burns motion.',
     };
   }
 
