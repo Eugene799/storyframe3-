@@ -21,6 +21,7 @@ const TABS = [
   'video_editor',
   'asset_library',
   'ai_voice_studio',
+  'caption_defects',
   'rendering_queue',
   'publishing_studio',
   'analytics',
@@ -79,4 +80,25 @@ test('grouped sub-tabs update the URL and browser Back/Forward restores the sele
   await expect(page).toHaveURL(/[?&]tab=analytics(?:&|$)/);
   await expect(page.getByRole('button', { name: 'Usage & Cost Analytics', exact: true }))
     .toHaveAttribute('aria-pressed', 'true');
+});
+
+
+test('video, image, narration, and caption QA are independent top-level tabs', async ({ page }) => {
+  await signIn(page);
+
+  const destinations = [
+    { label: 'Video Generator', tab: 'create_video', heading: 'Create Autonomous Video Production' },
+    { label: 'Image Generator', tab: 'image_generator', heading: 'Studio Keyframe & Reference Image Generator' },
+    { label: 'Narration Studio', tab: 'ai_voice_studio', heading: 'AI Voiceover & Narration Studio' },
+    { label: 'Caption Defects', tab: 'caption_defects', heading: 'Caption Defects & Narration Sync' },
+  ];
+
+  for (const destination of destinations) {
+    const navButton = page.locator('aside').getByRole('button', { name: destination.label, exact: true });
+    await expect(navButton).toBeVisible();
+    await navButton.click();
+    await expect(page).toHaveURL(new RegExp(`[?&]tab=${destination.tab}(?:&|$)`));
+    await expect(page.locator('main').getByRole('heading', { name: destination.heading, exact: true })).toBeVisible();
+    await expect(navButton).toHaveAttribute('aria-pressed', 'true');
+  }
 });
