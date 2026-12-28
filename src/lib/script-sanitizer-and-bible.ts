@@ -315,11 +315,13 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   const hasExplicitNonFictionIntent = /\b(devotional|motivation(?:al)?|lifestyle|business|news|essay|real[\s-]?world|non[\s-]?fiction|biography|memoir|sermon|reflection)\b/i.test(combined);
 
   let mode: PlannerGenreMode;
-  if (isStylizedAnim) {
-    mode = 'stylized_animation';
-  } else if (hasExplicitDocumentaryIntent && isDocExplainer) {
+  if (hasExplicitDocumentaryIntent && isDocExplainer) {
     mode = 'documentary_explainer';
-  } else if (hasExplicitFictionIntent && !hasExplicitNonFictionIntent) {
+  } else if (hasExplicitNonFictionIntent && !hasExplicitFictionIntent) {
+    mode = 'cinematic_essay';
+  } else if (isStylizedAnim) {
+    mode = 'stylized_animation';
+  } else if (hasExplicitFictionIntent) {
     mode = 'narrative_fiction';
   } else if (hasExplicitNonFictionIntent) {
     mode = 'cinematic_essay';
