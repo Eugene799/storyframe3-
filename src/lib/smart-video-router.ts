@@ -328,7 +328,8 @@ export function planSmartMixedVideoScenes(params: {
   };
 
   if (stockOnly) {
-    if (params.available.pexels) pushImage('pexels_photo');
+    // Pexels is mandatory; missing credentials must fail the scene, never switch media types.
+    pushImage('pexels_photo');
   } else if (routingMode === 'leonardo_first') {
     if (params.available.leonardo) pushImage('leonardo_ai');
     else if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
@@ -344,7 +345,7 @@ export function planSmartMixedVideoScenes(params: {
   }
 
   // Pick ONE locked image engine that fits the full-video visual budget
-  let lockedImageEngine: SceneImageChoice = imageCandidates[0] || 'studio_vault';
+  let lockedImageEngine: SceneImageChoice = stockOnly ? 'pexels_photo' : imageCandidates[0] || 'studio_vault';
   let budgetStretchActivated =
     routingMode === 'stock_and_ai_stretch' ||
     routingMode === 'cloudflare_flux_first' ||
