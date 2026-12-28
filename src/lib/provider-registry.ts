@@ -2255,8 +2255,8 @@ export async function generateSceneVideoClip(params: {
 }
 
 /**
- * Generates a real playable 24kHz mono 16-bit WAV audio data URL if ElevenLabs is not configured or unreachable,
- * sized dynamically to spoken word count so audio-driven scene timing never truncates speech.
+ * Generates a synthetic non-speech 24kHz WAV tone placeholder for offline diagnostics only.
+ * The voice API marks this result as synthetic and refuses to save it as narration.
  */
 function synthesizeHarmonicVoiceWavDataUrl(durationSec: number): string {
   const sampleRate = 24000;
