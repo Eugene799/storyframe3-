@@ -87,7 +87,7 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
       `Expected >=30% pure establishing/detail_insert shots with entities_in_shot=[], got ${pureEnvShots}`
     );
 
-    // Documentary scenes use one Pexels-only stock engine.
+    // Animation uses one AI still-image provider and FFmpeg-only motion on those keyframes.
     const mixPlan = planSmartMixedVideoScenes({
       sceneCount: scenes.length,
       mediaStrategy: story_bible.media_strategy,
@@ -100,8 +100,12 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
         everypixel: true,
       },
     });
-    assert.equal(mixPlan.providerCounts.pexels_video, scenes.length);
-    assert.equal(mixPlan.imageProviderCounts.pexels_photo, scenes.length);
+    assert.equal(mixPlan.providerCounts.ffmpeg_motion, scenes.length);
+    assert.equal(mixPlan.imageProviderCounts.cloudflare_workers_ai, scenes.length);
+    assert.equal(mixPlan.imageProviderCounts.pexels_photo, 0);
+    assert.equal(mixPlan.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(mixPlan.failoverVideoEngines.length, 0);
+    assert.equal(mixPlan.failoverImageEngines.length, 0);
     assert.equal(new Set(mixPlan.slots.map((s) => s.imageChoice)).size, 1);
     assert.equal(new Set(mixPlan.slots.map((s) => s.videoChoice)).size, 1);
   });
