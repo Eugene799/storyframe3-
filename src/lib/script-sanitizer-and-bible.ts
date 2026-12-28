@@ -1294,6 +1294,7 @@ export function extractCanonicalStoryBible(params: {
     llm.entities.forEach((rawEnt, idx) => {
       if (!rawEnt || typeof rawEnt !== 'object') return;
       const name = stripCollageAndTextTriggers(String(rawEnt.name || '')).trim();
+      if (!classification.isFictionMode && name && !combined.toLowerCase().includes(name.toLowerCase())) return;
       const visual_lock = normalizeEntityVisualLock(String(rawEnt.visual_lock || ''), 12);
       if (!name || !visual_lock) return;
       const id = slugifyEntityId(String(rawEnt.id || name), idx);
@@ -1305,7 +1306,9 @@ export function extractCanonicalStoryBible(params: {
 
   // 2. Protagonist / lead subject extraction purely from prompt or LLM output (NO hardcoded defaults)
   const rawLlmProtagonist = stripCollageAndTextTriggers(String(llm.protagonist || '').trim());
-  const rawLlmOutfit = normalizeEntityVisualLock(String(llm.outfit_lock || ''), 12);
+  const rawLlmOutfit = classification.isFictionMode
+    ? normalizeEntityVisualLock(String(llm.outfit_lock || ''), 12)
+    : '';
   const protagonistName = classification.isFictionMode
     ? String(llm.protagonistName || '').trim() ||
       extractProtagonistNameFromText(rawLlmProtagonist) ||
@@ -1321,10 +1324,9 @@ export function extractCanonicalStoryBible(params: {
     protagonist = `${entities[0].name}, ${entities[0].visual_lock}`;
   }
 
-  const outfitLock =
-    rawLlmOutfit ||
-    extractOutfitLockFromText(rawLlmProtagonist) ||
-    extractOutfitLockFromText(combined);
+  const outfitLock = classification.isFictionMode
+    ? rawLlmOutfit || extractOutfitLockFromText(rawLlmProtagonist) || extractOutfitLockFromText(combined)
+    : '';
 
   if (!protagonist && protagonistName) {
     protagonist = outfitLock ? `${protagonistName} in ${outfitLock}` : protagonistName;
