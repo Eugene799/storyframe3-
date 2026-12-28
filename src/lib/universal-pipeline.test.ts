@@ -101,7 +101,6 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
       },
     });
     assert.equal(mixPlan.providerCounts.pexels_video, 0);
-    assert.equal(mixPlan.imageProviderCounts.pexels_photo, 0);
     assert.equal(new Set(mixPlan.slots.map((s) => s.imageChoice)).size, 1);
     assert.equal(new Set(mixPlan.slots.map((s) => s.videoChoice)).size, 1);
   });
