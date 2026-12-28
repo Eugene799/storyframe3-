@@ -1,3 +1,4 @@
+import { DurableObject } from "cloudflare:workers";
 const PORT = 8080;
 const IDLE_MS = 15 * 60 * 1000;
 
