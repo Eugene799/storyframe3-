@@ -1160,7 +1160,7 @@ export async function compileRealMp4MasterFromScenes(params: {
       ? targetDurationSec <= 60
         ? Math.min(58.5, Number((targetDurationSec * 0.975).toFixed(3)))
         : Number((targetDurationSec * 1.05).toFixed(3))
-      : 59;
+      : Number((masterDurationSec + 0.5).toFixed(3));
     const minimumRuntimePaddingSec = Math.max(0, Number((minimumOutputDurationSec - masterDurationSec).toFixed(3)));
 
     // 4. Optional Burned-In Subtitles (.ass) synced to sanitized spoken timestamps
