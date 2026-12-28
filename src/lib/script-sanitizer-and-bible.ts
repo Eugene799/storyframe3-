@@ -306,13 +306,18 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   llmMediaStrategy?: string | null;
 }): GenreAndMediaStrategy {
   const combined = `${params.prompt || ''} ${params.title || ''} ${params.visualStyle || ''}`.trim();
+  // Negated "fictional protagonist/character" clauses describe what to avoid, not a fiction genre.
+  const classificationText = combined.replace(
+    /\b(?:do not|don't|never|no)\s+(?:(?:invent|include|use|create|add)\s+)?(?:a\s+)?fictional\s+(?:protagonist|character|narrator|person)\b/gi,
+    ' '
+  );
   const genreText = `${params.prompt || ''} ${params.title || ''}`;
   const isStylizedAnim = STYLIZED_ANIMATION_MEDIUM_REGEX.test(genreText);
-  const isNarrativeFiction = NARRATIVE_FICTION_GENRE_REGEX.test(combined);
-  const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(combined);
-  const hasExplicitDocumentaryIntent = /\b(documentary|explainer|history of|science of|case study|deep dive|mini[\s-]?doc)\b/i.test(combined);
-  const hasExplicitFictionIntent = /\b(science[\s-]?fiction|sci[\s-]?fi|fiction(?:al)?|fantasy|novel|short story|tale of|time travel|parallel world)\b/i.test(combined);
-  const hasExplicitNonFictionIntent = /\b(devotional|motivation(?:al)?|lifestyle|business|news|essay|real[\s-]?world|non[\s-]?fiction|biography|memoir|sermon|reflection)\b/i.test(combined);
+  const isNarrativeFiction = NARRATIVE_FICTION_GENRE_REGEX.test(classificationText);
+  const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(classificationText);
+  const hasExplicitDocumentaryIntent = /\b(documentary|explainer|history of|science of|case study|deep dive|mini[\s-]?doc)\b/i.test(classificationText);
+  const hasExplicitFictionIntent = /\b(science[\s-]?fiction|sci[\s-]?fi|fiction(?:al)?|fantasy|novel|short story|tale of|time travel|parallel world)\b/i.test(classificationText);
+  const hasExplicitNonFictionIntent = /\b(devotional|motivation(?:al)?|lifestyle|business|news|essay|real[\s-]?world|non[\s-]?fiction|biography|memoir|sermon|reflection)\b/i.test(classificationText);
 
   let mode: PlannerGenreMode;
   if (hasExplicitDocumentaryIntent && isDocExplainer) {
