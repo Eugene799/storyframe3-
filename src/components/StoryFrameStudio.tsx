@@ -849,6 +849,9 @@ export default function StoryFrameStudio() {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
   const activeProjectScenes = scenes.filter((s) => s.projectId === activeProject?.id);
+  const selectedVoiceSceneId = activeProjectScenes.some((scene) => scene.id === voiceSceneId)
+    ? voiceSceneId
+    : activeProjectScenes[0]?.id || '';
   const activeProjectScript = scripts.find((s) => s.projectId === activeProject?.id);
   const activeProjectStoryboard = storyboards.find((s) => s.projectId === activeProject?.id);
   const activeProjectAgentRuns = agentRuns.filter((a) => a.projectId === activeProject?.id);
@@ -1485,7 +1488,7 @@ export default function StoryFrameStudio() {
           voiceName: selectedVoiceName,
           stylePrompt: voiceStylePrompt,
           projectId: activeProject?.id,
-          sceneId: voiceSceneId || activeProjectScenes[0]?.id,
+          sceneId: selectedVoiceSceneId || undefined,
         }),
       });
       const data = await res.json();
@@ -3867,7 +3870,7 @@ export default function StoryFrameStudio() {
                     <label className="block text-xs font-medium text-slate-200">
                       Attach narration to scene
                       <select
-                        value={voiceSceneId || activeProjectScenes[0]?.id || ''}
+                        value={selectedVoiceSceneId}
                         onChange={(e) => setVoiceSceneId(e.target.value ? Number(e.target.value) : '')}
                         className="mt-1.5 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
                       >
