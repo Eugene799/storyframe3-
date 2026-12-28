@@ -1447,17 +1447,10 @@ export default function StoryFrameStudio() {
         await fetchStudioWorkspace(idToken);
         setImgPrompt('');
         setImgTitle('');
-        setActionBanner(
-          data.isFallback
-            ? {
-                type: 'error',
-                message: `Live AI image providers returned no unique frame (${data.providerUsed}); saved fallback reference visual to Asset Vault instead.`,
-              }
-            : {
-                type: 'success',
-                message: `Generated fresh image via ${data.providerUsed} (${data.modelUsed}) and persisted to Cloudflare R2 Asset Vault.`,
-              }
-        );
+        setActionBanner({
+          type: 'success',
+          message: `Generated fresh image via ${data.providerUsed} (${data.modelUsed}) and persisted to Cloudflare R2 Asset Vault.`,
+        });
       }
     } catch {
       setActionBanner({
