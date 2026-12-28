@@ -69,13 +69,16 @@ export async function POST(req: NextRequest) {
           .orderBy(asc(assets.createdAt))
           .limit(1)
       : [undefined];
-    const mediaStrategy = classifyPromptGenreAndMediaStrategy({
+    const classifiedMediaStrategy = classifyPromptGenreAndMediaStrategy({
       prompt: parentProject?.description || prompt,
       title: parentProject?.title || title,
       visualStyle: parentProject?.visualStyle,
     }).media_strategy;
     const savedBrief = parentProject?.creativeBriefJson as Record<string, unknown> | null | undefined;
     const storyBible = savedBrief?.storyBible as StoryBible | undefined;
+    const mediaStrategy = storyBible?.media_strategy === 'ai_only'
+      ? 'ai_only'
+      : classifiedMediaStrategy;
     const globalStyle = savedBrief?.globalStyle as GlobalStyleBible | undefined;
     const preferredImageProvider =
       mediaStrategy === 'stock_only'
