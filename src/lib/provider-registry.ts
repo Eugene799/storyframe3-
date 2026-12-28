@@ -38,6 +38,7 @@ import {
   buildSingleShotVisualPrompt,
   calculateTargetWordRange,
   detectAndFixNarrationRepetitionAndGrammar,
+  finalizeNarrationForTts,
   detectVisualMetaphorRequirement,
   evaluateStockMetadataRelevance,
   extractCanonicalStoryBible,
@@ -2249,7 +2250,37 @@ export async function generateVoiceoverNarration(params: {
 
   const naturalPass = rewriteAndValidateNarrationNaturalness(params.text);
   const grammarPass = detectAndFixNarrationRepetitionAndGrammar(naturalPass.text);
-  const sanitizedText = grammarPass.text;
+  let criticText = finalizeNarrationForTts(grammarPass.text, 135);
+
+  // Final LLM critic: repair grammar and remove padding without adding facts or changing meaning.
+  if (cfg.ollama.configured && cfg.ollama.apiKey && criticText) {
+    try {
+      const critic = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.ollama.apiKey}` },
+        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({
+          model: cfg.ollama.defaultModel,
+          messages: [
+            { role: 'system', content: 'You are a strict spoken-script copy editor. Return only the corrected narration. Fix grammar, fragments, truncation, redundant phrases, and abrupt generic calls to action. Remove trailing filler words such as today, daily, steadily, and for all. Do not add facts, characters, names, or claims. Preserve meaning and keep the result concise.' },
+            { role: 'user', content: `Polish this spoken narration, maximum 135 words: ${criticText}` },
+          ],
+          temperature: 0.1,
+          max_tokens: 420,
+        }),
+      });
+      if (critic.ok) {
+        const data = await critic.json();
+        const candidate = String(data?.choices?.[0]?.message?.content || '').trim();
+        if (candidate) criticText = finalizeNarrationForTts(candidate, 135);
+      } else {
+        console.warn(`[StoryFrame Script Critic] HTTP ${critic.status}; deterministic cleanup retained.`);
+      }
+    } catch (error) {
+      console.warn('[StoryFrame Script Critic] unavailable; deterministic cleanup retained:', error instanceof Error ? error.message : String(error));
+    }
+  }
+  const sanitizedText = criticText;
   if (!sanitizedText || naturalPass.wordCount === 0) {
     throw new Error(
       'TTS input rejected: narration contained only stage/music/SFX cues or empty text after sanitization.'
