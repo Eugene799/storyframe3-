@@ -1102,12 +1102,15 @@ export async function generateSceneImageAsset(params: {
       params.globalStyle?.is_stylized_fiction
   );
   // Stylized stories only generate images, so stock and vault engines fall back to Cloudflare.
-  const preferredProvider =
-    isStylizedStory &&
-    params.preferredImageProvider !== 'cloudflare_workers_ai' &&
-    params.preferredImageProvider !== 'leonardo_ai'
+  const preferredProvider = isStylizedStory
+    ? params.preferredImageProvider === 'leonardo_ai'
+      ? 'leonardo_ai'
+      : params.preferredImageProvider === 'cloudflare_workers_ai'
       ? 'cloudflare_workers_ai'
-      : params.preferredImageProvider;
+      : cfg.cloudflare.workersAiConfigured
+      ? 'cloudflare_workers_ai'
+      : 'leonardo_ai'
+    : params.preferredImageProvider;
   const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
 
   const imageRun = await unifiedProviderRegistry.executeWithFailover<{
@@ -1197,16 +1200,57 @@ export async function generateSceneImageAsset(params: {
               }
               if (attempt < 2) continue;
             }
-          } else if (cfRes.status === 429 || cfRes.status >= 500) {
-            if (attempt < 2) {
-              await new Promise((r) => setTimeout(r, 850));
-              continue;
+          } else if (attempt === 2) {
+            // SDXL is a last-resort fallback only after FLUX has failed all fresh-seed attempts.
+            const fallbackRes = await fetch(
+              `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/stabilityai/stable-diffusion-xl-base-1.0`,
+              {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
+                signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
+                body: JSON.stringify({
+                  prompt: promptForAttempt,
+                  negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
+                  num_steps: 24,
+                  guidance: 7.5,
+                  width: 768,
+                  height: 1024,
+                  seed: randomSeed + 100,
+                }),
+              }
+            ).catch(() => null);
+            if (fallbackRes?.ok) {
+              const fallbackType = (fallbackRes.headers.get('content-type') || '').toLowerCase();
+              let fallbackUri: string | null = null;
+              if (fallbackType.includes('application/json')) {
+                const data = await fallbackRes.json().catch(() => null);
+                const image = data?.result?.image;
+                if (typeof image === 'string' && image.length > 64) fallbackUri = `data:image/jpeg;base64,${image}`;
+              } else if (fallbackType.includes('image/')) {
+                const bytes = await fallbackRes.arrayBuffer();
+                if (bytes.byteLength > 256) fallbackUri = `data:${fallbackType.split(';')[0]};base64,${Buffer.from(bytes).toString('base64')}`;
+              }
+              if (fallbackUri) {
+                const qa = await runQaGateOnRemoteOrDataVisual({
+                  sourceUrl: fallbackUri,
+                  targetAspectRatio: validRatio,
+                  globalStyle: params.globalStyle,
+                  storyBible: params.storyBible,
+                  runVisionCheck: true,
+                });
+                if (qa.passed) {
+                  return {
+                    imageUrl: fallbackUri,
+                    providerUsed: 'cloudflare_workers_ai',
+                    modelUsed: '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+                    qaNotes: 'Passed visual and vision QA on SDXL fallback after FLUX errors.',
+                  };
+                }
+              }
             }
-            throw new ProviderInvocationError(`Cloudflare Workers AI HTTP ${cfRes.status}`, {
-              statusCode: cfRes.status,
-              retryAfterMs: parseRetryAfterMs(cfRes.headers.get('retry-after')),
-              retryable: true,
-            });
+          } else if (cfRes.status === 429 || cfRes.status >= 500) {
+            await new Promise((r) => setTimeout(r, 850));
+            continue;
           }
           break;
         }
