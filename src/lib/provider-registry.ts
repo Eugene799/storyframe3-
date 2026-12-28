@@ -1117,7 +1117,13 @@ export async function generateSceneImageAsset(params: {
       aspectRatio: validRatio,
       preferFast: isStylizedStory ? false : params.preferFastStock,
       preferredProvider,
-      excludeProviders: isStylizedStory ? ['pexels_photo'] : undefined,
+      excludeProviders: isStylizedStory
+        ? preferredProvider === 'leonardo_ai'
+          ? ['pexels_photo', 'cloudflare_workers_ai']
+          : ['pexels_photo', 'leonardo_ai']
+        : params.mediaStrategy === 'stock_only'
+        ? ['cloudflare_workers_ai', 'leonardo_ai', 'studio_vault']
+        : undefined,
     },
     async (ctx) => {
       if (ctx.provider.id === 'cloudflare_workers_ai') {
@@ -1144,6 +1150,7 @@ export async function generateSceneImageAsset(params: {
                 steps: 8,
                 width: 768,
                 height: 1024,
+                seed: randomSeed + attempt,
               }),
             }
           );
@@ -1237,6 +1244,7 @@ export async function generateSceneImageAsset(params: {
             targetAspectRatio: validRatio,
             globalStyle: params.globalStyle,
             storyBible: params.storyBible,
+            runVisionCheck: true,
           });
           if (qa.passed) {
             return {
