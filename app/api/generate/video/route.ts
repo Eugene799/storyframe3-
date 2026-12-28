@@ -66,23 +66,19 @@ export async function GET(req: NextRequest) {
 
     if (videoGenRunId) {
       const vgPoll = await pollVideoGenWorkflowRun(videoGenRunId);
-      let persistedUrl = vgPoll.downloadUrl;
-      if (vgPoll.status === 'succeeded' && vgPoll.downloadUrl) {
-        const safe = validateSafeExternalUrl(vgPoll.downloadUrl);
-        if (safe.valid) {
-          const dl = await fetch(vgPoll.downloadUrl, { signal: AbortSignal.timeout(15000) }).catch(() => null);
-          if (dl?.ok) {
-            const buf = Buffer.from(await dl.arrayBuffer());
-            if (buf.byteLength > 1024) {
-              const r2Upload = await uploadMediaBufferToR2({
-                objectKey: `vault/${decoded.uid}/videos/videogen_${videoGenRunId}_${Date.now()}.mp4`,
-                body: buf,
-                contentType: 'video/mp4',
-              });
-              persistedUrl = r2Upload.signedUrl;
-            }
-          }
+      let persistedUrl: string | null = null;
+      if (vgPoll.status === 'succeeded') {
+        if (!vgPoll.downloadUrl) {
+          return NextResponse.json(
+            { videoGenRunId, status: 'failed', error: 'VideoGen completed without a downloadable MP4 asset.' },
+            { status: 502 }
+          );
         }
+        const stored = await downloadAndStoreGeneratedVideo({
+          sourceUrl: vgPoll.downloadUrl,
+          objectKey: `vault/${decoded.uid}/videos/videogen_${videoGenRunId}_${Date.now()}.mp4`,
+        });
+        persistedUrl = stored.signedUrl;
       }
       return NextResponse.json({
         videoGenRunId,
@@ -231,25 +227,21 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        let r2SignedUrl = vg.downloadUrl;
+        let r2SignedUrl: string | null = null;
         let r2ObjectKey: string | null = null;
         let fileSizeBytes: number | null = null;
 
-        if (vg.status === 'succeeded' && vg.downloadUrl && validateSafeExternalUrl(vg.downloadUrl).valid) {
-          const dlRes = await fetch(vg.downloadUrl, { signal: AbortSignal.timeout(15000) }).catch(() => null);
-          if (dlRes?.ok) {
-            const buf = Buffer.from(await dlRes.arrayBuffer());
-            if (buf.byteLength > 1024) {
-              fileSizeBytes = buf.byteLength;
-              r2ObjectKey = `renders/${decoded.uid}/videogen_${vg.workflowRunId || Date.now()}.mp4`;
-              const uploaded = await uploadMediaBufferToR2({
-                objectKey: r2ObjectKey,
-                body: buf,
-                contentType: 'video/mp4',
-              });
-              r2SignedUrl = uploaded.signedUrl;
-            }
+        if (vg.status === 'succeeded') {
+          if (!vg.downloadUrl) {
+            throw new Error('VideoGen reported success without a downloadable MP4 asset.');
           }
+          const stored = await downloadAndStoreGeneratedVideo({
+            sourceUrl: vg.downloadUrl,
+            objectKey: `renders/${decoded.uid}/videogen_${vg.workflowRunId || Date.now()}.mp4`,
+          });
+          r2SignedUrl = stored.signedUrl;
+          r2ObjectKey = stored.objectKey;
+          fileSizeBytes = stored.sizeBytes;
         }
 
         let createdRenderJob = null;
@@ -264,8 +256,8 @@ export async function POST(req: NextRequest) {
               resolution: aspectRatio === '9:16' ? '1080x1920' : '1920x1080',
               aspectRatio,
               format: 'mp4',
-              status: vg.status === 'succeeded' ? 'completed' : 'rendering',
-              progress: vg.status === 'succeeded' ? 100 : 45,
+              status: vg.status === 'succeeded' && r2SignedUrl ? 'completed' : 'rendering',
+              progress: vg.status === 'succeeded' && r2SignedUrl ? 100 : 45,
               outputUrl: r2SignedUrl,
               r2ObjectKey,
               durationSec: Math.max(15, Math.round(durationSec || 30)),
@@ -275,19 +267,19 @@ export async function POST(req: NextRequest) {
             .returning();
           createdRenderJob = rj;
 
-          if (vg.status === 'succeeded' && r2SignedUrl) {
+          if (vg.status === 'succeeded' && r2SignedUrl && r2ObjectKey && fileSizeBytes !== null) {
             await db.insert(assets).values({
               userUid: decoded.uid,
               projectId,
               title: `VideoGen Script-to-Video (${body.visualPacing || 'MEDIUM'})`,
               assetType: 'video',
-              storageProvider: r2ObjectKey ? 'cloudflare_r2' : 'external',
-              objectKey: r2ObjectKey || `videogen/${vg.workflowRunId || Date.now()}.mp4`,
+              storageProvider: 'cloudflare_r2',
+              objectKey: r2ObjectKey,
               mediaUrl: r2SignedUrl,
               mimeType: 'video/mp4',
               aspectRatio,
               durationSec: Math.max(15, Math.round(durationSec || 30)),
-              sizeBytes: fileSizeBytes || 2450000,
+              sizeBytes: fileSizeBytes,
               promptUsed: prompt.slice(0, 500),
               providerName: 'videogen',
             });
@@ -310,7 +302,6 @@ export async function POST(req: NextRequest) {
           workflowRunId: vg.workflowRunId,
           projectId: vg.projectId,
           downloadUrl: r2SignedUrl,
-          rawDownloadUrl: vg.downloadUrl,
           r2ObjectKey,
           renderJob: createdRenderJob,
           note: vg.note,
