@@ -1078,7 +1078,7 @@ test('8. Sci-fi fiction coherence, Scene 1 protagonist name, verbatim outfit/ana
     colorGradeFilter: 'eq=contrast=1.05',
     hasTransitions: true,
   });
-  assert.ok(kb0.includes('scale=900:1600'), `Expected 1.25x upscale in Ken Burns filter: ${kb0}`);
+  assert.ok(kb0.includes('scale=900:1600'), `Expected 1.12x zoom range in Ken Burns filter: ${kb0}`);
   assert.ok(kb0.includes('s=720x1280:fps=30'), `Expected zoompan at output size 720x1280 and 30fps: ${kb0}`);
   assert.equal(kb0.includes('scale=720:1280:flags=lanczos'), false, `Expected no extra downscale pass: ${kb0}`);
   assert.ok(kb0.includes("z='1.00+0.12*"), `Scene 0 should zoom in 1.00->1.12: ${kb0}`);
