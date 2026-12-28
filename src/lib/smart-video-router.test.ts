@@ -101,7 +101,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
     assert.equal(plan.withinBudgetCap, true);
     assert.ok(plan.totalEstimatedProjectCostUsd <= 3.5);
     assert.equal(plan.lockedImageEngine, 'cloudflare_workers_ai');
-    assert.equal(plan.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(plan.lockedVideoEngine, 'pexels_video');
     assert.equal(plan.imageProviderCounts.cloudflare_workers_ai, 10);
     assert.equal(plan.imageProviderCounts.leonardo_ai, 0);
     assert.equal(plan.imageProviderCounts.pexels_photo, 0);
@@ -146,7 +146,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       sceneCount: 12,
       budgetCapUsd: 0.75,
       qualityTier: 'standard',
-      routingMode: 'videogen_first',
+      routingMode: 'stock_and_ai_stretch',
       mediaStrategy: 'stock_only',
       available: {
         videogen: true,
@@ -250,6 +250,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       sceneCount: 6,
       budgetCapUsd: 2.0,
       routingMode: 'cloudflare_flux_first',
+      mediaStrategy: 'ai_only',
       available: {
         videogen: true,
         everypixel: true,
