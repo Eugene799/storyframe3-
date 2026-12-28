@@ -576,7 +576,7 @@ export async function runOrchestrationReasoning(params: {
             ? baseStoryBible.canonical_character_token
             : baseStoryBible.protagonist
             ? `exactly ${baseStoryBible.protagonist}`
-            : cleanSubject,
+            : cleanSubject),
           action: actionText,
           setting: baseStoryBible.setting,
           lighting: lightCue,
