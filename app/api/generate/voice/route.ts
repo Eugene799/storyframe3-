@@ -214,7 +214,7 @@ export async function POST(req: NextRequest) {
         taskType: 'speech',
         modelName: result.modelUsed,
         unitsConsumed: text.length,
-        costUsd: 0.015,
+        costUsd: result.providerUsed === 'deepgram_tts' ? 0.008 : 0.015,
         latencyMs: result.latencyMs,
         success: true,
       });
