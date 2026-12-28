@@ -1635,6 +1635,10 @@ export function buildSingleShotVisualPrompt(params: {
     actionPart = syncNarrationColorCuesToVisualPrompt(params.narration, actionPart);
   }
 
+  const isEnvironmentOnlyShot =
+    (shotType === 'establishing' || shotType === 'detail_insert') &&
+    Array.isArray(params.entitiesInShot) &&
+    params.entitiesInShot.length === 0;
   const settingPart = (
     stripCollageAndTextTriggers(params.setting || '') ||
     bible?.setting ||
@@ -1654,6 +1658,14 @@ export function buildSingleShotVisualPrompt(params: {
     actionPart.split(/\s+/).length < 18
   ) {
     actionPart = `${actionPart}, set in ${settingPart}`;
+  }
+
+  if (isEnvironmentOnlyShot) {
+    const humanFigureTerms = /\\b(?:person|people|man|woman|child|children|worker|workers|crowd|human|figure|figures|silhouette|portrait|face|faces|body|bodies|character|characters)\\b/i;
+    if (humanFigureTerms.test(actionPart)) {
+      actionPart = settingPart || 'unoccupied landscape, architecture, natural light, and environmental details';
+    }
+    actionPart = `${actionPart}, no people, no human figures, no silhouettes`;
   }
 
   // 2. Lighting / color mood
