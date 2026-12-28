@@ -38,9 +38,16 @@ async function downloadAndStoreGeneratedVideo(params: {
     redirect: 'error',
   });
   if (!response.ok) throw new Error(`Generated video download failed with HTTP ${response.status}.`);
+  const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (contentType && !['video/mp4', 'application/octet-stream', 'binary/octet-stream'].includes(contentType)) {
+    throw new Error(`Generated video endpoint returned an unexpected content type: ${contentType}.`);
+  }
   const contentLength = Number(response.headers.get('content-length') || 0);
   if (contentLength > 512 * 1024 * 1024) throw new Error('Generated video exceeds the 512 MB asset limit.');
   const body = Buffer.from(await response.arrayBuffer());
+  if (contentLength > 0 && body.byteLength !== contentLength) {
+    throw new Error('Generated video download was truncated before R2 persistence.');
+  }
   if (body.byteLength <= 1024) throw new Error('Generated video download was empty or incomplete.');
   if (body.byteLength > 512 * 1024 * 1024) throw new Error('Generated video exceeds the 512 MB asset limit.');
   const uploaded = await uploadMediaBufferToR2({
@@ -76,7 +83,7 @@ export async function GET(req: NextRequest) {
         }
         const stored = await downloadAndStoreGeneratedVideo({
           sourceUrl: vgPoll.downloadUrl,
-          objectKey: `vault/${decoded.uid}/videos/videogen_${videoGenRunId}_${Date.now()}.mp4`,
+          objectKey: `vault/${decoded.uid}/videos/videogen_${videoGenRunId}.mp4`,
         });
         persistedUrl = stored.signedUrl;
       }
