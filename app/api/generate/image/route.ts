@@ -76,8 +76,8 @@ export async function POST(req: NextRequest) {
     }).media_strategy;
     const savedBrief = parentProject?.creativeBriefJson as Record<string, unknown> | null | undefined;
     const storyBible = savedBrief?.storyBible as StoryBible | undefined;
-    const mediaStrategy = storyBible?.media_strategy === 'ai_only'
-      ? 'ai_only'
+    const mediaStrategy = storyBible?.media_strategy === 'ai_only' || storyBible?.media_strategy === 'stock_only'
+      ? storyBible.media_strategy
       : classifiedMediaStrategy;
     const globalStyle = savedBrief?.globalStyle as GlobalStyleBible | undefined;
     const preferredImageProvider =
