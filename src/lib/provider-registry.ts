@@ -1179,7 +1179,8 @@ export async function generateSceneImageAsset(params: {
       aspectRatio: validRatio,
       preferFast: isStylizedStory ? false : params.preferFastStock,
       preferredProvider,
-      excludeProviders: isStylizedStory ? ['pexels_photo'] : undefined,
+      // Stock photography is disabled platform-wide; stock media is video-only.
+      excludeProviders: ['pexels_photo'],
     },
     async (ctx) => {
       if (ctx.provider.id === 'cloudflare_workers_ai') {
@@ -2212,12 +2213,7 @@ export async function generateSceneVideoClip(params: {
       if (ctx.provider.id === 'pexels_video') {
         const primary = await tryPexelsVideo(cleanQuery);
         if (primary) return primary;
-        const fallbackQuery = params.globalStyle?.is_dark_night_mood
-          ? 'dark room minimal desk lamp night'
-          : 'minimal studio work portrait';
-        if (fallbackQuery !== cleanQuery) {
-          return tryPexelsVideo(fallbackQuery);
-        }
+        // Do not substitute generic footage when scene-specific search has no acceptable match.
         return null;
       }
 
