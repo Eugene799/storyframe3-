@@ -9,7 +9,7 @@ test('caption QA accepts cue text that matches narration despite punctuation and
       { text: 'toward the old bridge.', startSec: 1.2, endSec: 2.4 },
     ],
     3,
-    'The river bends toward the old bridge.'
+    'Narrator: The river bends toward the old bridge. [soft wind]'
   );
 
   assert.equal(result.problems.length, 0);
