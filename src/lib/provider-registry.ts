@@ -1095,11 +1095,12 @@ export async function generateSceneImageAsset(params: {
     globalStyle: params.globalStyle,
   });
 
-  const isStylizedStory = Boolean(
-    params.forceAiGeneration ||
-      params.mediaStrategy === 'ai_only' ||
+  const isStylizedStory = params.mediaStrategy === 'ai_only' || (
+    params.mediaStrategy !== 'stock_only' && Boolean(
+      params.forceAiGeneration ||
       params.storyBible?.is_stylized_fiction ||
       params.globalStyle?.is_stylized_fiction
+    )
   );
   // Stylized stories only generate images, so stock and vault engines fall back to Cloudflare.
   const preferredProvider = isStylizedStory
