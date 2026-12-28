@@ -83,8 +83,8 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
       }
     }
     assert.ok(
-      pureEnvShots >= 2,
-      `Expected >=2 pure establishing/detail_insert shots with entities_in_shot=[], got ${pureEnvShots}`
+      pureEnvShots >= 3,
+      `Expected >=30% pure establishing/detail_insert shots with entities_in_shot=[], got ${pureEnvShots}`
     );
 
     // Documentary scenes use one Pexels-only stock engine.
@@ -233,6 +233,7 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     assert.ok(zoomOut.includes("z='1.12-0.12*"), `Expected 1.12->1.00 pull-out: ${zoomOut}`);
     assert.ok(pan.includes("z='1.12'"), `Expected 1.12 base zoom on pan: ${pan}`);
     assert.ok(tilt.includes("z='1.12'"), `Expected 1.12 base zoom on tilt: ${tilt}`);
+    assert.ok(zoomIn.includes('scale=1440:2560:force_original_aspect_ratio=increase:flags=lanczos'), 'Expected 2x Lanczos supersampling before zoompan');
   });
 
   it('4. Upper-frame overlay detector ignores natural sky/detail textures while still catching crisp binary sticker/logo badges', async () => {
