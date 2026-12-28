@@ -28,7 +28,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-const execFileAsync = promisify(execFile);
 import {
   type GlobalStyleBible,
   type StoryBible,
@@ -60,6 +59,8 @@ import {
   unifiedProviderRegistry,
   ProviderInvocationError,
 } from './unified-provider-registry.ts';
+
+const execFileAsync = promisify(execFile);
 
 function parseRetryAfterMs(headerVal: string | null): number | undefined {
   if (!headerVal) return undefined;
@@ -823,7 +824,12 @@ async function checkImageWithVisionModel(params: {
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict; fail-closed.' };
     const verdict = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
-    const failures = ['stackedBodies', 'duplicateFigures', 'missingOrMeltedFaces', 'extremeBlur', 'styleShift', 'eraClash', 'collageGrid'].filter((key) => verdict[key] === true);
+    const requiredFlags = ['stackedBodies', 'duplicateFigures', 'missingOrMeltedFaces', 'extremeBlur', 'styleShift', 'eraClash', 'collageGrid'];
+    if (!requiredFlags.every((key) => typeof verdict[key] === 'boolean')) {
+      console.warn('[StoryFrame Vision QA] verdict=REJECT flags=INVALID_SCHEMA');
+      return { passed: false, reason: 'Vision QA returned an incomplete verdict; fail-closed.' };
+    }
+    const failures = requiredFlags.filter((key) => verdict[key] === true);
     console.info(`[StoryFrame Vision QA] verdict=${failures.length ? 'REJECT' : 'PASS'} flags=${failures.join(',') || 'NONE'}`);
     return failures.length
       ? { passed: false, reason: `Vision QA rejected image: ${failures.join(', ')}.` }
