@@ -178,6 +178,53 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
   }
 });
 
+test('production video uploads require verified durable Cloudflare R2 storage', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const unconfigured = new CloudflareR2StorageAdapter({
+      configProvider: () => ({
+        configured: false,
+        bucketName: 'storyframe-edge',
+      }),
+    });
+    await assert.rejects(
+      unconfigured.putObject({
+        objectKey: 'projects/42/master.mp4',
+        body: Buffer.from('mp4-binary-payload'),
+        contentType: 'video/mp4',
+      }),
+      (error: unknown) => error instanceof R2StorageError && error.code === 'R2_VIDEO_STORAGE_REQUIRED'
+    );
+
+    const unavailable = new CloudflareR2StorageAdapter({
+      configProvider: () => ({
+        configured: true,
+        endpoint: 'https://broken.r2.cloudflarestorage.com',
+        accessKeyId: 'ak',
+        secretAccessKey: 'sk',
+        bucketName: 'broken-bucket',
+      }),
+      s3ClientFactory: () => ({
+        async send() {
+          throw new Error('ECONNRESET upstream R2 outage');
+        },
+      }),
+    });
+    await assert.rejects(
+      unavailable.putObject({
+        objectKey: 'projects/42/master.mp4',
+        body: Buffer.from('mp4-binary-payload'),
+        contentType: 'video/mp4',
+      }),
+      (error: unknown) => error instanceof R2StorageError && error.code === 'R2_PUT_FAILED'
+    );
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});
+
 test('CloudflareR2StorageAdapter falls back transparently to confined local HMAC vault when R2 errors or is unconfigured', async () => {
   const tmpVault = await fs.mkdtemp(path.join(os.tmpdir(), 'r2-fallback-test-'));
   try {
