@@ -263,10 +263,15 @@ export async function PATCH(req: NextRequest) {
                 })
               : Promise.resolve(null),
           ]);
+          if (imgRes.isFallback) {
+            throw new Error(
+              'Scene regeneration stopped: no live image provider returned a scene-verified image. The existing scene image was preserved and credits will be refunded.'
+            );
+          }
           imageProviderUsed = imgRes.providerUsed;
           imageModelUsed = imgRes.modelUsed;
           imageLatencyMs = imgRes.latencyMs;
-          imageIsFallback = Boolean(imgRes.isFallback);
+          imageIsFallback = false;
           finalImageUrl = imgRes.imageUrl;
           finalVideoUrl = videoRes?.videoUrl || existingScene.videoClipUrl;
           storageProvider = imgRes.isFallback ? 'local_vault' : 'cloudflare_r2';
