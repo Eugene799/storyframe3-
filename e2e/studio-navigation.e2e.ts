@@ -54,6 +54,7 @@ test('all 16 Studio tabs deep-link and keep the active sidebar state in sync', a
     await expect(page).toHaveURL(new RegExp(`[?&]tab=${tab}(?:&|$)`));
     await expect(page.locator('aside button[aria-pressed="true"]')).toHaveCount(1);
     await expect(page.locator('main')).toBeVisible();
+    await expect(page.locator('main').getByRole('heading').first()).toBeVisible();
   }
 });
 
