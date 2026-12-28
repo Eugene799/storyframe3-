@@ -179,8 +179,9 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
         pexels: true,
       },
     });
-    assert.equal(vgPlan.lockedVideoEngine, 'videogen');
-    assert.equal(vgPlan.providerCounts.videogen, 6);
+    assert.equal(vgPlan.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(vgPlan.providerCounts.videogen, 0);
+    assert.equal(vgPlan.providerCounts.ffmpeg_motion, 6);
 
     const epPlan = planSmartMixedVideoScenes({
       sceneCount: 6,
@@ -195,8 +196,9 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
         pexels: true,
       },
     });
-    assert.equal(epPlan.lockedVideoEngine, 'everypixel_video');
-    assert.equal(epPlan.providerCounts.everypixel_video, 6);
+    assert.equal(epPlan.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(epPlan.providerCounts.everypixel_video, 0);
+    assert.equal(epPlan.providerCounts.ffmpeg_motion, 6);
 
     const stretchPlan = planSmartMixedVideoScenes({
       sceneCount: 8,
