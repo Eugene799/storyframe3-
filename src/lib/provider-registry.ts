@@ -511,7 +511,6 @@ export async function runOrchestrationReasoning(params: {
     ];
 
     const isFictionMode = baseStoryBible.mode === 'narrative_fiction' || baseStoryBible.mode === 'stylized_animation';
-    const isStockOnly = baseStoryBible.media_strategy === 'stock_only';
     const environmentActions = ['an unoccupied mountain landscape with wind moving through tall grass','weathered architecture and sunlight moving across empty stone surfaces','a close detail of leaves, water, and natural light with no people present','an empty coastal horizon with waves breaking against dark rock','quiet objects arranged naturally on a wooden work surface, no people'];
     const heroName = baseStoryBible.protagonistName || '';
     const heroSubject = heroName || 'the protagonist';
