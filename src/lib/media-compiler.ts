@@ -1258,7 +1258,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         ? `,ass='${escapeFFmpegFilterPath(assPath)}'`
         : '';
     filterParts.push(
-      `${currentVLabel}fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28,tpad=stop_mode=clone:stop_duration=${minimumRuntimePaddingSec}${assClause},scale=out_range=tv,format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
+      `${currentVLabel}fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28,tpad=stop_mode=clone:stop_duration=${minimumRuntimePaddingSec},trim=duration=${maximumOutputDurationSec}${assClause},scale=out_range=tv,format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
     );
 
     if (enableMusicBed) {
@@ -1270,7 +1270,7 @@ export async function compileRealMp4MasterFromScenes(params: {
         `[bg_quiet][vo_sc]sidechaincompress=threshold=0.015:ratio=5:attack=30:release=350[bg_ducked]`
       );
       filterParts.push(
-        `[vo_mix][bg_ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
+        `[vo_mix][bg_ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},atrim=0:${maximumOutputDurationSec},aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
       );
     } else {
       filterParts.push(
