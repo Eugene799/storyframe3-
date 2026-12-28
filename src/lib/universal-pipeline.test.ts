@@ -87,7 +87,7 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
       `Expected >=2 pure establishing/detail_insert shots with entities_in_shot=[], got ${pureEnvShots}`
     );
 
-    // Single locked visual engine with zero Pexels stock
+    // Documentary scenes use one Pexels-only stock engine.
     const mixPlan = planSmartMixedVideoScenes({
       sceneCount: scenes.length,
       mediaStrategy: story_bible.media_strategy,
@@ -100,8 +100,8 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
         everypixel: true,
       },
     });
-    assert.equal(mixPlan.providerCounts.pexels_video, 0);
-    assert.equal(mixPlan.imageProviderCounts.pexels_photo, 0);
+    assert.equal(mixPlan.providerCounts.pexels_video, scenes.length);
+    assert.equal(mixPlan.imageProviderCounts.pexels_photo, scenes.length);
     assert.equal(new Set(mixPlan.slots.map((s) => s.imageChoice)).size, 1);
     assert.equal(new Set(mixPlan.slots.map((s) => s.videoChoice)).size, 1);
   });
