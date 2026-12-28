@@ -1139,7 +1139,7 @@ export async function compileRealMp4MasterFromScenes(params: {
     let timelineCursor = 0;
     for (let i = 0; i < segmentSpecs.length; i++) {
       const seg = segmentSpecs[i];
-      const sceneStartSec = i === 0 ? 0 : Math.max(0, timelineCursor - crossfadeSec);
+      const sceneStartSec = i === 0 ? 0 : useHardCuts ? timelineCursor : Math.max(0, timelineCursor - crossfadeSec);
       timelineSegments.push({
         sceneStartSec,
         voiceDelaySec: seg.voiceDelaySec,
