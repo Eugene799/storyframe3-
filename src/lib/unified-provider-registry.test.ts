@@ -53,6 +53,12 @@ test('UnifiedProviderRegistry resolves capability chains by quality tier, budget
   assert.ok(tightBudget.excluded.some((e) => e.providerId === 'leonardo_ai'));
   assert.equal(tightBudget.ordered[0].spec.id, 'cloudflare_workers_ai');
 
+  // Voice failover prefers ElevenLabs, then configured Deepgram Aura-2, then the local tone fallback.
+  const voiceChain = registry.resolveFailoverChain({ capability: 'voice' });
+  const voiceIds = voiceChain.ordered.map((candidate) => candidate.spec.id);
+  assert.ok(voiceIds.indexOf('elevenlabs') < voiceIds.indexOf('deepgram_tts'));
+  assert.ok(voiceIds.indexOf('deepgram_tts') < voiceIds.indexOf('storyframe_dsp_fallback'));
+
   // Duration > 10s excludes VideoGen & Everypixel (maxDurationSec=10) and routes directly to Pexels Video
   const longClip = registry.resolveFailoverChain({
     capability: 'video',
