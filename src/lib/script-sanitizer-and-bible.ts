@@ -244,7 +244,7 @@ const STOCK_STOP_WORDS = new Set([
 ]);
 
 export const ANTI_COLLAGE_NEGATIVE_PROMPT =
-  'stacked bodies, two people stacked vertically, floating person, double head, headless, claymation, low-poly 3D, Sims, plastic skin, blurry, out of focus, deformed hands, collage, grid, text, watermark, split screen, tiled panels, duplicate characters, extra limbs, cropped face, floating torso, missing legs, fused fingers, monochrome, style drift';
+  'stacked bodies, two people stacked vertically, floating person, double head, headless, claymation, low-poly 3D, Sims, plastic skin, blurry, out of focus, deformed hands, collage, grid, text, watermark, split screen, tiled panels, duplicate characters, extra limbs, cropped face, floating torso, missing legs, amputated, fused fingers, monochrome, style drift';
 
 // Generic medium/genre classification patterns (zero hardcoded character or story specifics)
 const STYLIZED_ANIMATION_MEDIUM_REGEX =
