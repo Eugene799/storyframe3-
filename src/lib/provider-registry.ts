@@ -835,6 +835,7 @@ const SCENE_CAMERA_VARIATIONS = [
 async function checkImageWithVisionModel(params: {
   dataUri: string;
   protagonistHint?: string;
+  expectedStyle?: string;
 }): Promise<{ passed: boolean; reason?: string }> {
   const cfg = getServerEnvConfig();
   if (!params.dataUri.startsWith('data:image/')) {
@@ -860,7 +861,7 @@ async function checkImageWithVisionModel(params: {
       'Inspect this single video frame. Return ONLY JSON with boolean keys:',
       'stackedBodies, duplicateFigures, missingOrMeltedFaces, extremeBlur, styleShift, eraClash, collageGrid.',
       'Flag stacked/duplicated human figures, missing/deformed faces, severe blur, cartoon/claymation or incompatible medium changes, ancient clothing with modern skyscrapers, or multi-panel collage layouts.',
-      `Expected consistent project style. Subject hint: ${params.protagonistHint || 'none'}.`,
+      `Expected locked project medium and style: ${params.expectedStyle || 'cinematic 35mm live-action film photography'}. Reject visible medium/style drift from that reference. Subject hint: ${params.protagonistHint || 'none'}.`,
     ].join(' ');
     if (!cfg.cloudflare.workersAiConfigured || !cfg.cloudflare.apiToken || !cfg.cloudflare.accountId) {
       if (!cfg.gemini.configured || !cfg.gemini.apiKey) {
@@ -975,6 +976,7 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       const vision = await checkImageWithVisionModel({
         dataUri: `data:${mime};base64,${imageBytes.toString('base64')}`,
         protagonistHint: params.storyBible?.protagonist,
+        expectedStyle: params.storyBible?.canonical_visual_style || params.globalStyle?.camera_style,
       });
       if (!vision.passed) {
         return {
