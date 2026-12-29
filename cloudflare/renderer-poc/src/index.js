@@ -1,15 +1,22 @@
 import { DurableObject } from "cloudflare:workers";
+
 const PORT = 8080;
 const IDLE_MS = 15 * 60 * 1000;
+const MAX_MANIFEST_BYTES = 32 * 1024;
+const MAX_VIDEO_BYTES = 512 * 1024 * 1024;
+const RENDER_QUEUE = "storyframe-render-jobs";
+const RENDER_DLQ = "storyframe-render-jobs-dlq";
 
 export class RendererContainer extends DurableObject {
   starting;
+
   constructor(ctx, env) {
     super(ctx, env);
     this.ctx = ctx;
     this.env = env;
     if (ctx.container?.running) ctx.waitUntil(ctx.container.setInactivityTimeout(IDLE_MS));
   }
+
   async fetch(request) {
     this.starting ??= this.startAndWait().finally(() => { this.starting = undefined; });
     await this.starting;
@@ -20,6 +27,7 @@ export class RendererContainer extends DurableObject {
     forwarded.headers.delete("host");
     return this.ctx.container.getTcpPort(PORT).fetch(forwarded);
   }
+
   async startAndWait() {
     const container = this.ctx.container;
     if (!container.running) {
@@ -46,11 +54,24 @@ export class RendererContainer extends DurableObject {
 
 const json = (status, body) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const safeId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
-const MAX_MANIFEST_BYTES = 32 * 1024;
+const objectPrefix = (projectId, jobId) => `cloudflare-render-poc/${projectId}/${jobId}`;
+const statusKey = (projectId, jobId) => objectPrefix(projectId, jobId) + ".json";
+const outputKey = (projectId, jobId) => objectPrefix(projectId, jobId) + ".mp4";
+
+function authorized(request, env) {
+  return Boolean(env.RENDERER_SHARED_SECRET) &&
+    request.headers.get("authorization") === "Bearer " + env.RENDERER_SHARED_SECRET;
+}
+
 async function readManifest(request) {
-  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") || "")) throw new Error("Content-Type must be application/json");
-  const declared = Number(request.headers.get("content-length") || 0);
-  if (declared > MAX_MANIFEST_BYTES) throw new Error("Manifest exceeds 32 KiB");
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") || "")) {
+    throw new Error("Content-Type must be application/json");
+  }
+  const declaredHeader = request.headers.get("content-length");
+  const declared = declaredHeader === null ? null : Number(declaredHeader);
+  if (declared !== null && (!Number.isSafeInteger(declared) || declared < 0 || declared > MAX_MANIFEST_BYTES)) {
+    throw new Error("Manifest exceeds 32 KiB or has an invalid Content-Length");
+  }
   if (!request.body) throw new Error("Manifest body is required");
   const reader = request.body.getReader();
   const chunks = [];
@@ -75,39 +96,140 @@ async function readManifest(request) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
+function validateManifest(manifest, env) {
+  if (!safeId(manifest?.projectId) || !safeId(manifest?.jobId) || typeof manifest?.sourceUrl !== "string") {
+    throw new Error("projectId, jobId, and sourceUrl are required");
+  }
+  let source;
+  try { source = new URL(manifest.sourceUrl); } catch { throw new Error("Invalid source URL"); }
+  const suffixes = (env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com")
+    .split(",").map((s) => s.trim().toLowerCase());
+  const expectedHost = env.R2_ACCOUNT_ID ? env.R2_ACCOUNT_ID.toLowerCase() + ".r2.cloudflarestorage.com" : "";
+  if (source.protocol !== "https:" || source.username || source.password || source.port || source.hash ||
+      !expectedHost || source.hostname.toLowerCase() !== expectedHost ||
+      !suffixes.some((s) => s && (source.hostname === s || source.hostname.endsWith("." + s)))) {
+    throw new Error("Source URL must use this account's HTTPS R2 endpoint without credentials or a custom port");
+  }
+  return { projectId: manifest.projectId, jobId: manifest.jobId, sourceUrl: source.toString() };
+}
+
+async function writeStatus(env, projectId, jobId, value) {
+  await env.RENDER_OUTPUTS.put(statusKey(projectId, jobId), JSON.stringify({
+    projectId, jobId, updatedAt: new Date().toISOString(), ...value
+  }), {
+    httpMetadata: { contentType: "application/json", cacheControl: "private, no-store" },
+    customMetadata: { projectId, jobId, status: value.status || "unknown" }
+  });
+}
+
+async function readStatus(env, projectId, jobId) {
+  const object = await env.RENDER_OUTPUTS.get(statusKey(projectId, jobId));
+  if (!object) return null;
+  return JSON.parse(await object.text());
+}
+
+async function renderAndStore(manifest, env) {
+  const key = outputKey(manifest.projectId, manifest.jobId);
+  const existing = await env.RENDER_OUTPUTS.head(key);
+  if (existing?.customMetadata?.projectId === manifest.projectId &&
+      existing?.customMetadata?.jobId === manifest.jobId &&
+      existing.size > 1024 && existing.size <= MAX_VIDEO_BYTES) {
+    await writeStatus(env, manifest.projectId, manifest.jobId, {
+      status: "completed", objectKey: key, sizeBytes: existing.size,
+      etag: existing.etag, videoCodec: existing.customMetadata.videoCodec || "h264",
+      audioCodec: existing.customMetadata.audioCodec || "unknown", recovered: true
+    });
+    return;
+  }
+
+  await writeStatus(env, manifest.projectId, manifest.jobId, { status: "running" });
+  const id = env.RENDERER.idFromName("storyframe-ffmpeg-renderer-poc");
+  const rendered = await env.RENDERER.get(id).fetch("https://container/render", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sourceUrl: manifest.sourceUrl })
+  });
+  if (!rendered.ok) {
+    const detail = await rendered.text();
+    throw new Error("Container render failed with HTTP " + rendered.status + ": " + detail.slice(0, 800));
+  }
+  if (!rendered.body || !/^video\/mp4(?:\s*;|$)/i.test(rendered.headers.get("content-type") || "")) {
+    throw new Error("Renderer did not return an MP4 stream");
+  }
+  const declaredHeader = rendered.headers.get("content-length");
+  const declared = declaredHeader === null ? null : Number(declaredHeader);
+  if (declared !== null && (!Number.isSafeInteger(declared) || declared <= 1024 || declared > MAX_VIDEO_BYTES)) {
+    throw new Error("Renderer returned an invalid or oversized MP4 Content-Length");
+  }
+
+  const videoCodec = rendered.headers.get("x-storyframe-video-codec") || "unknown";
+  const audioCodec = rendered.headers.get("x-storyframe-audio-codec") || "unknown";
+  const stored = await env.RENDER_OUTPUTS.put(key, rendered.body, {
+    httpMetadata: { contentType: "video/mp4", cacheControl: "private, no-store" },
+    customMetadata: { projectId: manifest.projectId, jobId: manifest.jobId, videoCodec, audioCodec }
+  });
+  if (!stored || stored.size <= 1024 || stored.size > MAX_VIDEO_BYTES ||
+      (declared !== null && stored.size !== declared)) {
+    throw new Error("R2 output size verification failed");
+  }
+  await writeStatus(env, manifest.projectId, manifest.jobId, {
+    status: "completed", objectKey: key, etag: stored.etag, sizeBytes: stored.size,
+    videoCodec, audioCodec
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") return json(200, { ok: true, service: "storyframe-renderer-poc" });
-    if (request.method !== "POST" || url.pathname !== "/render") return json(404, { error: "Not found" });
-    if (!env.RENDERER_SHARED_SECRET || request.headers.get("authorization") !== "Bearer " + env.RENDERER_SHARED_SECRET) return json(401, { error: "Unauthorized" });
+    if (request.method === "GET" && url.pathname === "/health") {
+      return json(200, { ok: true, service: "storyframe-renderer-poc", mode: "queue-backed" });
+    }
+    if (!authorized(request, env)) return json(401, { error: "Unauthorized" });
 
-    let manifest;
-    try { manifest = await readManifest(request); }
-    catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid JSON manifest" }); }
-    if (!safeId(manifest?.projectId) || !safeId(manifest?.jobId) || typeof manifest?.sourceUrl !== "string") return json(400, { error: "projectId, jobId, and sourceUrl are required" });
-    let source;
-    try { source = new URL(manifest.sourceUrl); } catch { return json(400, { error: "Invalid source URL" }); }
-    const suffixes = (env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com").split(",").map((s) => s.trim().toLowerCase());
-    const expectedHost = env.R2_ACCOUNT_ID ? env.R2_ACCOUNT_ID.toLowerCase() + ".r2.cloudflarestorage.com" : "";
-    if (source.protocol !== "https:" || source.username || source.password || source.port || source.hash ||
-        !expectedHost || source.hostname.toLowerCase() !== expectedHost ||
-        !suffixes.some((s) => s && (source.hostname === s || source.hostname.endsWith("." + s)))) {
-      return json(400, { error: "Source URL must use this account's HTTPS R2 endpoint without credentials or a custom port" });
+    if (request.method === "POST" && url.pathname === "/enqueue") {
+      let manifest;
+      try { manifest = validateManifest(await readManifest(request), env); }
+      catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }
+      try {
+        const current = await readStatus(env, manifest.projectId, manifest.jobId);
+        if (current?.status === "completed" && current.objectKey === outputKey(manifest.projectId, manifest.jobId)) {
+          const existing = await env.RENDER_OUTPUTS.head(current.objectKey);
+          if (existing && existing.size === current.sizeBytes) return json(200, { ok: true, duplicate: true, ...current });
+        }
+        await writeStatus(env, manifest.projectId, manifest.jobId, { status: "pending" });
+        await env.RENDER_QUEUE.send(manifest);
+        return json(202, { ok: true, accepted: true, projectId: manifest.projectId, jobId: manifest.jobId, status: "pending" });
+      } catch {
+        await writeStatus(env, manifest.projectId, manifest.jobId, { status: "failed", error: "Queue submission failed" }).catch(() => {});
+        return json(503, { error: "Render job could not be queued" });
+      }
     }
 
-    const id = env.RENDERER.idFromName("storyframe-ffmpeg-renderer-poc");
-    const rendered = await env.RENDERER.get(id).fetch("https://container/render", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceUrl: source.toString() })
-    });
-    if (!rendered.ok) return new Response(await rendered.text(), { status: rendered.status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
-    if (!rendered.body) return json(502, { error: "Renderer returned no MP4 body" });
+    if (request.method === "GET" && url.pathname === "/status") {
+      const projectId = url.searchParams.get("projectId") || "";
+      const jobId = url.searchParams.get("jobId") || "";
+      if (!safeId(projectId) || !safeId(jobId)) return json(400, { error: "Valid projectId and jobId are required" });
+      const status = await readStatus(env, projectId, jobId);
+      return status ? json(200, status) : json(404, { error: "Render job not found" });
+    }
 
-    const objectKey = "cloudflare-render-poc/" + manifest.projectId + "/" + manifest.jobId + ".mp4";
-    const stored = await env.RENDER_OUTPUTS.put(objectKey, rendered.body, {
-      httpMetadata: { contentType: "video/mp4", cacheControl: "private, no-store" },
-      customMetadata: { projectId: manifest.projectId, jobId: manifest.jobId, videoCodec: rendered.headers.get("x-storyframe-video-codec") || "unknown", audioCodec: rendered.headers.get("x-storyframe-audio-codec") || "unknown" }
-    });
-    return json(200, { ok: true, objectKey, etag: stored.etag, sizeBytes: stored.size, storageProvider: "cloudflare_r2", videoCodec: rendered.headers.get("x-storyframe-video-codec") || "unknown", audioCodec: rendered.headers.get("x-storyframe-audio-codec") || "unknown" });
+    return json(404, { error: "Not found" });
+  },
+
+  async queue(batch, env) {
+    for (const message of batch.messages) {
+      const body = message.body;
+      if (batch.queue === RENDER_DLQ) {
+        if (safeId(body?.projectId) && safeId(body?.jobId)) {
+          await writeStatus(env, body.projectId, body.jobId, {
+            status: "failed", error: "Render job exhausted automatic queue retries"
+          });
+        }
+        continue;
+      }
+      if (batch.queue !== RENDER_QUEUE) throw new Error("Unexpected queue: " + batch.queue);
+      const manifest = validateManifest(body, env);
+      await renderAndStore(manifest, env);
+    }
   }
 };
