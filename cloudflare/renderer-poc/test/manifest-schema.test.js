@@ -22,7 +22,7 @@ function fixture(overrides = {}) {
       audioCodec: "aac", audioSampleRate: 48000, audioChannels: 2,
       keyPrefix: "master-renders/project-1/job-1"
     },
-    globalStyle: { styleBibleId: "style-1" },
+    globalStyle: { time_of_day: "golden hour", palette: "warm amber", setting_world: "coastal village", camera_style: "cinematic", negative_rules: "no text artifacts", is_dark_night_mood: false },
     preferences: { burnSubtitles: true, enableMusicBed: false, captionStyle: "classic_clean", audioBedPreset: "ambient_subtle", sceneMotionMode: "hybrid_hero" },
     scenes: [{
       sceneNumber: 1, title: "Opening", durationSec: 12, cameraMovement: "Static Hold",
@@ -111,6 +111,16 @@ test("rejects invalid per-scene voice controls", () => {
   assert.throws(() => validateMasterRenderManifest(fixture({ scenes: [{ ...fixture().scenes[0], voicePace: 1.3 }] }), env, now), /voicePace/);
   assert.throws(() => validateMasterRenderManifest(fixture({ scenes: [{ ...fixture().scenes[0], pauseAfterSec: 2 }] }), env, now), /pauseAfterSec/);
   assert.throws(() => validateMasterRenderManifest(fixture({ scenes: [{ ...fixture().scenes[0], voiceEnergy: "shout" }] }), env, now), /voiceEnergy/);
+});
+
+
+test("rejects manifests missing fields required by the Render compiler global style type", () => {
+  assert.throws(() => validateMasterRenderManifest(fixture({
+    globalStyle: { time_of_day: "night" }
+  }), env, now), /globalStyle.palette/);
+  assert.throws(() => validateMasterRenderManifest(fixture({
+    globalStyle: { ...fixture().globalStyle, is_dark_night_mood: "false" }
+  }), env, now), /is_dark_night_mood/);
 });
 
 test("publishes explicit hard limits for callers and future tests", () => {
