@@ -62,7 +62,7 @@ The status endpoint is not a public media URL. StoryFrame can use its existing R
 - Queue batch size and consumer concurrency are both one to avoid concurrent use of the single POC renderer.
 - Main queue retries three times with a 30-second retry delay, then sends exhausted messages to the dead-letter queue.
 - The Worker validates the exact account R2 hostname and the `story-frames` bucket path. The container independently validates HTTPS and the R2 host suffix.
-- The Worker rejects non-JSON manifests and caps request bodies at 32 KiB before parsing.
+- The Worker rejects non-JSON manifests and caps request bodies at 1 MiB before parsing. Versioned master-render manifests are validated against the schema limits (150 scenes and 900 seconds); the legacy one-clip payload remains supported.
 - The container independently caps its manifest body at 32 KiB.
 - FFmpeg is limited to 12 minutes.
 - Output is not recorded as a StoryFrame render job, attached to a scene, or charged to a user.
