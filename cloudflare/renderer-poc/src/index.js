@@ -85,7 +85,7 @@ async function readManifestBytes(request) {
   const declaredHeader = request.headers.get("content-length");
   const declared = declaredHeader === null ? null : Number(declaredHeader);
   if (declared !== null && (!Number.isSafeInteger(declared) || declared < 0 || declared > MAX_MANIFEST_BYTES)) {
-    throw new Error("Manifest exceeds 32 KiB or has an invalid Content-Length");
+    throw new Error("Manifest exceeds 1 MiB or has an invalid Content-Length");
   }
   if (!request.body) throw new Error("Manifest body is required");
   const reader = request.body.getReader();
@@ -98,7 +98,7 @@ async function readManifestBytes(request) {
       size += value.byteLength;
       if (size > MAX_MANIFEST_BYTES) {
         await reader.cancel();
-        throw new Error("Manifest exceeds 32 KiB");
+        throw new Error("Manifest exceeds 1 MiB");
       }
       chunks.push(value);
     }
