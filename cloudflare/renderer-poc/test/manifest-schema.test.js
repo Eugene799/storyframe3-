@@ -107,6 +107,12 @@ test("rejects unsupported render presets and noncanonical output paths", () => {
   assert.throws(() => validateMasterRenderManifest(fixture({ preferences: { ...fixture().preferences, sceneMotionMode: "custom" } }), env, now), /sceneMotionMode/);
 });
 
+test("rejects invalid per-scene voice controls", () => {
+  assert.throws(() => validateMasterRenderManifest(fixture({ scenes: [{ ...fixture().scenes[0], voicePace: 1.3 }] }), env, now), /voicePace/);
+  assert.throws(() => validateMasterRenderManifest(fixture({ scenes: [{ ...fixture().scenes[0], pauseAfterSec: 2 }] }), env, now), /pauseAfterSec/);
+  assert.throws(() => validateMasterRenderManifest(fixture({ scenes: [{ ...fixture().scenes[0], voiceEnergy: "shout" }] }), env, now), /voiceEnergy/);
+});
+
 test("publishes explicit hard limits for callers and future tests", () => {
   assert.deepEqual(MASTER_RENDER_LIMITS, {
     maxManifestBytes: 1024 * 1024, maxScenes: 150,
