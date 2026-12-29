@@ -1,8 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
+import { validateMasterRenderManifest, validateLegacySourceUrl, MASTER_RENDER_LIMITS } from "./manifest-schema.js";
 
 const PORT = 8080;
 const IDLE_MS = 15 * 60 * 1000;
-const MAX_MANIFEST_BYTES = 32 * 1024;
+const MAX_MANIFEST_BYTES = MASTER_RENDER_LIMITS.maxManifestBytes;
 const MAX_VIDEO_BYTES = 512 * 1024 * 1024;
 const RENDER_QUEUE = "storyframe-render-jobs";
 const RENDER_DLQ = "storyframe-render-jobs-dlq";
@@ -111,21 +112,17 @@ async function readManifestBytes(request) {
 }
 
 function validateManifest(manifest, env) {
-  if (!safeId(manifest?.projectId) || !safeId(manifest?.jobId) || typeof manifest?.sourceUrl !== "string") {
-    throw new Error("projectId, jobId, and sourceUrl are required");
+  if (manifest?.schemaVersion !== undefined) {
+    return validateMasterRenderManifest(manifest, env);
   }
-  let source;
-  try { source = new URL(manifest.sourceUrl); } catch { throw new Error("Invalid source URL"); }
-  const suffixes = (env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com")
-    .split(",").map((s) => s.trim().toLowerCase());
-  const expectedHost = env.R2_ACCOUNT_ID ? env.R2_ACCOUNT_ID.toLowerCase() + ".r2.cloudflarestorage.com" : "";
-  if (source.protocol !== "https:" || source.username || source.password || source.port || source.hash ||
-      !expectedHost || source.hostname.toLowerCase() !== expectedHost ||
-      source.pathname.split("/")[1] !== "story-frames" ||
-      !suffixes.some((s) => s && (source.hostname === s || source.hostname.endsWith("." + s)))) {
-    throw new Error("Source URL must use this account's HTTPS R2 endpoint without credentials or a custom port");
+  if (!safeId(manifest?.projectId) || !safeId(manifest?.jobId)) {
+    throw new Error("projectId and jobId are required");
   }
-  return { projectId: manifest.projectId, jobId: manifest.jobId, sourceUrl: source.toString() };
+  return {
+    projectId: manifest.projectId,
+    jobId: manifest.jobId,
+    sourceUrl: validateLegacySourceUrl(manifest.sourceUrl, env)
+  };
 }
 
 async function writeStatus(env, projectId, jobId, value) {
