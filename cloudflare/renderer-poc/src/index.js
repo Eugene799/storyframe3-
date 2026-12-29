@@ -151,7 +151,9 @@ async function renderAndStore(manifest, env) {
   const existing = await env.RENDER_OUTPUTS.head(key);
   if (existing?.customMetadata?.projectId === manifest.projectId &&
       existing?.customMetadata?.jobId === manifest.jobId &&
-      existing.size > 1024 && existing.size <= MAX_VIDEO_BYTES) {
+      existing.size > 1024 && existing.size <= MAX_VIDEO_BYTES &&
+      (!isMaster || (existing.customMetadata.qaPassed === "true" &&
+        Number(existing.customMetadata.sceneCount) === manifest.scenes.length))) {
     await writeStatus(env, manifest.projectId, manifest.jobId, {
       status: "completed", objectKey: key, sizeBytes: existing.size,
       etag: existing.etag, videoCodec: existing.customMetadata.videoCodec || "h264",
