@@ -107,6 +107,7 @@ function validateManifest(manifest, env) {
   const expectedHost = env.R2_ACCOUNT_ID ? env.R2_ACCOUNT_ID.toLowerCase() + ".r2.cloudflarestorage.com" : "";
   if (source.protocol !== "https:" || source.username || source.password || source.port || source.hash ||
       !expectedHost || source.hostname.toLowerCase() !== expectedHost ||
+      source.pathname.split("/")[1] !== "story-frames" ||
       !suffixes.some((s) => s && (source.hostname === s || source.hostname.endsWith("." + s)))) {
     throw new Error("Source URL must use this account's HTTPS R2 endpoint without credentials or a custom port");
   }
@@ -195,6 +196,9 @@ export default {
         if (current?.status === "completed" && current.objectKey === outputKey(manifest.projectId, manifest.jobId)) {
           const existing = await env.RENDER_OUTPUTS.head(current.objectKey);
           if (existing && existing.size === current.sizeBytes) return json(200, { ok: true, duplicate: true, ...current });
+        }
+        if (current?.status === "pending" || current?.status === "running") {
+          return json(202, { ok: true, accepted: true, duplicate: true, projectId: manifest.projectId, jobId: manifest.jobId, status: current.status });
         }
         await writeStatus(env, manifest.projectId, manifest.jobId, { status: "pending" });
         await env.RENDER_QUEUE.send(manifest);
