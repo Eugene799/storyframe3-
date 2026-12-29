@@ -1,4 +1,4 @@
-export function validateSafeExternalUrl(rawUrl) {
+export function validateSafeExternalUrl(rawUrl: string) {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
