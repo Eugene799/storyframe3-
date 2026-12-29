@@ -70,7 +70,7 @@ export function validateMasterRenderManifest(manifest, env, now = Date.now()) {
   if (output.audioCodec !== "aac" || output.audioSampleRate !== 48000 || output.audioChannels !== 2) {
     fail("Output audio must use AAC 48kHz stereo");
   }
-  if (typeof output.keyPrefix !== "string" || !/^master-renders\/[a-zA-Z0-9_-]{1,80}\/[a-zA-Z0-9_-]{1,80}$/.test(output.keyPrefix)) {
+  if (output.keyPrefix !== `master-renders/${manifest.projectId}/${manifest.jobId}`) {
     fail("output.keyPrefix is invalid");
   }
 
@@ -84,8 +84,9 @@ export function validateMasterRenderManifest(manifest, env, now = Date.now()) {
       typeof manifest.preferences.enableMusicBed !== "boolean") {
     fail("preferences must define burnSubtitles and enableMusicBed booleans");
   }
-  boundedString(manifest.preferences.captionStyle, "preferences.captionStyle", 80);
-  boundedString(manifest.preferences.audioBedPreset, "preferences.audioBedPreset", 80);
+  if (!CAPTION_STYLES.has(manifest.preferences.captionStyle)) fail("Unsupported captionStyle preset");
+  if (!AUDIO_BED_PRESETS.has(manifest.preferences.audioBedPreset)) fail("Unsupported audioBedPreset");
+  if (!SCENE_MOTION_MODES.has(manifest.preferences.sceneMotionMode)) fail("Unsupported sceneMotionMode preset");
 
   if (!Array.isArray(manifest.scenes) || manifest.scenes.length < 1 || manifest.scenes.length > MAX_SCENES) {
     fail("scenes must contain between 1 and " + MAX_SCENES + " entries");
