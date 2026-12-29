@@ -22,7 +22,10 @@ jobs:
       - name: Check Worker and container JavaScript syntax
         run: |
           node --check cloudflare/renderer-poc/src/index.js
+          node --check cloudflare/renderer-poc/src/manifest-schema.js
           node --check cloudflare/renderer-poc/container/server.mjs
+      - name: Run manifest schema unit tests
+        run: npm --prefix cloudflare/renderer-poc test
       - name: Validate Wrangler configuration
         working-directory: cloudflare/renderer-poc
         run: |
