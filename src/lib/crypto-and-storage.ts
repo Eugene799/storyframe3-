@@ -193,7 +193,9 @@ export async function downloadAndStoreExternalVideoToR2(params: {
   if (!safe.valid) throw new Error('External video URL failed safety validation.');
   let source: URL;
   try { source = new URL(params.sourceUrl); } catch { throw new Error('External video URL is malformed.'); }
-  if (source.protocol !== 'https:') throw new Error('External video downloads must use HTTPS.');
+  if (source.protocol !== 'https:' || source.username || source.password || source.port || source.hash) {
+    throw new Error('External video URLs must use HTTPS without embedded credentials, custom ports, or fragments.');
+  }
 
   const maxBytes = params.maxBytes ?? 512 * 1024 * 1024;
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 1024) {
