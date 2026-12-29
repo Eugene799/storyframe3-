@@ -60,7 +60,9 @@ const json = (status, body) => Response.json(body, { status, headers: { "cache-c
 const safeId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
 const objectPrefix = (projectId, jobId) => `cloudflare-render-poc/${projectId}/${jobId}`;
 const statusKey = (projectId, jobId) => objectPrefix(projectId, jobId) + ".json";
-const outputKey = (projectId, jobId) => objectPrefix(projectId, jobId) + ".mp4";
+const outputKey = (manifest) => manifest.schemaVersion === 1
+  ? manifest.output.keyPrefix + "/master.mp4"
+  : objectPrefix(manifest.projectId, manifest.jobId) + ".mp4";
 
 async function authorized(request, env, bodyBytes = new Uint8Array()) {
   const secret = env.RENDERER_HMAC_SECRET;
@@ -144,10 +146,8 @@ async function readStatus(env, projectId, jobId) {
 }
 
 async function renderAndStore(manifest, env) {
-  if (manifest.schemaVersion === 1) {
-    throw new Error("Master-render manifests are validated but compilation is not enabled yet");
-  }
-  const key = outputKey(manifest.projectId, manifest.jobId);
+  const isMaster = manifest.schemaVersion === 1;
+  const key = outputKey(manifest);
   const existing = await env.RENDER_OUTPUTS.head(key);
   if (existing?.customMetadata?.projectId === manifest.projectId &&
       existing?.customMetadata?.jobId === manifest.jobId &&
@@ -165,7 +165,7 @@ async function renderAndStore(manifest, env) {
   const rendered = await env.RENDERER.get(id).fetch("https://container/render", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ sourceUrl: manifest.sourceUrl })
+    body: JSON.stringify(isMaster ? manifest : { sourceUrl: manifest.sourceUrl })
   });
   if (!rendered.ok) {
     const detail = await rendered.text();
@@ -182,9 +182,20 @@ async function renderAndStore(manifest, env) {
 
   const videoCodec = rendered.headers.get("x-storyframe-video-codec") || "unknown";
   const audioCodec = rendered.headers.get("x-storyframe-audio-codec") || "unknown";
+  const sceneCount = Number(rendered.headers.get("x-storyframe-scene-count") || 0);
+  const durationSec = Number(rendered.headers.get("x-storyframe-duration-sec") || 0);
+  const qaPassed = rendered.headers.get("x-storyframe-qa-passed") === "true";
+  if (isMaster && (!qaPassed || sceneCount !== manifest.scenes.length ||
+      !Number.isFinite(durationSec) || durationSec <= 0 || videoCodec !== "h264" ||
+      audioCodec !== "aac")) {
+    throw new Error("Master render failed output QA metadata verification");
+  }
   const stored = await env.RENDER_OUTPUTS.put(key, rendered.body, {
     httpMetadata: { contentType: "video/mp4", cacheControl: "private, no-store" },
-    customMetadata: { projectId: manifest.projectId, jobId: manifest.jobId, videoCodec, audioCodec }
+    customMetadata: {
+      projectId: manifest.projectId, jobId: manifest.jobId, videoCodec, audioCodec,
+      ...(isMaster ? { sceneCount: String(sceneCount), durationSec: String(durationSec), qaPassed: "true" } : {})
+    }
   });
   if (!stored || stored.size <= 1024 || stored.size > MAX_VIDEO_BYTES ||
       (declared !== null && stored.size !== declared)) {
@@ -192,7 +203,8 @@ async function renderAndStore(manifest, env) {
   }
   await writeStatus(env, manifest.projectId, manifest.jobId, {
     status: "completed", objectKey: key, etag: stored.etag, sizeBytes: stored.size,
-    videoCodec, audioCodec
+    videoCodec, audioCodec,
+    ...(isMaster ? { sceneCount, durationSec, qaPassed } : {})
   });
 }
 
@@ -213,16 +225,9 @@ export default {
       let manifest;
       try { manifest = validateManifest(JSON.parse(new TextDecoder().decode(manifestBytes)), env); }
       catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }
-      // Do not acknowledge master-render work until the multi-scene compiler is actually ported.
-      // This avoids queue retries/DLQ churn and prevents callers mistaking schema validation for rendering support.
-      if (manifest.schemaVersion === 1) {
-        return json(501, {
-          error: "Master-render manifest validated, but the full multi-scene compiler is not enabled yet"
-        });
-      }
       try {
         const current = await readStatus(env, manifest.projectId, manifest.jobId);
-        if (current?.status === "completed" && current.objectKey === outputKey(manifest.projectId, manifest.jobId)) {
+        if (current?.status === "completed" && current.objectKey === outputKey(manifest)) {
           const existing = await env.RENDER_OUTPUTS.head(current.objectKey);
           if (existing && existing.size === current.sizeBytes) return json(200, { ok: true, duplicate: true, ...current });
         }
