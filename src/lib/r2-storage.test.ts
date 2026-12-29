@@ -183,8 +183,11 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
     assert.equal(getRes.buffer.toString('utf8'), 'mp4-binary-payload');
 
     const listed = await adapter.listObjects({ prefix: 'projects/7/' });
-    assert.equal(listed.length, 1);
-    assert.equal(listed[0].key, 'projects/7/master.mp4');
+    assert.equal(listed.length, 2);
+    assert.deepEqual(listed.map((item) => item.key).sort(), [
+      'projects/7/master.mp4',
+      'projects/7/streamed-master.mp4',
+    ]);
 
     assert.equal(clientCreates, 1, 'S3Client should be cached across calls with identical config');
 
