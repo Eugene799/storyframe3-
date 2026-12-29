@@ -77,6 +77,19 @@ export function validateMasterRenderManifest(manifest, env, now = Date.now()) {
   if (!manifest.globalStyle || typeof manifest.globalStyle !== "object" || Array.isArray(manifest.globalStyle)) {
     fail("globalStyle must be an object");
   }
+  for (const field of ["time_of_day", "palette", "setting_world", "camera_style", "negative_rules"]) {
+    boundedString(manifest.globalStyle[field], "globalStyle." + field, 2000);
+  }
+  if (typeof manifest.globalStyle.is_dark_night_mood !== "boolean") {
+    fail("globalStyle.is_dark_night_mood must be a boolean");
+  }
+  if (manifest.globalStyle.is_stylized_fiction !== undefined &&
+      typeof manifest.globalStyle.is_stylized_fiction !== "boolean") {
+    fail("globalStyle.is_stylized_fiction must be a boolean");
+  }
+  for (const field of ["canonical_visual_style", "mode", "media_strategy"]) {
+    boundedString(manifest.globalStyle[field], "globalStyle." + field, 2000, { optional: true });
+  }
   if (!manifest.preferences || typeof manifest.preferences !== "object" || Array.isArray(manifest.preferences)) {
     fail("preferences must be an object");
   }
