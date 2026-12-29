@@ -8,13 +8,13 @@
   ],
   "containers": [
     {
-      "class_name": "RendererContainer",
       "scheduling_policy": "durable_object",
       "images": {
         "base": {
           "dockerfile": "./container/Dockerfile"
         }
-      }
+      },
+      "name": "storyframe-renderer-container"
     }
   ],
   "durable_objects": {
@@ -64,7 +64,8 @@
   "exports": {
     "RendererContainer": {
       "type": "durable-object",
-      "storage": "sqlite"
+      "storage": "sqlite",
+      "container": "storyframe-renderer-container"
     }
   }
 }
