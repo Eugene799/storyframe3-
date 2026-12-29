@@ -7,7 +7,10 @@ const ID_PATTERN = /^[a-zA-Z0-9_-]{1,80}$/;
 const ASPECT_RATIOS = new Set(["16:9", "9:16", "1:1"]);
 const RESOLUTIONS = new Set(["720p", "1080p"]);
 const TRANSITIONS = new Set(["cut", "fade", "dissolve", "wipe", "slide", "zoom"]);
-const CAMERA_MOVEMENTS = new Set(["Auto Alternate", "Slow Dolly In", "Slow Dolly Out", "Pan Left to Right", "Pan Right to Left", "Tilt Up", "Tilt Down", "Static Hold", "Orbital Tracking Shot", "Crane Ascending", "Macro Rack Focus"]);\nconst CAPTION_STYLES = new Set(["classic_clean", "kinetic_word_highlight", "bold_creator", "minimal_cinema"]);\nconst AUDIO_BED_PRESETS = new Set(["ambient_subtle", "cinematic_pulse", "lofi_warm", "sci_fi_tension"]);\nconst SCENE_MOTION_MODES = new Set(["hybrid_hero", "ken_burns_2x", "full_ai_video"]);
+const CAMERA_MOVEMENTS = new Set(["Auto Alternate", "Slow Dolly In", "Slow Dolly Out", "Pan Left to Right", "Pan Right to Left", "Tilt Up", "Tilt Down", "Static Hold", "Orbital Tracking Shot", "Crane Ascending", "Macro Rack Focus"]);
+const CAPTION_STYLES = new Set(["classic_clean", "kinetic_word_highlight", "bold_creator", "minimal_cinema"]);
+const AUDIO_BED_PRESETS = new Set(["ambient_subtle", "cinematic_pulse", "lofi_warm", "sci_fi_tension"]);
+const SCENE_MOTION_MODES = new Set(["hybrid_hero", "ken_burns_2x", "full_ai_video"]);
 
 function fail(message) {
   throw new Error(message);
