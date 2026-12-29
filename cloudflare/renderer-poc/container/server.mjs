@@ -5,9 +5,13 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { compileRealMp4MasterFromScenes } from "./compiler/media-compiler.mjs";
+import { validateMasterRenderManifest } from "./compiler-src/manifest-schema.js";
+import { toCompilerMasterParams } from "./compiler-src/master-render-adapter.js";
 
 const PORT = Number(process.env.PORT || 8080);
 const MAX_BYTES = 512 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 1024 * 1024;
 const ALLOWED_SUFFIXES = (process.env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
 
 function reply(res, status, body) {
@@ -18,7 +22,8 @@ function validateUrl(raw) {
   let url;
   try { url = new URL(raw); } catch { throw new Error("sourceUrl must be a valid HTTPS URL"); }
   const host = url.hostname.toLowerCase();
-  if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash || !ALLOWED_SUFFIXES.some((s) => host === s || host.endsWith("." + s))) {
+  if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash ||
+      !ALLOWED_SUFFIXES.some((s) => host === s || host.endsWith("." + s))) {
     throw new Error("Source URL is not on the HTTPS host allowlist");
   }
   return url;
@@ -52,7 +57,7 @@ async function download(url, path) {
   await pipeline(response.body.pipeThrough(limiter), createWriteStream(path));
   if (received < 1024 || (declared && received !== declared)) throw new Error("Source is empty, too small, or truncated");
 }
-async function render(sourceUrl, workDir, outputPath) {
+async function renderLegacy(sourceUrl, workDir, outputPath) {
   const input = join(workDir, "source.bin");
   await download(sourceUrl, input);
   await run("ffmpeg", [
@@ -69,28 +74,75 @@ async function render(sourceUrl, workDir, outputPath) {
   if (audio && (audio.codec_name !== "aac" || audio.sample_rate !== "48000")) throw new Error("FFprobe rejected audio: expected AAC 48kHz");
   const size = (await stat(outputPath)).size;
   if (size < 1024 || size > MAX_BYTES) throw new Error("Output is empty or exceeds 512 MiB");
-  return { size, audio: Boolean(audio) };
+  return { size, audio: Boolean(audio), sceneCount: 1, durationSec: null, qaPassed: true };
+}
+async function renderMaster(manifest) {
+  const validated = validateMasterRenderManifest(manifest, {
+    R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID || "",
+    ALLOWED_SOURCE_HOST_SUFFIXES: process.env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com"
+  });
+  const params = toCompilerMasterParams(validated);
+  const compiled = await compileRealMp4MasterFromScenes(params);
+  if (!compiled || !compiled.mp4FilePath || typeof compiled.cleanup !== "function") {
+    throw new Error("Master compiler did not return a managed MP4 file");
+  }
+  const size = (await stat(compiled.mp4FilePath)).size;
+  if (size < 1024 || size > MAX_BYTES || size !== compiled.fileSizeBytes) {
+    await compiled.cleanup();
+    throw new Error("Master compiler output failed size/integrity limits");
+  }
+  return {
+    path: compiled.mp4FilePath,
+    size,
+    audio: compiled.audioCodec === "aac",
+    sceneCount: compiled.sceneCount,
+    durationSec: compiled.exactDurationSec,
+    qaPassed: Boolean(compiled.qaReport?.passed),
+    cleanup: compiled.cleanup
+  };
 }
 http.createServer(async (req, res) => {
-  if (req.method === "GET" && req.url === "/health") return reply(res, 200, { ok: true, service: "storyframe-ffmpeg-container" });
+  if (req.method === "GET" && req.url === "/health") return reply(res, 200, { ok: true, service: "storyframe-ffmpeg-container", compiler: "render-master-v1" });
   if (req.method !== "POST" || req.url !== "/render") return reply(res, 404, { error: "Not found" });
   const chunks = [];
   let total = 0;
   try {
     for await (const chunk of req) {
       total += chunk.length;
-      if (total > 32768) throw new Error("Manifest exceeds 32 KiB");
+      if (total > MAX_MANIFEST_BYTES) throw new Error("Manifest exceeds 1 MiB");
       chunks.push(chunk);
     }
     const manifest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (typeof manifest.sourceUrl !== "string") throw new Error("sourceUrl is required");
     const dir = await mkdtemp(join(tmpdir(), "storyframe-"));
-    const output = join(dir, "master.mp4");
+    let rendered;
+    let cleanup = async () => rm(dir, { recursive: true, force: true });
     try {
-      const result = await render(manifest.sourceUrl, dir, output);
-      res.writeHead(200, { "content-type": "video/mp4", "content-length": String(result.size), "x-storyframe-video-codec": "h264", "x-storyframe-audio-codec": result.audio ? "aac" : "none", "cache-control": "no-store" });
-      await pipeline(createReadStream(output), res);
-    } finally { await rm(dir, { recursive: true, force: true }); }
+      if (manifest?.schemaVersion === 1) {
+        rendered = await renderMaster(manifest);
+        cleanup = rendered.cleanup;
+      } else {
+        if (typeof manifest.sourceUrl !== "string") throw new Error("sourceUrl is required");
+        const output = join(dir, "master.mp4");
+        rendered = { path: output, ...(await renderLegacy(manifest.sourceUrl, dir, output)) };
+      }
+      if (manifest?.schemaVersion === 1 && !rendered.qaPassed) {
+        throw new Error("Post-render QA did not pass; output is not eligible for storage");
+      }
+      res.writeHead(200, {
+        "content-type": "video/mp4",
+        "content-length": String(rendered.size),
+        "x-storyframe-video-codec": "h264",
+        "x-storyframe-audio-codec": rendered.audio ? "aac" : "none",
+        "x-storyframe-scene-count": String(rendered.sceneCount),
+        ...(rendered.durationSec ? { "x-storyframe-duration-sec": String(rendered.durationSec) } : {}),
+        "x-storyframe-qa-passed": String(rendered.qaPassed),
+        "cache-control": "no-store"
+      });
+      await pipeline(createReadStream(rendered.path), res);
+    } finally {
+      await cleanup().catch(() => {});
+      if (manifest?.schemaVersion !== 1) await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
   } catch (error) {
     if (!res.headersSent) reply(res, 422, { error: error instanceof Error ? error.message : "Render failed" });
     else res.destroy(error instanceof Error ? error : undefined);
