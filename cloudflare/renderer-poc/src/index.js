@@ -141,6 +141,9 @@ async function readStatus(env, projectId, jobId) {
 }
 
 async function renderAndStore(manifest, env) {
+  if (manifest.schemaVersion === 1) {
+    throw new Error("Master-render manifests are validated but compilation is not enabled yet");
+  }
   const key = outputKey(manifest.projectId, manifest.jobId);
   const existing = await env.RENDER_OUTPUTS.head(key);
   if (existing?.customMetadata?.projectId === manifest.projectId &&
