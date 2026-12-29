@@ -1,0 +1,32 @@
+name: Cloudflare renderer POC validation
+
+on:
+  pull_request:
+    paths:
+      - "cloudflare/renderer-poc/**"
+      - ".github/workflows/cloudflare-renderer-poc.yml"
+  push:
+    branches: [main]
+    paths:
+      - "cloudflare/renderer-poc/**"
+      - ".github/workflows/cloudflare-renderer-poc.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - name: Check Worker and container JavaScript syntax
+        run: |
+          node --check cloudflare/renderer-poc/src/index.js
+          node --check cloudflare/renderer-poc/container/server.mjs
+      - name: Validate Wrangler configuration
+        working-directory: cloudflare/renderer-poc
+        run: |
+          npm install --no-audit --no-fund
+          npx wrangler deploy --dry-run --outdir=/tmp/storyframe-renderer-worker
+      - name: Build FFmpeg container image
+        run: docker build -t storyframe-renderer-poc:ci cloudflare/renderer-poc/container

@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "storyframe-renderer-poc",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-28",
+  "compatibility_flags": ["nodejs_compat"],
+  "containers": [{
+    "class_name": "RendererContainer",
+    "scheduling_policy": "durable_object",
+    "images": { "base": { "dockerfile": "./container/Dockerfile" } }
+  }],
+  "durable_objects": { "bindings": [{ "name": "RENDERER", "class_name": "RendererContainer" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RendererContainer"] }],
+  "r2_buckets": [{ "binding": "RENDER_OUTPUTS", "bucket_name": "story-frames" }],
+  "vars": { "ALLOWED_SOURCE_HOST_SUFFIXES": "r2.cloudflarestorage.com", "R2_ACCOUNT_ID": "c90c05618514fcf4806369023473a1cc" }
+}
