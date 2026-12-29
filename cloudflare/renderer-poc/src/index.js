@@ -66,7 +66,6 @@ async function authorized(request, env, bodyBytes = new Uint8Array()) {
       [...timestamp].some((char) => char < "0" || char > "9") ||
       !/^[a-f0-9]{64}$/.test(supplied)) return false;
   if (Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
-
   const url = new URL(request.url);
   const digest = await crypto.subtle.digest("SHA-256", bodyBytes);
   const bodyHash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -175,17 +174,11 @@ async function renderAndStore(manifest, env) {
   const declaredHeader = rendered.headers.get("content-length");
   const declared = declaredHeader === null ? null : Number(declaredHeader);
   if (declared !== null && (!Number.isSafeInteger(declared) || declared <= 1024 || declared > MAX_VIDEO_BYTES)) {
-    throw new Error("Renderer returned an invalid or overs    let manifestBytes = new Uint8Array();
-    if (request.method === "POST" && url.pathname === "/enqueue") {
-      try { manifestBytes = await readManifestBytes(request); }
-      catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }
-    }
-    if (!(await authorized(request, env, manifestBytes))) return json(401, { error: "Unauthorized" });
+    throw new Error("Renderer returned an invalid or oversized MP4 Content-Length");
+  }
 
-    if (request.method === "POST" && url.pathname === "/enqueue") {
-      let manifest;
-      try { manifest = validateManifest(JSON.parse(new TextDecoder().decode(manifestBytes)), env); }
-      catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }ame-audio-codec") || "unknown";
+  const videoCodec = rendered.headers.get("x-storyframe-video-codec") || "unknown";
+  const audioCodec = rendered.headers.get("x-storyframe-audio-codec") || "unknown";
   const stored = await env.RENDER_OUTPUTS.put(key, rendered.body, {
     httpMetadata: { contentType: "video/mp4", cacheControl: "private, no-store" },
     customMetadata: { projectId: manifest.projectId, jobId: manifest.jobId, videoCodec, audioCodec }
@@ -206,11 +199,16 @@ export default {
     if (request.method === "GET" && url.pathname === "/health") {
       return json(200, { ok: true, service: "storyframe-renderer-poc", mode: "queue-backed" });
     }
-    if (!authorized(request, env)) return json(401, { error: "Unauthorized" });
+    let manifestBytes = new Uint8Array();
+    if (request.method === "POST" && url.pathname === "/enqueue") {
+      try { manifestBytes = await readManifestBytes(request); }
+      catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }
+    }
+    if (!(await authorized(request, env, manifestBytes))) return json(401, { error: "Unauthorized" });
 
     if (request.method === "POST" && url.pathname === "/enqueue") {
       let manifest;
-      try { manifest = validateManifest(await readManifest(request), env); }
+      try { manifest = validateManifest(JSON.parse(new TextDecoder().decode(manifestBytes)), env); }
       catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }
       try {
         const current = await readStatus(env, manifest.projectId, manifest.jobId);
