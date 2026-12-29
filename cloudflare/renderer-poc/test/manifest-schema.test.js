@@ -101,6 +101,12 @@ test("rejects oversized captions and foreign or unsafe media URLs", () => {
   }
 });
 
+test("rejects unsupported render presets and noncanonical output paths", () => {
+  assert.throws(() => validateMasterRenderManifest(fixture({ output: { ...fixture().output, keyPrefix: "master-renders/other/job-1" } }), env, now), /keyPrefix/);
+  assert.throws(() => validateMasterRenderManifest(fixture({ preferences: { ...fixture().preferences, captionStyle: "custom" } }), env, now), /captionStyle/);
+  assert.throws(() => validateMasterRenderManifest(fixture({ preferences: { ...fixture().preferences, sceneMotionMode: "custom" } }), env, now), /sceneMotionMode/);
+});
+
 test("publishes explicit hard limits for callers and future tests", () => {
   assert.deepEqual(MASTER_RENDER_LIMITS, {
     maxManifestBytes: 1024 * 1024, maxScenes: 150,
