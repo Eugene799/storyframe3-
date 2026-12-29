@@ -26,7 +26,7 @@ import {
 } from '@/src/lib/autopilot-engine.ts';
 import { executeMultiAgentProductionPipeline } from '@/src/lib/multi-agent-engine.ts';
 import { compileRealMp4MasterFromScenes } from '@/src/lib/media-compiler.ts';
-import { uploadMediaBufferToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
+import { uploadMediaBufferToR2, uploadMediaFileToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
 import { executeAutoPublishPipeline } from '@/src/lib/auto-publisher.ts';
 import { ALL_VIRAL_PLATFORMS, cuesToSrt } from '@/src/lib/viral-metadata.ts';
 import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
@@ -349,6 +349,7 @@ export async function POST(req: NextRequest) {
         );
 
         const compiled = await compileRealMp4MasterFromScenes({
+          outputMode: 'file',
           scenes: sortedScenes.map((s) => ({
             sceneNumber: s.sceneNumber,
             title: s.title,
@@ -391,20 +392,27 @@ export async function POST(req: NextRequest) {
         });
 
         const r2ObjectKey = `projects/${createdProjectId}/exports/autopilot_${Date.now()}.mp4`;
-        const r2Upload = await uploadMediaBufferToR2({
-          objectKey: r2ObjectKey,
-          body: compiled.mp4Buffer,
-          contentType: 'video/mp4',
-        }).catch((uploadError: unknown) => {
-          logStage4Failure({
-            kind: 'upload',
-            error: uploadError,
-            userUid: decodedUid,
-            projectId: createdProjectId,
-            sceneCount: sortedScenes.length,
-          });
-          throw uploadError;
-        });
+        const r2Upload = await (async () => {
+          try {
+            return await uploadMediaFileToR2({
+              objectKey: r2ObjectKey,
+              filePath: compiled.mp4FilePath,
+              sizeBytes: compiled.fileSizeBytes,
+              contentType: 'video/mp4',
+            }).catch((uploadError: unknown) => {
+              logStage4Failure({
+                kind: 'upload',
+                error: uploadError,
+                userUid: decodedUid,
+                projectId: createdProjectId,
+                sceneCount: sortedScenes.length,
+              });
+              throw uploadError;
+            });
+          } finally {
+            await compiled.cleanup();
+          }
+        })();
 
         const [renderJob] = await db
           .insert(renderJobs)
