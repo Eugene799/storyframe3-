@@ -51,7 +51,7 @@ jobs:
           function signedHeaders(method, url, body = '') {
             const timestamp = String(Math.floor(Date.now() / 1000));
             const bodyHash = createHash('sha256').update(body).digest('hex');
-            const canonical = [method.toUpperCase(), url.pathname + url.search, timestamp, bodyHash].join('\\n');
+            const canonical = [method.toUpperCase(), url.pathname + url.search, timestamp, bodyHash].join('\n');
             return { 'content-type': 'application/json', 'x-storyframe-timestamp': timestamp,
               'x-storyframe-signature': createHmac('sha256', secret).update(canonical, 'utf8').digest('hex') };
           }
