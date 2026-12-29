@@ -64,9 +64,19 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
           async send(command: unknown) {
             if (command instanceof PutObjectCommand) {
               const key = command.input.Key!;
-              const body = Buffer.isBuffer(command.input.Body)
-                ? command.input.Body
-                : Buffer.from(String(command.input.Body || ''));
+              const source = command.input.Body;
+              let body: Buffer;
+              if (Buffer.isBuffer(source)) {
+                body = source;
+              } else if (typeof source === 'string') {
+                body = Buffer.from(source);
+              } else if (source && typeof (source as AsyncIterable<Uint8Array>)[Symbol.asyncIterator] === 'function') {
+                const chunks: Buffer[] = [];
+                for await (const chunk of source as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
+                body = Buffer.concat(chunks);
+              } else {
+                body = Buffer.from(String(source || ''));
+              }
               const etag = `"etag-${key}"`;
               store.set(key, {
                 body,
@@ -148,6 +158,19 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
     assert.equal(putRes.bucketName, 'storyframe-edge');
     assert.equal(putRes.etag, '"etag-projects/7/master.mp4"');
     assert.equal(putRes.publicUrl, 'https://cdn.storyframe.studio/projects/7/master.mp4');
+
+    const streamedFile = path.join(tmpVault, 'streamed-master.mp4');
+    const streamedPayload = Buffer.alloc(64 * 1024, 0x5a);
+    await fs.writeFile(streamedFile, streamedPayload);
+    const streamedPut = await adapter.putFileObject({
+      objectKey: 'projects/7/streamed-master.mp4',
+      filePath: streamedFile,
+      sizeBytes: streamedPayload.byteLength,
+      contentType: 'video/mp4',
+    });
+    assert.equal(streamedPut.uploadedToR2, true);
+    assert.equal(streamedPut.sizeBytes, streamedPayload.byteLength);
+    assert.equal(store.get('projects/7/streamed-master.mp4')?.body.byteLength, streamedPayload.byteLength);
 
     const headRes = await adapter.headObject('projects/7/master.mp4');
     assert.equal(headRes.exists, true);
