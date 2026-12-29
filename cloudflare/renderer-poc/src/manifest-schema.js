@@ -109,6 +109,18 @@ export function validateMasterRenderManifest(manifest, env, now = Date.now()) {
         (typeof scene.trimEndSec !== "number" || !Number.isFinite(scene.trimEndSec) || scene.trimEndSec <= (scene.trimStartSec || 0))) {
       fail("Scene " + (index + 1) + " trimEndSec is invalid");
     }
+    if (scene.trimEndSec !== undefined && scene.trimEndSec > scene.durationSec + (scene.trimStartSec || 0) + 0.05) {
+      fail("Scene " + (index + 1) + " trimEndSec exceeds the declared scene duration window");
+    }
+    if (scene.voicePace !== undefined && (typeof scene.voicePace !== "number" || scene.voicePace < 0.85 || scene.voicePace > 1.15)) {
+      fail("Scene " + (index + 1) + " voicePace must be between 0.85 and 1.15");
+    }
+    if (scene.pauseAfterSec !== undefined && (typeof scene.pauseAfterSec !== "number" || scene.pauseAfterSec < 0.15 || scene.pauseAfterSec > 1.2)) {
+      fail("Scene " + (index + 1) + " pauseAfterSec must be between 0.15 and 1.2");
+    }
+    if (scene.voiceEnergy !== undefined && !["calm", "balanced", "energetic"].includes(scene.voiceEnergy)) {
+      fail("Scene " + (index + 1) + " voiceEnergy is unsupported");
+    }
     if (scene.cameraMovement !== undefined && !CAMERA_MOVEMENTS.has(scene.cameraMovement)) {
       fail("Scene " + (index + 1) + " cameraMovement is unsupported");
     }
