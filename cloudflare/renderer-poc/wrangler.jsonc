@@ -25,14 +25,6 @@
       }
     ]
   },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": [
-        "RendererContainer"
-      ]
-    }
-  ],
   "r2_buckets": [
     {
       "binding": "RENDER_OUTPUTS",
@@ -68,5 +60,11 @@
   "vars": {
     "ALLOWED_SOURCE_HOST_SUFFIXES": "r2.cloudflarestorage.com",
     "R2_ACCOUNT_ID": "c90c05618514fcf4806369023473a1cc"
+  },
+  "exports": {
+    "RendererContainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
   }
 }
