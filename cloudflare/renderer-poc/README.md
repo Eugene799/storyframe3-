@@ -37,7 +37,7 @@ Then configure the Worker secret and deploy:
 
 Use a random secret of at least 32 bytes dedicated to this renderer. Configure the same value as `CLOUDFLARE_RENDERER_HMAC_SECRET` in the trusted Render service only when dispatch integration is enabled. Never reuse Firebase, R2, Deepgram, or application secrets. Do not commit secrets.
 
-**Do not deploy or start a Container until the user explicitly approves the paid runtime and a signed source MP4 is ready.** CI only validates JavaScript syntax, Wrangler configuration with `--dry-run`, and the Docker image build; it does not create queues, deploy the Worker, or start a Container.
+The user has approved a controlled paid smoke test. Before deployment, provision the HMAC secret in Cloudflare and Render, prepare a signed source MP4 in `story-frames`, and verify the expected instance size and budget. CI validates JavaScript syntax, Wrangler configuration with `--dry-run`, and the Docker image build; it does not create queues, deploy the Worker, or start a Container.
 
 ## Enqueue and inspect a job
 
@@ -70,4 +70,4 @@ The status endpoint is not a public media URL. StoryFrame can use its existing R
 
 ## Next milestone
 
-After the user approves a paid Cloudflare smoke test, validate one signed source clip through queue dispatch, Container rendering, R2 output, and status polling. Then port the full StoryFrame master compiler into a job-oriented contract, integrate authenticated Render completion and idempotent job finalization, and introduce production routing behind a feature flag. Keep the Render compiler as the rollback path until end-to-end quality and failure recovery pass.
+With approval now granted, validate one signed source clip through queue dispatch, Container rendering, R2 output, and status polling. Do not route production traffic to this one-clip POC. Then port the full StoryFrame master compiler into a job-oriented contract, integrate authenticated Render completion and idempotent job finalization, and introduce production routing behind a feature flag. Keep the Render compiler as the rollback path until end-to-end quality and failure recovery pass.
