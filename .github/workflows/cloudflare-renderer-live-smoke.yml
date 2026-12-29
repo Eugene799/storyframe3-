@@ -20,6 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Require feature branch
+        if: github.ref != 'refs/heads/feat/cloudflare-master-render-contract'
+        run: |
+          echo "::error::Run this workflow on feat/cloudflare-master-render-contract only."
+          exit 1
+
       - name: Require explicit smoke-test confirmation
         env:
           CONFIRM_SMOKE: ${{ inputs.confirm_smoke }}
