@@ -19,6 +19,12 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
+      - name: Require feature branch
+        if: github.ref != 'refs/heads/feat/cloudflare-master-render-contract'
+        run: |
+          echo "::error::Deploy only from feat/cloudflare-master-render-contract, not main."
+          exit 1
+
       - name: Require explicit deployment confirmation
         env:
           CONFIRM_DEPLOY: ${{ inputs.confirm_deploy }}
