@@ -210,6 +210,13 @@ export default {
       let manifest;
       try { manifest = validateManifest(JSON.parse(new TextDecoder().decode(manifestBytes)), env); }
       catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }
+      // Do not acknowledge master-render work until the multi-scene compiler is actually ported.
+      // This avoids queue retries/DLQ churn and prevents callers mistaking schema validation for rendering support.
+      if (manifest.schemaVersion === 1) {
+        return json(501, {
+          error: "Master-render manifest validated, but the full multi-scene compiler is not enabled yet"
+        });
+      }
       try {
         const current = await readStatus(env, manifest.projectId, manifest.jobId);
         if (current?.status === "completed" && current.objectKey === outputKey(manifest.projectId, manifest.jobId)) {
