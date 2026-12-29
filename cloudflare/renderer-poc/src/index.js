@@ -62,13 +62,15 @@ async function authorized(request, env, bodyBytes = new Uint8Array()) {
   const secret = env.RENDERER_HMAC_SECRET;
   const timestamp = request.headers.get("x-storyframe-timestamp") || "";
   const supplied = (request.headers.get("x-storyframe-signature") || "").toLowerCase();
-  if (!secret || secret.length < 32 || !/^\\d{10}$/.test(timestamp) || !/^[a-f0-9]{64}$/.test(supplied)) return false;
+  if (!secret || secret.length < 32 || timestamp.length !== 10 ||
+      [...timestamp].some((char) => char < "0" || char > "9") ||
+      !/^[a-f0-9]{64}$/.test(supplied)) return false;
   if (Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
 
   const url = new URL(request.url);
   const digest = await crypto.subtle.digest("SHA-256", bodyBytes);
   const bodyHash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  const canonical = [request.method.toUpperCase(), url.pathname + url.search, timestamp, bodyHash].join("\\n");
+  const canonical = [request.method.toUpperCase(), url.pathname + url.search, timestamp, bodyHash].join(String.fromCharCode(10));
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(canonical));
   const expected = [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -78,9 +80,8 @@ async function authorized(request, env, bodyBytes = new Uint8Array()) {
 }
 
 async function readManifestBytes(request) {
-  if (!/^application\\/json(?:\\s*;|$)/i.test(request.headers.get("content-type") || "")) {
-    throw new Error("Content-Type must be application/json");
-  }
+  const contentType = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (contentType !== "application/json") throw new Error("Content-Type must be application/json");
   const declaredHeader = request.headers.get("content-length");
   const declared = declaredHeader === null ? null : Number(declaredHeader);
   if (declared !== null && (!Number.isSafeInteger(declared) || declared < 0 || declared > MAX_MANIFEST_BYTES)) {
