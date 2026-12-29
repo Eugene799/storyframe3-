@@ -28,6 +28,7 @@ import {
   encryptOAuthToken,
   validateSafeExternalUrl,
   uploadMediaBufferToR2,
+  uploadMediaFileToR2,
   generateSignedMediaUrl,
   verifyStripeWebhookSignature,
 } from '@/src/lib/crypto-and-storage.ts';
@@ -321,6 +322,7 @@ export async function POST(req: NextRequest) {
 
             // Compile a genuine, ffprobe-verified H.264 High Profile (30fps) / 48kHz AAC MP4 master binary
             const compiled = await compileRealMp4MasterFromScenes({
+              outputMode: 'file',
               scenes: sortedScenes.map((s) => {
                 const audioCtrl = normalizeSceneAudioControl(sceneAudioControls[String(s.id)]);
                 return {
@@ -362,11 +364,12 @@ export async function POST(req: NextRequest) {
             const renderProvider = 'ffmpeg_h264_master_compiler';
             const r2ObjectKey = `projects/${projectId}/exports/render_${Date.now()}.mp4`;
 
-            const r2Upload = await uploadMediaBufferToR2({
+            const r2Upload = await uploadMediaFileToR2({
               objectKey: r2ObjectKey,
-              body: compiled.mp4Buffer,
+              filePath: compiled.mp4FilePath,
+              sizeBytes: compiled.fileSizeBytes,
               contentType: 'video/mp4',
-            });
+            }).finally(() => compiled.cleanup());
 
             const [job] = await db
               .insert(renderJobs)
