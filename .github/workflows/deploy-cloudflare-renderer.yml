@@ -34,8 +34,8 @@ jobs:
       - name: Build and deploy Worker plus Container image
         working-directory: cloudflare/renderer-poc
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: c90c05618514fcf4806369023473a1cc
         run: |
-          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Missing repository secret CLOUDFLARE_API_TOKEN"; exit 1; }
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Missing repository secret CLOUDFLARE_WORKER_API_TOKEN"; exit 1; }
           npx wrangler deploy
