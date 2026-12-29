@@ -141,7 +141,7 @@ http.createServer(async (req, res) => {
       await pipeline(createReadStream(rendered.path), res);
     } finally {
       await cleanup().catch(() => {});
-      if (manifest?.schemaVersion !== 1) await rm(dir, { recursive: true, force: true }).catch(() => {});
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
   } catch (error) {
     if (!res.headersSent) reply(res, 422, { error: error instanceof Error ? error.message : "Render failed" });
