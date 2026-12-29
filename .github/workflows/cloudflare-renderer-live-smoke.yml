@@ -1,0 +1,114 @@
+name: Cloudflare renderer live smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_smoke:
+        description: "Type SMOKE to submit one short test render to the live Cloudflare queue"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-renderer-live-smoke
+  cancel-in-progress: false
+
+jobs:
+  live-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Require explicit smoke-test confirmation
+        env:
+          CONFIRM_SMOKE: ${{ inputs.confirm_smoke }}
+        run: |
+          test "$CONFIRM_SMOKE" = "SMOKE" || { echo "::error::Enter exactly SMOKE to authorize one live test render."; exit 1; }
+
+      - name: Check out selected branch
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+
+      - name: Enqueue and verify one live master render
+        env:
+          RENDERER_URL: https://storyframe-renderer-poc.eugenemcmillian26.workers.dev
+          RENDERER_HMAC_SECRET: ${{ secrets.RENDERER_HMAC_SECRET }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash, createHmac } from 'node:crypto';
+          const base = process.env.RENDERER_URL;
+          const secret = process.env.RENDERER_HMAC_SECRET || '';
+          if (Buffer.byteLength(secret, 'utf8') < 32) throw new Error('Missing or invalid repository secret RENDERER_HMAC_SECRET (minimum 32 bytes).');
+          function signedHeaders(method, url, body = '') {
+            const timestamp = String(Math.floor(Date.now() / 1000));
+            const bodyHash = createHash('sha256').update(body).digest('hex');
+            const canonical = [method.toUpperCase(), url.pathname + url.search, timestamp, bodyHash].join('\\n');
+            return { 'content-type': 'application/json', 'x-storyframe-timestamp': timestamp,
+              'x-storyframe-signature': createHmac('sha256', secret).update(canonical, 'utf8').digest('hex') };
+          }
+          const now = Date.now();
+          const projectId = 'cloudflare-live-smoke';
+          const jobId = `gha-${process.env.RUN_ID}-${process.env.RUN_ATTEMPT}`;
+          const manifest = {
+            schemaVersion: 1, projectId, jobId,
+            createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 20 * 60 * 1000).toISOString(),
+            output: { aspectRatio: '16:9', resolution: '720p', fps: 30, videoCodec: 'h264',
+              videoProfile: 'high', videoLevel: '4.1', pixelFormat: 'yuv420p', audioCodec: 'aac',
+              audioSampleRate: 48000, audioChannels: 2, keyPrefix: `master-renders/${projectId}/${jobId}` },
+            globalStyle: { time_of_day: 'controlled test studio', palette: 'deep blue and warm amber',
+              setting_world: 'abstract cinematic test environment', camera_style: 'slow cinematic movement',
+              negative_rules: 'no logos, no watermarks, no real people', is_dark_night_mood: false,
+              is_stylized_fiction: true, canonical_visual_style: 'clean abstract cinematic test' },
+            preferences: { burnSubtitles: true, enableMusicBed: true, captionStyle: 'classic_clean',
+              audioBedPreset: 'ambient_subtle', sceneMotionMode: 'hybrid_hero' },
+            scenes: [
+              { sceneNumber: 1, title: 'Cloudflare live pipeline verification', durationSec: 2.5,
+                narrationText: 'This is a live StoryFrame Cloudflare renderer pipeline test.',
+                cameraMovement: 'Slow Dolly In', transitionType: 'fade',
+                captionCues: [{ startSec: 0, endSec: 2.5, text: 'Cloudflare live renderer test' }], media: {} },
+              { sceneNumber: 2, title: 'Queue to R2 verification', durationSec: 2.5,
+                narrationText: 'The queue, container, video compiler, quality gate, and storage path are being verified.',
+                cameraMovement: 'Pan Left to Right', transitionType: 'fade', media: {} }
+            ]
+          };
+          async function request(method, url, body = '') {
+            const response = await fetch(url, { method, headers: signedHeaders(method, new URL(url), body),
+              ...(method === 'POST' ? { body } : {}) });
+            const raw = await response.text(); let data;
+            try { data = JSON.parse(raw); } catch { data = { raw: raw.slice(0, 1000) }; }
+            if (!response.ok) throw new Error(`${method} ${url} returned HTTP ${response.status}: ${JSON.stringify(data)}`);
+            return data;
+          }
+          const enqueueUrl = new URL('/enqueue', base);
+          const accepted = await request('POST', enqueueUrl, JSON.stringify(manifest));
+          console.log('Enqueue response:', JSON.stringify(accepted));
+          const statusUrl = new URL('/status', base);
+          statusUrl.searchParams.set('projectId', projectId); statusUrl.searchParams.set('jobId', jobId);
+          const deadline = Date.now() + 20 * 60 * 1000;
+          while (Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 15000));
+            const state = await request('GET', statusUrl);
+            console.log('Live render status:', JSON.stringify(state));
+            if (state.status === 'completed') {
+              if (state.qaPassed !== true || state.videoCodec !== 'h264' || state.audioCodec !== 'aac' ||
+                  Number(state.sceneCount) !== 2 || !state.objectKey || Number(state.sizeBytes) <= 1024)
+                throw new Error('Render completed but required output QA metadata is missing or invalid.');
+              console.log('LIVE_CLOUDFLARE_RENDER_PASS', JSON.stringify({ projectId, jobId,
+                objectKey: state.objectKey, sizeBytes: state.sizeBytes, sceneCount: state.sceneCount,
+                durationSec: state.durationSec, videoCodec: state.videoCodec, audioCodec: state.audioCodec,
+                qaPassed: state.qaPassed }));
+              process.exit(0);
+            }
+            if (state.status === 'failed') throw new Error('Cloudflare queue render failed: ' + JSON.stringify(state));
+          }
+          throw new Error('Timed out waiting for Cloudflare queue/container render completion.');
+          NODE
