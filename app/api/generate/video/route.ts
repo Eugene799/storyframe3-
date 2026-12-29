@@ -18,7 +18,7 @@ import {
   executeVideoGenScriptToVideo,
   pollVideoGenWorkflowRun,
 } from '@/src/lib/provider-registry.ts';
-import { uploadMediaBufferToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
+import { downloadAndStoreExternalVideoToR2 } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
 
@@ -31,30 +31,13 @@ async function downloadAndStoreGeneratedVideo(params: {
   storageProvider: string;
   sizeBytes: number;
 }> {
-  const safe = validateSafeExternalUrl(params.sourceUrl);
-  if (!safe.valid) throw new Error('Generated video URL failed external URL safety validation.');
-  const response = await fetch(params.sourceUrl, {
-    signal: AbortSignal.timeout(30000),
-    redirect: 'error',
-  });
-  if (!response.ok) throw new Error(`Generated video download failed with HTTP ${response.status}.`);
-  const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-  if (contentType && !['video/mp4', 'application/octet-stream', 'binary/octet-stream'].includes(contentType)) {
-    throw new Error(`Generated video endpoint returned an unexpected content type: ${contentType}.`);
-  }
-  const contentLength = Number(response.headers.get('content-length') || 0);
-  if (contentLength > 512 * 1024 * 1024) throw new Error('Generated video exceeds the 512 MB asset limit.');
-  const body = Buffer.from(await response.arrayBuffer());
-  if (contentLength > 0 && body.byteLength !== contentLength) {
-    throw new Error('Generated video download was truncated before R2 persistence.');
-  }
-  if (body.byteLength <= 1024) throw new Error('Generated video download was empty or incomplete.');
-  if (body.byteLength > 512 * 1024 * 1024) throw new Error('Generated video exceeds the 512 MB asset limit.');
-  const uploaded = await uploadMediaBufferToR2({
+  const uploaded = await downloadAndStoreExternalVideoToR2({
+    sourceUrl: params.sourceUrl,
     objectKey: params.objectKey,
-    body,
-    contentType: 'video/mp4',
   });
+  if (!uploaded.uploadedToR2 || uploaded.storageProvider !== 'cloudflare_r2') {
+    throw new Error('Generated video was not durably persisted to Cloudflare R2.');
+  }
   return {
     signedUrl: uploaded.signedUrl,
     objectKey: uploaded.objectKey,

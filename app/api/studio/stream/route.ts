@@ -9,7 +9,7 @@ import { getProviderAuditReport } from '@/src/lib/env-config.ts';
 import { pollJson2VideoRenderStatus } from '@/src/lib/invideo-upgrade-suite.ts';
 import { pollVideoGenWorkflowRun } from '@/src/lib/provider-registry.ts';
 import { dispatchDueScheduledPublishingJobs } from '@/src/lib/auto-publisher.ts';
-import { uploadMediaBufferToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
+import { downloadAndStoreExternalVideoToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
 import { computeStudioStateFingerprint } from '@/src/lib/studio-realtime.ts';
 
 export const dynamic = 'force-dynamic';
@@ -17,55 +17,6 @@ export const runtime = 'nodejs';
 
 const STREAM_POLL_INTERVAL_MS = 4000;
 const STREAM_MAX_DURATION_MS = 55_000;
-
-const MAX_BACKGROUND_VIDEO_BYTES = 512 * 1024 * 1024;
-
-async function downloadVerifiedMp4(sourceUrl: string, timeoutMs = 30000): Promise<Buffer> {
-  const safe = validateSafeExternalUrl(sourceUrl);
-  if (!safe.valid) throw new Error('Background video URL failed external URL safety validation.');
-  const response = await fetch(sourceUrl, {
-    signal: AbortSignal.timeout(timeoutMs),
-    redirect: 'error',
-  });
-  if (!response.ok || !response.body) {
-    throw new Error(`Background video download failed with HTTP ${response.status}.`);
-  }
-  const contentType = (response.headers.get('content-type') || '')
-    .split(';')[0].trim().toLowerCase();
-  if (contentType && !['video/mp4', 'application/octet-stream', 'binary/octet-stream'].includes(contentType)) {
-    throw new Error(`Background video download returned unexpected content type: ${contentType}.`);
-  }
-  const declaredSizeHeader = response.headers.get('content-length');
-  const declaredSize = declaredSizeHeader ? Number(declaredSizeHeader) : 0;
-  if (declaredSizeHeader && (!Number.isSafeInteger(declaredSize) || declaredSize < 0)) {
-    throw new Error('Background video returned an invalid Content-Length.');
-  }
-  if (declaredSize > MAX_BACKGROUND_VIDEO_BYTES) {
-    throw new Error('Background MP4 exceeds the 512 MB asset limit.');
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Buffer[] = [];
-  let received = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      received += value.byteLength;
-      if (received > MAX_BACKGROUND_VIDEO_BYTES) {
-        await reader.cancel();
-        throw new Error('Background MP4 exceeds the 512 MB asset limit.');
-      }
-      chunks.push(Buffer.from(value));
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  if (received <= 1024 || (declaredSize > 0 && received !== declaredSize)) {
-    throw new Error('Background MP4 is empty, incomplete, or truncated.');
-  }
-  return Buffer.concat(chunks, received);
-}
 
 async function finalizeBackgroundRenderJob(params: {
   job: typeof renderJobs.$inferSelect;
@@ -159,14 +110,12 @@ async function syncPendingRealtimeJobsForUser(userUid: string): Promise<void> {
               .where(and(eq(renderJobs.id, job.id), inArray(renderJobs.status, ['queued', 'processing', 'rendering'])));
             continue;
           }
-          const body = await downloadVerifiedMp4(vgStatus.downloadUrl);
           const cloudKey = `renders/${userUid}/project_${job.projectId}_videogen_${job.id}.mp4`;
-          const uploaded = await uploadMediaBufferToR2({
+          const uploaded = await downloadAndStoreExternalVideoToR2({
+            sourceUrl: vgStatus.downloadUrl,
             objectKey: cloudKey,
-            body,
-            contentType: 'video/mp4',
           });
-          if (!uploaded.uploadedToR2 || uploaded.storageProvider !== 'cloudflare_r2' || uploaded.sizeBytes !== body.byteLength) {
+          if (!uploaded.uploadedToR2 || uploaded.storageProvider !== 'cloudflare_r2') {
             throw new Error('VideoGen background MP4 was not durably persisted and verified in Cloudflare R2.');
           }
           await finalizeBackgroundRenderJob({
@@ -201,14 +150,13 @@ async function syncPendingRealtimeJobsForUser(userUid: string): Promise<void> {
             .where(and(eq(renderJobs.id, job.id), inArray(renderJobs.status, ['queued', 'processing', 'rendering'])));
           continue;
         }
-        const body = await downloadVerifiedMp4(cloudStatus.videoUrl, 12000);
         const cloudKey = `renders/${userUid}/project_${job.projectId}_json2video_${job.id}.mp4`;
-        const uploaded = await uploadMediaBufferToR2({
+        const uploaded = await downloadAndStoreExternalVideoToR2({
+          sourceUrl: cloudStatus.videoUrl,
           objectKey: cloudKey,
-          body,
-          contentType: 'video/mp4',
+          timeoutMs: 12000,
         });
-        if (!uploaded.uploadedToR2 || uploaded.storageProvider !== 'cloudflare_r2' || uploaded.sizeBytes !== body.byteLength) {
+        if (!uploaded.uploadedToR2 || uploaded.storageProvider !== 'cloudflare_r2') {
           throw new Error('JSON2Video background MP4 was not durably persisted and verified in Cloudflare R2.');
         }
         await finalizeBackgroundRenderJob({
