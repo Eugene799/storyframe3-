@@ -36,7 +36,10 @@ export class RendererContainer extends DurableObject {
         image: container.images.base,
         instance: "standard-3",
         enableInternet: true,
-        env: { ALLOWED_SOURCE_HOST_SUFFIXES: this.env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com" }
+        env: {
+          ALLOWED_SOURCE_HOST_SUFFIXES: this.env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com",
+          R2_ACCOUNT_ID: this.env.R2_ACCOUNT_ID || ""
+        }
       });
     }
     await container.setInactivityTimeout(IDLE_MS);
