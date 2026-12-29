@@ -1,6 +1,6 @@
 import { getServerEnvConfig } from './env-config.ts';
 import { generateVoiceoverNarration } from './provider-registry.ts';
-import { validateSafeExternalUrl, uploadMediaBufferToR2, uploadMediaFileToR2 } from './crypto-and-storage.ts';
+import { validateSafeExternalUrl, uploadMediaFileToR2 } from './crypto-and-storage.ts';
 import { compileRealMp4MasterFromScenes } from './media-compiler.ts';
 import { buildCaptionCues } from './scene-planner.ts';
 
