@@ -4,25 +4,32 @@ This is an isolated infrastructure proof of concept. It is not connected to the 
 
 ## What it tests
 
-- A dedicated bearer secret protects the Worker endpoint.
-- A Durable Object starts an on-demand Linux Container.
-- The container downloads one short-lived HTTPS source asset from an allowlisted Cloudflare R2 host.
+- A dedicated bearer secret protects the Worker enqueue and status endpoints.
+- A Cloudflare Queue durably dispatches one-clip render jobs to a single-concurrency consumer.
+- The consumer starts an on-demand Linux Container through a Durable Object.
+- The container downloads one short-lived HTTPS source asset from the existing R2 bucket `story-frames`.
 - FFmpeg creates H.264 High Profile, Level 4.1, 30fps output and AAC 48kHz audio when the source has audio.
 - FFprobe verifies the output before it is accepted.
-- The Worker streams the resulting MP4 into the existing R2 bucket `story-frames` and returns its actual object key, ETag, and byte size.
+- The Worker streams the resulting MP4 into `story-frames`, then writes an R2 status manifest with the object key, ETag, byte size, and codec metadata.
+- Duplicate queue deliveries recover from an already-written output object instead of rendering it again. Failed messages are retried and then routed to a dead-letter queue.
 
-The first milestone handles one source clip, not a complete multi-scene StoryFrame master.
+The milestone handles one source clip, not a complete multi-scene StoryFrame master. The queue consumer waits for the one-clip render; Cloudflare Queues currently allows up to 15 minutes of consumer wall-clock duration. The container's FFmpeg timeout is 12 minutes, leaving limited time for cold start, source download, and R2 upload. This is a POC limit, not a production master-render design.
 
 ## Prerequisites
 
 - Cloudflare Workers Paid with Containers enabled.
-- The existing R2 bucket `story-frames` (already provisioned).
-- Docker running locally for the first container image build.
+- The existing R2 bucket `story-frames`.
+- Docker running locally for the container image build.
 - A current Node.js version supported by Wrangler.
 
 ## Configure and deploy
 
-From this directory:
+From this directory, create the two queue resources once:
+
+    npx wrangler queues create storyframe-render-jobs
+    npx wrangler queues create storyframe-render-jobs-dlq
+
+Then configure the Worker secret and deploy:
 
     npm install
     npx wrangler secret put RENDERER_SHARED_SECRET
@@ -30,25 +37,37 @@ From this directory:
 
 Use a long random secret dedicated to this proof of concept. Never reuse Firebase, R2, Deepgram, or application secrets. Do not commit secrets.
 
-Check the Worker `/health` endpoint, then submit a short-lived signed HTTPS URL for a small MP4 stored in the configured R2 account. The URL hostname must end in `r2.cloudflarestorage.com` unless you intentionally configure a different trusted suffix in `ALLOWED_SOURCE_HOST_SUFFIXES`.
+**Do not deploy or start a Container until the user explicitly approves the paid runtime and a signed source MP4 is ready.** CI only validates JavaScript syntax, Wrangler configuration with `--dry-run`, and the Docker image build; it does not create queues, deploy the Worker, or start a Container.
 
-Example request body:
+## Enqueue and inspect a job
 
-    {"projectId":"poc-project","jobId":"smoke-001","sourceUrl":"https://<account>.r2.cloudflarestorage.com/<bucket>/<object>?<signed-query>"}
+The source URL must be a short-lived signed HTTPS URL for an object in this account's `story-frames` bucket. The Worker rejects other buckets, other account endpoints, credentials, custom ports, fragments, and redirects.
 
-Send it to `/render` with `Authorization: Bearer <RENDERER_SHARED_SECRET>` and `Content-Type: application/json`.
+Submit a job to `/enqueue` with `Authorization: Bearer <RENDERER_SHARED_SECRET>` and `Content-Type: application/json`:
 
-The response contains an R2 object key, ETag, and verified byte size. It does not return a public URL. StoryFrame can use its existing R2 S3 client to create a short-lived download URL after the object key is persisted.
+    {"projectId":"poc-project","jobId":"smoke-001","sourceUrl":"https://<account>.r2.cloudflarestorage.com/story-frames/<object>?<signed-query>"}
+
+The endpoint returns HTTP 202 after queue acceptance. Query `/status?projectId=poc-project&jobId=smoke-001` with the same bearer authorization to read the R2-backed state:
+
+- `pending` — accepted by the queue.
+- `running` — a consumer is processing it.
+- `completed` — the MP4 is in R2 and the status manifest includes its actual object key, ETag, and size.
+- `failed` — the message exhausted retries and reached the dead-letter consumer.
+
+The status endpoint is not a public media URL. StoryFrame can use its existing R2 S3 client to create a short-lived download URL after the object key is persisted.
 
 ## Guardrails
 
-- One input clip per request; input and output are capped at 512 MiB.
-- Source URLs must use HTTPS and this account's exact R2 endpoint (`<account-id>.r2.cloudflarestorage.com`); credentials, custom ports, fragments, and redirects are rejected.
-- The Worker rejects non-JSON manifests and caps the request body at 32 KiB before parsing. The container independently caps its manifest body at 32 KiB and validates the R2 host suffix.
+- One input clip per job; input and output are capped at 512 MiB.
+- Queue batch size and consumer concurrency are both one to avoid concurrent use of the single POC renderer.
+- Main queue retries three times with a 30-second retry delay, then sends exhausted messages to the dead-letter queue.
+- The Worker validates the exact account R2 hostname and the `story-frames` bucket path. The container independently validates HTTPS and the R2 host suffix.
+- The Worker rejects non-JSON manifests and caps request bodies at 32 KiB before parsing.
+- The container independently caps its manifest body at 32 KiB.
 - FFmpeg is limited to 12 minutes.
 - Output is not recorded as a StoryFrame render job, attached to a scene, or charged to a user.
-- This is not yet a queue-backed production renderer. Production work needs durable queue dispatch, idempotent job completion, authenticated callbacks, and recovery tests.
+- This is not yet a production queue integration. Production work still needs authenticated Render dispatch, durable callback or polling integration, database idempotency, full master compilation, and failure-recovery tests.
 
 ## Next milestone
 
-After a successful Cloudflare smoke test, port the full StoryFrame master compiler into a job-oriented container contract, add queue-backed dispatch and idempotent completion callbacks, and introduce production routing behind a feature flag. Keep the Render compiler as the rollback path until end-to-end quality and failure recovery pass.
+After the user approves a paid Cloudflare smoke test, validate one signed source clip through queue dispatch, Container rendering, R2 output, and status polling. Then port the full StoryFrame master compiler into a job-oriented contract, integrate authenticated Render completion and idempotent job finalization, and introduce production routing behind a feature flag. Keep the Render compiler as the rollback path until end-to-end quality and failure recovery pass.
