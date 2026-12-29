@@ -26,7 +26,7 @@ import {
 } from '@/src/lib/autopilot-engine.ts';
 import { executeMultiAgentProductionPipeline } from '@/src/lib/multi-agent-engine.ts';
 import { compileRealMp4MasterFromScenes } from '@/src/lib/media-compiler.ts';
-import { uploadMediaBufferToR2, uploadMediaFileToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
+import { uploadMediaFileToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
 import { executeAutoPublishPipeline } from '@/src/lib/auto-publisher.ts';
 import { ALL_VIRAL_PLATFORMS, cuesToSrt } from '@/src/lib/viral-metadata.ts';
 import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
