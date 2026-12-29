@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
 import {
   normalizeTargetDuration,
   calculateScenePlan,
@@ -536,6 +537,7 @@ test('Group 2 Real Media Engine: FFmpeg compiles a genuine ffprobe-verified H.26
   } = await import('./crypto-and-storage');
 
   const compiled = await compileRealMp4MasterFromScenes({
+    outputMode: 'file',
     scenes: [
       {
         sceneNumber: 1,
@@ -558,8 +560,11 @@ test('Group 2 Real Media Engine: FFmpeg compiles a genuine ffprobe-verified H.26
     maxDurationPerSceneSec: 2,
   });
 
+  t.after(() => compiled.cleanup());
+  const mp4Buffer = await fs.readFile(compiled.mp4FilePath);
+
   // Verify genuine MP4 container signature ("ftyp" atom at byte offset 4) and ffprobe codecs
-  assert.equal(compiled.mp4Buffer.subarray(4, 8).toString('ascii'), 'ftyp');
+  assert.equal(mp4Buffer.subarray(4, 8).toString('ascii'), 'ftyp');
   assert.ok(compiled.fileSizeBytes > 5000);
   assert.equal(compiled.videoCodec, 'h264');
   assert.equal(compiled.audioCodec, 'aac');
@@ -569,7 +574,7 @@ test('Group 2 Real Media Engine: FFmpeg compiles a genuine ffprobe-verified H.26
 
   // Verify confined local vault binary write/read & signed URL verification
   const testKey = `renders/test_user/unit_test_${Date.now()}.mp4`;
-  await writeLocalVaultObject(testKey, compiled.mp4Buffer);
+  await writeLocalVaultObject(testKey, mp4Buffer);
   const stored = await readObjectFromR2OrLocalVault(testKey);
   assert.ok(stored !== null);
   assert.equal(stored!.contentType, 'video/mp4');
