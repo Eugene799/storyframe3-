@@ -230,8 +230,8 @@ async function syncPendingRealtimeJobsForUser(userUid: string): Promise<void> {
       // leaving a background render pending with no explanation.
       const rawMessage = error instanceof Error ? error.message : String(error ?? 'Unknown error');
       const safeMessage = rawMessage
-        .replace(/https?:\\/\\/[^\\s"'<>]+/gi, '[redacted URL]')
-        .replace(/(?:Bearer|Token)\\s+[^\\s,;]+/gi, '[redacted credential]')
+        .replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted URL]')
+        .replace(/(?:Bearer|Token)\s+[^\s,;]+/gi, '[redacted credential]')
         .slice(0, 500);
       await db.update(renderJobs)
         .set({
