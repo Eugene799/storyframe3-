@@ -23,7 +23,7 @@ function fixture(overrides = {}) {
       keyPrefix: "master-renders/project-1/job-1"
     },
     globalStyle: { styleBibleId: "style-1" },
-    preferences: { burnSubtitles: true, enableMusicBed: false, captionStyle: "clean", audioBedPreset: "none" },
+    preferences: { burnSubtitles: true, enableMusicBed: false, captionStyle: "classic_clean", audioBedPreset: "ambient_subtle", sceneMotionMode: "hybrid_hero" },
     scenes: [{
       sceneNumber: 1, title: "Opening", durationSec: 12, cameraMovement: "static",
       transitionType: "cut", media: { videoClipUrl: mediaUrl }, captionCues: []
