@@ -25,7 +25,7 @@ function fixture(overrides = {}) {
     globalStyle: { styleBibleId: "style-1" },
     preferences: { burnSubtitles: true, enableMusicBed: false, captionStyle: "classic_clean", audioBedPreset: "ambient_subtle", sceneMotionMode: "hybrid_hero" },
     scenes: [{
-      sceneNumber: 1, title: "Opening", durationSec: 12, cameraMovement: "static",
+      sceneNumber: 1, title: "Opening", durationSec: 12, cameraMovement: "Static Hold",
       transitionType: "cut", media: { videoClipUrl: mediaUrl }, captionCues: []
     }],
     callback: "render-completed-v1",
