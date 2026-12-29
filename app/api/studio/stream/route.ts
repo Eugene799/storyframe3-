@@ -225,8 +225,26 @@ async function syncPendingRealtimeJobsForUser(userUid: string): Promise<void> {
           .set({ status: 'failed', errorInfo: 'JSON2Video render failed.', updatedAt: new Date() })
           .where(and(eq(renderJobs.id, job.id), inArray(renderJobs.status, ['queued', 'processing', 'rendering'])));
       }
-    } catch {
-      // Non-fatal: retry on next stream cycle
+    } catch (error) {
+      // Preserve retryability, but surface a safe diagnostic instead of silently
+      // leaving a background render pending with no explanation.
+      const rawMessage = error instanceof Error ? error.message : String(error ?? 'Unknown error');
+      const safeMessage = rawMessage
+        .replace(/https?:\\/\\/[^\\s"'<>]+/gi, '[redacted URL]')
+        .replace(/(?:Bearer|Token)\\s+[^\\s,;]+/gi, '[redacted credential]')
+        .slice(0, 500);
+      await db.update(renderJobs)
+        .set({
+          errorInfo: `Background render sync will retry: ${safeMessage}`,
+          updatedAt: new Date(),
+        })
+        .where(and(
+          eq(renderJobs.id, job.id),
+          inArray(renderJobs.status, ['queued', 'processing', 'rendering'])
+        ))
+        .catch(() => {
+          // Preserve the original non-fatal behavior if the diagnostic update fails.
+        });
     }
   }
 
