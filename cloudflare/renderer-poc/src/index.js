@@ -58,13 +58,27 @@ const objectPrefix = (projectId, jobId) => `cloudflare-render-poc/${projectId}/$
 const statusKey = (projectId, jobId) => objectPrefix(projectId, jobId) + ".json";
 const outputKey = (projectId, jobId) => objectPrefix(projectId, jobId) + ".mp4";
 
-function authorized(request, env) {
-  return Boolean(env.RENDERER_SHARED_SECRET) &&
-    request.headers.get("authorization") === "Bearer " + env.RENDERER_SHARED_SECRET;
+async function authorized(request, env, bodyBytes = new Uint8Array()) {
+  const secret = env.RENDERER_HMAC_SECRET;
+  const timestamp = request.headers.get("x-storyframe-timestamp") || "";
+  const supplied = (request.headers.get("x-storyframe-signature") || "").toLowerCase();
+  if (!secret || secret.length < 32 || !/^\\d{10}$/.test(timestamp) || !/^[a-f0-9]{64}$/.test(supplied)) return false;
+  if (Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
+
+  const url = new URL(request.url);
+  const digest = await crypto.subtle.digest("SHA-256", bodyBytes);
+  const bodyHash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const canonical = [request.method.toUpperCase(), url.pathname + url.search, timestamp, bodyHash].join("\\n");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(canonical));
+  const expected = [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  let mismatch = 0;
+  for (let i = 0; i < expected.length; i++) mismatch |= expected.charCodeAt(i) ^ supplied.charCodeAt(i);
+  return mismatch === 0;
 }
 
-async function readManifest(request) {
-  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") || "")) {
+async function readManifestBytes(request) {
+  if (!/^application\\/json(?:\\s*;|$)/i.test(request.headers.get("content-type") || "")) {
     throw new Error("Content-Type must be application/json");
   }
   const declaredHeader = request.headers.get("content-length");
@@ -93,7 +107,7 @@ async function readManifest(request) {
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return JSON.parse(new TextDecoder().decode(bytes));
+  return bytes;
 }
 
 function validateManifest(manifest, env) {
@@ -160,11 +174,17 @@ async function renderAndStore(manifest, env) {
   const declaredHeader = rendered.headers.get("content-length");
   const declared = declaredHeader === null ? null : Number(declaredHeader);
   if (declared !== null && (!Number.isSafeInteger(declared) || declared <= 1024 || declared > MAX_VIDEO_BYTES)) {
-    throw new Error("Renderer returned an invalid or oversized MP4 Content-Length");
-  }
+    throw new Error("Renderer returned an invalid or overs    let manifestBytes = new Uint8Array();
+    if (request.method === "POST" && url.pathname === "/enqueue") {
+      try { manifestBytes = await readManifestBytes(request); }
+      catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }
+    }
+    if (!(await authorized(request, env, manifestBytes))) return json(401, { error: "Unauthorized" });
 
-  const videoCodec = rendered.headers.get("x-storyframe-video-codec") || "unknown";
-  const audioCodec = rendered.headers.get("x-storyframe-audio-codec") || "unknown";
+    if (request.method === "POST" && url.pathname === "/enqueue") {
+      let manifest;
+      try { manifest = validateManifest(JSON.parse(new TextDecoder().decode(manifestBytes)), env); }
+      catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }ame-audio-codec") || "unknown";
   const stored = await env.RENDER_OUTPUTS.put(key, rendered.body, {
     httpMetadata: { contentType: "video/mp4", cacheControl: "private, no-store" },
     customMetadata: { projectId: manifest.projectId, jobId: manifest.jobId, videoCodec, audioCodec }
