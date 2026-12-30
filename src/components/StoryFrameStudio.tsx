@@ -1490,6 +1490,7 @@ export default function StoryFrameStudio() {
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.creditsRefunded) await fetchStudioWorkspace(idToken);
         setActionBanner({ type: 'error', message: data.error || 'Voice generation failed' });
       } else {
         setLatestGeneratedAudioUrl(data.audioDataUrl);
@@ -4044,11 +4045,13 @@ export default function StoryFrameStudio() {
                                         sceneId: scene.id,
                                         narrationText: scene.narrationText,
                                         durationSec: scene.durationSec,
+                                        trimEndSec: scene.trimEndSec ?? scene.durationSec,
                                       }),
                                     });
                                     const data = await res.json().catch(() => ({}));
                                     if (!res.ok) throw new Error(data.error || 'Caption repair failed.');
                                     await fetchStudioWorkspace(idToken);
+                                    setQualityGateRefreshVersion((version) => version + 1);
                                     setActionBanner({
                                       type: 'success',
                                       message: `Rebuilt captions for Scene #${scene.sceneNumber} from its saved narration.`,

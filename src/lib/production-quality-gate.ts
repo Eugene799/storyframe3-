@@ -351,7 +351,7 @@ function normalizeCaptionWords(value: string): string[] {
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim()
     .split(/\s+/)
     .filter(Boolean);
@@ -442,7 +442,6 @@ export function checkCaptionCues(
   );
   if (
     spokenWords.length > 0 &&
-    captionWords.length > 0 &&
     spokenWords.join(' ') !== captionWords.join(' ')
   ) {
     problems.push({

@@ -25,6 +25,22 @@ test('caption QA flags captions that do not match the spoken narration', () => {
   assert.ok(result.problems.some((problem) => problem.message.includes('does not match')));
 });
 
+test('caption QA compares non-Latin narration and rejects cues with no spoken words', () => {
+  const nonLatinMismatch = checkCaptionCues(
+    [{ text: 'Собака лает у подарочной сумки.', startSec: 0, endSec: 2 }],
+    3,
+    'Мара открывает синюю посылку у камина.'
+  );
+  assert.ok(nonLatinMismatch.problems.some((problem) => problem.message.includes('does not match')));
+
+  const emptyCaptionText = checkCaptionCues(
+    [{ text: '—', startSec: 0, endSec: 2 }],
+    3,
+    'A complete spoken sentence.'
+  );
+  assert.ok(emptyCaptionText.problems.some((problem) => problem.message.includes('does not match')));
+});
+
 test('caption QA still reports missing and overlapping cue defects', () => {
   const missing = checkCaptionCues([], 3, 'A complete spoken sentence.');
   assert.ok(missing.problems.some((problem) => problem.message.includes('missing')));
