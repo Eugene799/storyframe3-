@@ -299,33 +299,6 @@ export const UNIFIED_PROVIDER_SPECS: UnifiedProviderSpec[] = [
     isConfigured: (cfg) => Boolean(cfg.leonardo.configured && cfg.leonardo.apiKey),
   },
   {
-    id: 'pexels_photo',
-    name: 'Pexels Editorial Photography',
-    capability: 'image',
-    priority: 30,
-    isFallbackProvider: false,
-    envKeys: ['PEXELS_API_KEY'],
-    models: [{ id: 'pexels-v1-editorial', label: 'Pexels V1 Search', isDefault: true }],
-    supportedAspectRatios: DEFAULT_ASPECTS,
-    maxDurationSec: null,
-    maxInputChars: 240,
-    estimatedCostPerUnitUsd: 0,
-    qualityRank: 78,
-    latencyTier: 'fast',
-    qualityLabel: 'Licensed stock photography',
-    tradeoffNote: 'Zero cost real photography; less custom to the exact script.',
-    limits: {
-      rpmLimit: 120,
-      dailyLimit: 5000,
-      maxConcurrency: 6,
-      timeoutMs: 12000,
-      cooldownOn429Ms: 15000,
-      circuitFailureThreshold: 3,
-      circuitCooldownMs: 30000,
-    },
-    isConfigured: (cfg) => Boolean(cfg.pexels.configured && cfg.pexels.apiKey),
-  },
-  {
     id: 'studio_vault_fallback',
     name: 'StoryFrame Curated Studio Vault',
     capability: 'image',
@@ -529,6 +502,36 @@ export const UNIFIED_PROVIDER_SPECS: UnifiedProviderSpec[] = [
       circuitCooldownMs: 30000,
     },
     isConfigured: (cfg) => Boolean(cfg.elevenlabs.configured && cfg.elevenlabs.apiKey),
+  },
+  {
+    id: 'deepgram_tts',
+    name: 'Deepgram Aura-2 Text-to-Speech',
+    capability: 'voice',
+    priority: 20,
+    isFallbackProvider: false,
+    envKeys: ['DEEPGRAM_API_KEY'],
+    models: [
+      { id: 'aura-2-thalia-en', label: 'Aura-2 Thalia (English)', isDefault: true, maxPromptChars: 10000 },
+      { id: 'aura-2-orion-en', label: 'Aura-2 Orion (English)', maxPromptChars: 10000 },
+    ],
+    supportedAspectRatios: DEFAULT_ASPECTS,
+    maxDurationSec: 300,
+    maxInputChars: 10000,
+    estimatedCostPerUnitUsd: 0.008,
+    qualityRank: 92,
+    latencyTier: 'fast',
+    qualityLabel: 'Neural text-to-speech',
+    tradeoffNote: 'Deepgram Aura-2 spoken narration as automatic failover when ElevenLabs is unavailable.',
+    limits: {
+      rpmLimit: 60,
+      dailyLimit: 4000,
+      maxConcurrency: 4,
+      timeoutMs: 25000,
+      cooldownOn429Ms: 12000,
+      circuitFailureThreshold: 3,
+      circuitCooldownMs: 30000,
+    },
+    isConfigured: (cfg) => Boolean(cfg.deepgram.configured && cfg.deepgram.apiKey),
   },
   {
     id: 'storyframe_dsp_fallback',
@@ -764,7 +767,6 @@ export const UNIFIED_PROVIDER_SPECS: UnifiedProviderSpec[] = [
 
 // Alias profiles mapped back to canonical specs for transparency reporting
 const PROVIDER_ALIAS_MAP: Record<string, string> = {
-  pexels: 'pexels_photo',
   ffmpeg_motion: 'ffmpeg_motion_compiler',
   studio_vault: 'studio_vault_fallback',
   local_signed: 'local_signed_vault',
@@ -1256,9 +1258,11 @@ export class UnifiedProviderRegistry {
           isFallback: candidate.spec.isFallbackProvider,
         });
 
-        if (isProvErr && !err.retryable) {
-          throw err;
-        }
+        // A provider-specific 4xx is a terminal failure for that provider, not
+        // for the capability. Continue to the next configured provider so a bad
+        // Deepgram request, for example, cannot prevent the local voice fallback.
+        // Retryable errors are also allowed to fall through after this attempt;
+        // the next candidate is an independent provider, not a retry of this one.
       }
     }
 

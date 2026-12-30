@@ -343,8 +343,8 @@ export function classifyPromptGenreAndMediaStrategy(params: {
     // Hard platform invariant: fiction/animation/sci-fi/fantasy NEVER mix stock footage
     mediaStrategy = 'ai_only';
   } else {
-    // Every non-fiction/editorial prompt is stock-only; model suggestions cannot mix AI art in.
-    mediaStrategy = 'stock_only';
+    // Stock video can complement a locked photographic still style; stock photos are disabled.
+    mediaStrategy = 'stock_plus_ai';
   }
 
   const reason =
@@ -1263,6 +1263,12 @@ export function extractCanonicalStoryBible(params: {
 
   const combined = `${params.prompt} ${params.title || ''}`.replace(/\s+/g, ' ').trim();
   const isNarrativeFiction = classification.mode === 'narrative_fiction';
+  const genericLeadMatch = combined.match(
+    /\b(?:about|featuring|following|follows|starring)\s+(?:a|an|one|the)\s+([a-z0-9\-\s]{3,85}?)(?=\s+(?:driving|riding|flying|crossing|walking|searching|sailing|exploring|traveling|travelling|wandering|running|trying|who|that|down|through|across|toward|towards|into)\b|[.;!?]|$)/i
+  );
+  const genericLeadSubject = genericLeadMatch?.[1]
+    ? stripCollageAndTextTriggers(genericLeadMatch[1]).trim()
+    : '';
 
   // 1. Generic entities array (each visual_lock <= 12 words)
   const entities: EntityBibleEntry[] = [];
@@ -1293,6 +1299,13 @@ export function extractCanonicalStoryBible(params: {
     : null;
 
   let protagonist = classification.isFictionMode ? rawLlmProtagonist : '';
+  if (
+    classification.isFictionMode &&
+    genericLeadSubject &&
+    !protagonist.toLowerCase().includes(genericLeadSubject.toLowerCase())
+  ) {
+    protagonist = [protagonistName, genericLeadSubject].filter(Boolean).join(', ');
+  }
   let protagonistKeyNoun = classification.isFictionMode
     ? String(llm.protagonistKeyNoun || '').trim().toLowerCase()
     : '';
@@ -1304,22 +1317,27 @@ export function extractCanonicalStoryBible(params: {
   const outfitLock = classification.isFictionMode
     ? rawLlmOutfit || extractOutfitLockFromText(rawLlmProtagonist) || extractOutfitLockFromText(combined)
     : '';
+  const leadEntity = protagonistName
+    ? entities.find((entity) => entity.name.toLowerCase() === protagonistName.toLowerCase())
+    : undefined;
+  if (
+    leadEntity &&
+    genericLeadSubject &&
+    !leadEntity.visual_lock.toLowerCase().includes(genericLeadSubject.toLowerCase())
+  ) {
+    leadEntity.visual_lock = normalizeEntityVisualLock(
+      `${leadEntity.name}, ${genericLeadSubject}`,
+      12
+    );
+  }
 
   if (!protagonist && protagonistName) {
     protagonist = outfitLock ? `${protagonistName} in ${outfitLock}` : protagonistName;
   }
 
   // Generic unnamed lead-entity extractor for prompts like "story about one/a <subject> wearing/in <trait>"
-  if (!protagonist && classification.isFictionMode) {
-    const subjectClauseMatch = combined.match(
-      /\b(?:about|featuring|following|follows|starring)\s+(?:a|an|one|the)\s+([a-z0-9\-\s]{3,85}?)(?=\s+(?:driving|riding|flying|crossing|walking|searching|sailing|exploring|traveling|travelling|wandering|running|trying|who|that|down|through|across|toward|towards|into)\b|[.;!?]|$)/i
-    );
-    if (subjectClauseMatch?.[1]) {
-      const cleanedSubject = stripCollageAndTextTriggers(subjectClauseMatch[1]).trim();
-      if (cleanedSubject.length >= 3) {
-        protagonist = cleanedSubject;
-      }
-    }
+  if (!protagonist && classification.isFictionMode && genericLeadSubject.length >= 3) {
+    protagonist = genericLeadSubject;
   }
 
   if (protagonist && !protagonistKeyNoun) {
@@ -1347,6 +1365,13 @@ export function extractCanonicalStoryBible(params: {
   let canonicalCharacterToken = classification.isFictionMode
     ? normalizeEntityVisualLock(String(llm.canonical_character_token || '').trim(), 12)
     : '';
+  if (
+    leadEntity &&
+    genericLeadSubject &&
+    !canonicalCharacterToken.toLowerCase().includes(genericLeadSubject.toLowerCase())
+  ) {
+    canonicalCharacterToken = leadEntity.visual_lock;
+  }
   if (!canonicalCharacterToken && entities.length > 0) {
     canonicalCharacterToken = entities[0].visual_lock;
   } else if (!canonicalCharacterToken && protagonist) {

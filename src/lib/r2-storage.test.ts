@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,15 +12,109 @@ import {
   PutObjectCommand,
 } from '@aws-sdk/client-s3';
 import {
+  downloadAndStoreExternalVideoToR2,
+  renewStoredMediaUrl,
+  signedMediaUrlReferencesObjectKey,
+} from './crypto-and-storage.ts';
+import {
   CloudflareR2StorageAdapter,
   R2_MAX_SIGNED_TTL_SEC,
   R2_MIN_SIGNED_TTL_SEC,
   R2StorageError,
   clampSignedUrlTtl,
   normalizeAndValidateObjectKey,
+  resolveConfinedVaultPath,
   verifyLocalSignedUrl,
   type R2ConfigSnapshot,
 } from './r2-storage.ts';
+
+test('downloadAndStoreExternalVideoToR2 returns verified storage metadata and rejects failed downloads', async () => {
+  const objectKey = `projects/test-${randomUUID()}/clip.mp4`;
+  const filePath = resolveConfinedVaultPath(objectKey);
+  const previousFetch = globalThis.fetch;
+  const previousNodeEnv = Object.getOwnPropertyDescriptor(process.env, 'NODE_ENV');
+  Object.defineProperty(process.env, 'NODE_ENV', {
+    configurable: true,
+    enumerable: true,
+    value: 'test',
+    writable: true,
+  });
+
+  try {
+    const clipBytes = Buffer.alloc(2048, 1);
+    globalThis.fetch = async () =>
+      new Response(clipBytes, {
+        status: 200,
+        headers: {
+          'content-type': 'video/mp4',
+          'content-length': String(clipBytes.byteLength),
+        },
+      });
+
+    const stored = await downloadAndStoreExternalVideoToR2({
+      sourceUrl: 'https://example.com/clip.mp4',
+      objectKey,
+    });
+
+    assert.equal(stored.objectKey, objectKey);
+    assert.equal(stored.sizeBytes, clipBytes.byteLength);
+    assert.equal(stored.storageProvider, 'local_signed');
+    assert.match(stored.signedUrl, /^\/api\/storage\/signed\?/);
+
+    globalThis.fetch = async () =>
+      new Response('upstream unavailable', {
+        status: 503,
+        headers: { 'content-type': 'text/plain' },
+      });
+
+    await assert.rejects(
+      downloadAndStoreExternalVideoToR2({
+        sourceUrl: 'https://example.com/unavailable.mp4',
+        objectKey: `${objectKey}.failed`,
+      }),
+      /External video download failed with HTTP 503/
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousNodeEnv) {
+      Object.defineProperty(process.env, 'NODE_ENV', previousNodeEnv);
+    } else {
+      Reflect.deleteProperty(process.env, 'NODE_ENV');
+    }
+    await fs.rm(filePath, { force: true });
+    await fs.rm(path.dirname(filePath), { recursive: true, force: true });
+  }
+});
+
+test('renewStoredMediaUrl signs the durable object key and distinguishes external media URLs', async () => {
+  const objectKey = `projects/test-${randomUUID()}/clip.mp4`;
+  const signedUrl = await renewStoredMediaUrl({
+    objectKey,
+    storageProvider: 'local_signed',
+    contentType: 'video/mp4',
+  });
+  const parsedUrl = new URL(signedUrl, 'http://localhost');
+
+  assert.equal(parsedUrl.pathname, '/api/storage/signed');
+  assert.equal(parsedUrl.searchParams.get('key'), objectKey);
+  assert.equal(parsedUrl.searchParams.get('op'), 'get');
+  const expiresAt = Number(parsedUrl.searchParams.get('exp'));
+  assert.ok(expiresAt - Date.now() > 6 * 24 * 60 * 60 * 1000);
+  assert.equal(
+    verifyLocalSignedUrl(
+      objectKey,
+      'get',
+      parsedUrl.searchParams.get('exp') || '',
+      parsedUrl.searchParams.get('sig') || ''
+    ),
+    true
+  );
+  assert.equal(signedMediaUrlReferencesObjectKey(signedUrl, objectKey), true);
+  assert.equal(
+    signedMediaUrlReferencesObjectKey('https://provider.example/temporary-clip.mp4', objectKey),
+    false
+  );
+});
 
 test('normalizeAndValidateObjectKey blocks path traversal, leading slash, backslashes, and control characters', () => {
   assert.equal(normalizeAndValidateObjectKey('projects/42/render.mp4'), 'projects/42/render.mp4');
@@ -64,9 +159,19 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
           async send(command: unknown) {
             if (command instanceof PutObjectCommand) {
               const key = command.input.Key!;
-              const body = Buffer.isBuffer(command.input.Body)
-                ? command.input.Body
-                : Buffer.from(String(command.input.Body || ''));
+              const source = command.input.Body;
+              let body: Buffer;
+              if (Buffer.isBuffer(source)) {
+                body = source;
+              } else if (typeof source === 'string') {
+                body = Buffer.from(source);
+              } else if (source && typeof (source as AsyncIterable<Uint8Array>)[Symbol.asyncIterator] === 'function') {
+                const chunks: Buffer[] = [];
+                for await (const chunk of source as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
+                body = Buffer.concat(chunks);
+              } else {
+                body = Buffer.from(String(source || ''));
+              }
               const etag = `"etag-${key}"`;
               store.set(key, {
                 body,
@@ -149,6 +254,19 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
     assert.equal(putRes.etag, '"etag-projects/7/master.mp4"');
     assert.equal(putRes.publicUrl, 'https://cdn.storyframe.studio/projects/7/master.mp4');
 
+    const streamedFile = path.join(tmpVault, 'streamed-master.mp4');
+    const streamedPayload = Buffer.alloc(64 * 1024, 0x5a);
+    await fs.writeFile(streamedFile, streamedPayload);
+    const streamedPut = await adapter.putFileObject({
+      objectKey: 'projects/7/streamed-master.mp4',
+      filePath: streamedFile,
+      sizeBytes: streamedPayload.byteLength,
+      contentType: 'video/mp4',
+    });
+    assert.equal(streamedPut.uploadedToR2, true);
+    assert.equal(streamedPut.sizeBytes, streamedPayload.byteLength);
+    assert.equal(store.get('projects/7/streamed-master.mp4')?.body.byteLength, streamedPayload.byteLength);
+
     const headRes = await adapter.headObject('projects/7/master.mp4');
     assert.equal(headRes.exists, true);
     assert.equal(headRes.source, 'cloudflare_r2');
@@ -160,8 +278,11 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
     assert.equal(getRes.buffer.toString('utf8'), 'mp4-binary-payload');
 
     const listed = await adapter.listObjects({ prefix: 'projects/7/' });
-    assert.equal(listed.length, 1);
-    assert.equal(listed[0].key, 'projects/7/master.mp4');
+    assert.equal(listed.length, 2);
+    assert.deepEqual(listed.map((item) => item.key).sort(), [
+      'projects/7/master.mp4',
+      'projects/7/streamed-master.mp4',
+    ]);
 
     assert.equal(clientCreates, 1, 'S3Client should be cached across calls with identical config');
 
@@ -175,6 +296,53 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
     assert.equal((await adapter.headObject('projects/7/master.mp4')).exists, false);
   } finally {
     await fs.rm(tmpVault, { recursive: true, force: true });
+  }
+});
+
+test('production video uploads require verified durable Cloudflare R2 storage', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  Reflect.set(process.env, 'NODE_ENV', 'production');
+  try {
+    const unconfigured = new CloudflareR2StorageAdapter({
+      configProvider: () => ({
+        configured: false,
+        bucketName: 'storyframe-edge',
+      }),
+    });
+    await assert.rejects(
+      unconfigured.putObject({
+        objectKey: 'projects/42/master.mp4',
+        body: Buffer.from('mp4-binary-payload'),
+        contentType: 'video/mp4',
+      }),
+      (error: unknown) => error instanceof R2StorageError && error.code === 'R2_VIDEO_STORAGE_REQUIRED'
+    );
+
+    const unavailable = new CloudflareR2StorageAdapter({
+      configProvider: () => ({
+        configured: true,
+        endpoint: 'https://broken.r2.cloudflarestorage.com',
+        accessKeyId: 'ak',
+        secretAccessKey: 'sk',
+        bucketName: 'broken-bucket',
+      }),
+      s3ClientFactory: () => ({
+        async send() {
+          throw new Error('ECONNRESET upstream R2 outage');
+        },
+      }),
+    });
+    await assert.rejects(
+      unavailable.putObject({
+        objectKey: 'projects/42/master.mp4',
+        body: Buffer.from('mp4-binary-payload'),
+        contentType: 'video/mp4',
+      }),
+      (error: unknown) => error instanceof R2StorageError && error.code === 'R2_PUT_FAILED'
+    );
+  } finally {
+    if (previousNodeEnv === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV');
+    else Reflect.set(process.env, 'NODE_ENV', previousNodeEnv);
   }
 });
 

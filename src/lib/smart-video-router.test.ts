@@ -104,7 +104,6 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
     assert.equal(plan.lockedVideoEngine, 'ffmpeg_motion');
     assert.equal(plan.imageProviderCounts.cloudflare_workers_ai, 10);
     assert.equal(plan.imageProviderCounts.leonardo_ai, 0);
-    assert.equal(plan.imageProviderCounts.pexels_photo, 0);
     assert.equal(plan.providerCounts.pexels_video, 0);
     assert.deepEqual(
       new Set(plan.slots.map((s) => s.imageChoice)),
@@ -115,7 +114,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       new Set(['ffmpeg_motion'])
     );
     assert.deepEqual(plan.failoverImageEngines, []);
-    assert.equal(plan.failoverImageEngines.includes('pexels_photo'), false);
+    assert.equal(plan.failoverImageEngines.some((engine) => String(engine) === 'pexels_photo'), false);
     assert.equal(plan.failoverVideoEngines.includes('pexels_video'), false);
   });
 
@@ -135,8 +134,6 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
         },
       });
       assert.equal(plan.providerCounts.pexels_video, 0, `Mode ${mode} leaked pexels_video in ai_only`);
-      assert.equal(plan.imageProviderCounts.pexels_photo, 0, `Mode ${mode} leaked pexels_photo in ai_only`);
-      assert.equal(plan.failoverImageEngines.includes('pexels_photo'), false);
       assert.equal(plan.failoverVideoEngines.includes('pexels_video'), false);
     }
   });
@@ -163,6 +160,8 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
     assert.equal(new Set(plan.slots.map((s) => s.videoChoice)).size, 1);
     assert.equal(new Set(plan.slots.map((s) => s.imageChoice)).size, 1);
     assert.equal(plan.lockedVideoEngine, 'pexels_video');
+    assert.equal(plan.lockedImageEngine, 'studio_vault');
+    assert.equal(Object.hasOwn(plan.imageProviderCounts, 'pexels_photo'), false);
   });
 
   it('locks videogen_first, everypixel_first, and stock_and_ai_stretch cleanly across all scenes', () => {
@@ -214,7 +213,9 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       },
     });
     assert.equal(stretchPlan.budgetStretchActivated, true);
-    assert.equal(stretchPlan.lockedImageEngine, 'pexels_photo');
+    assert.equal(stretchPlan.lockedImageEngine, 'cloudflare_workers_ai');
+    assert.equal(stretchPlan.imageProviderCounts.cloudflare_workers_ai, 8);
+    assert.equal(Object.hasOwn(stretchPlan.imageProviderCounts, 'pexels_photo'), false);
     assert.equal(stretchPlan.providerCounts.pexels_video, 8);
     assert.equal(stretchPlan.providerCounts.videogen, 0);
     assert.equal(stretchPlan.providerCounts.everypixel_video, 0);
@@ -244,9 +245,9 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       },
     });
     assert.equal(leoPlan.lockedImageEngine, 'leonardo_ai');
-    assert.equal(leoPlan.lockedVideoEngine, 'leonardo_motion');
-    assert.equal(leoPlan.slots[0].enableLeonardoMotion, true);
-    assert.equal(leoPlan.providerCounts.leonardo_motion, 6);
+    assert.equal(leoPlan.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(leoPlan.slots[0].enableLeonardoMotion, false);
+    assert.equal(leoPlan.providerCounts.ffmpeg_motion, 6);
 
     const fluxPlan = planSmartMixedVideoScenes({
       sceneCount: 6,
@@ -279,7 +280,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       },
     });
     assert.equal(pexelsPlan.lockedVideoEngine, 'pexels_video');
-    assert.equal(pexelsPlan.lockedImageEngine, 'pexels_photo');
+    assert.equal(pexelsPlan.lockedImageEngine, 'studio_vault');
     assert.equal(pexelsPlan.providerCounts.pexels_video, 6);
 
     const j2vPlan = planSmartMixedVideoScenes({

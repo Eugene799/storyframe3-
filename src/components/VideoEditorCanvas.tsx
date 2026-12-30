@@ -190,13 +190,17 @@ export default function VideoEditorCanvas({
   const [editVoicePace, setEditVoicePace] = useState<number>(initialAudioCtrl.voicePace);
   const [editPauseAfterSec, setEditPauseAfterSec] = useState<number>(initialAudioCtrl.pauseAfterSec);
   const [editVoiceEnergy, setEditVoiceEnergy] = useState<VoiceEnergyLevel>(initialAudioCtrl.voiceEnergy);
+  const lastSyncedSceneIdRef = useRef<number | null>(selectedScene?.id ?? null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    if (!selectedScene) return;
+    if (!selectedScene || lastSyncedSceneIdRef.current === selectedScene.id) return;
+    // Refreshing the selected scene after a save must not overwrite unsaved
+    // inspector edits. Only load inspector values when the user changes scenes.
+    lastSyncedSceneIdRef.current = selectedScene.id;
     const ctrl = normalizeSceneAudioControl(
       savedAudioMap ? savedAudioMap[String(selectedScene.id)] : undefined
     );

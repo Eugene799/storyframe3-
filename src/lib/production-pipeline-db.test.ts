@@ -1,7 +1,5 @@
 import test, { after, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { startPostgresTestHarness, type PostgresTestHarness } from './postgres-test-harness.ts';
 
@@ -234,6 +232,17 @@ test('background worker drains a queued pipeline to completion', async () => {
   assert.equal(state.project.status, 'completed');
   assert.equal(state.project.progress, 100);
   assert.equal(state.failedStage, null);
+  const completedBrief = state.project.creativeBriefJson as {
+    globalStyle?: unknown;
+    sceneAudioCues?: Array<{ sceneNumber: number; audioCue: string }>;
+  };
+  assert.ok(completedBrief.globalStyle);
+  assert.ok(Array.isArray(completedBrief.sceneAudioCues));
+  assert.ok(
+    completedBrief.sceneAudioCues.every(
+      (cue) => Number.isInteger(cue.sceneNumber) && typeof cue.audioCue === 'string'
+    )
+  );
   assert.deepEqual(
     state.stages.map((stage) => stage.stage),
     [...pipeline.PIPELINE_STAGE_ORDER]
@@ -241,90 +250,61 @@ test('background worker drains a queued pipeline to completion', async () => {
   assert.ok(state.stages.every((stage) => stage.status === 'completed'));
 });
 
-test('background worker completes a legacy project with no saved pipeline input and backfills it', async () => {
-  const originalFetch = globalThis.fetch;
-  const originalPexelsKey = process.env.PEXELS_API_KEY;
-  const imageBytes = await readFile(
-    path.join(process.cwd(), 'public', 'assets', 'images', 'scene_alpine_expedition_1796698005532.jpg')
+test('background worker backfills legacy input and fails closed when no live visual provider is configured', async () => {
+  const queued = await pipeline.queueProductionPipeline(
+    baseInput({ title: 'Legacy Project Without Pipeline Input' })
   );
-  process.env.PEXELS_API_KEY = 'test-pexels-key';
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url.startsWith('https://api.pexels.com/v1/search')) {
-      const photos = Array.from({ length: 15 }, (_, index) => ({
-        alt: 'durable stage checkpoint documentary photography',
-        url: `https://images.pexels.test/photo-${index}.jpg`,
-        width: 1920,
-        height: 1080,
-        src: {
-          large2x: `https://images.pexels.test/photo-${index}.jpg`,
-          large: `https://images.pexels.test/photo-${index}.jpg`,
-        },
-      }));
-      return new Response(JSON.stringify({ photos }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-    if (url.startsWith('https://images.pexels.test/')) {
-      return new Response(imageBytes, {
-        status: 200,
-        headers: { 'Content-Type': 'image/jpeg' },
-      });
-    }
-    return originalFetch(input, init);
-  }) as typeof fetch;
+  await db
+    .update(schema.projects)
+    .set({
+      creativeBriefJson: { legacyNote: 'created before pipeline input was saved' },
+    })
+    .where(eq(schema.projects.id, queued.project.id));
 
-  try {
-    const queued = await pipeline.queueProductionPipeline(
-      baseInput({ title: 'Legacy Project Without Pipeline Input' })
-    );
-    await db
-      .update(schema.projects)
-      .set({
-        creativeBriefJson: { legacyNote: 'created before pipeline input was saved' },
-      })
-      .where(eq(schema.projects.id, queued.project.id));
+  const { summary, logs } = await runWorkerForQueuedStages(pipeline.PIPELINE_STAGE_ORDER.length);
+  assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length, logs.join('\n'));
+  assert.ok(
+    logs.some((line) => line.includes('No scene-relevant image provider succeeded')),
+    logs.join('\n')
+  );
 
-    const { summary, logs } = await runWorkerForQueuedStages(pipeline.PIPELINE_STAGE_ORDER.length);
-    assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length, logs.join('\\n'));
+  const state = await pipeline.getProductionPipelineState({
+    projectId: queued.project.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(state.project.status, 'failed');
+  assert.equal(state.failedStage, 'asset_generation');
+  assert.ok(
+    state.stages.some(
+      (stage) => stage.stage === 'asset_generation' && stage.status === 'failed'
+    )
+  );
 
-    const state = await pipeline.getProductionPipelineState({
-      projectId: queued.project.id,
-      userUid: TEST_UID,
-    });
-    assert.equal(state.project.status, 'completed');
-    assert.equal(state.failedStage, null);
-    assert.ok(state.stages.every((stage) => stage.status === 'completed'));
-
-    const [projectRow] = await db
-      .select()
-      .from(schema.projects)
-      .where(eq(schema.projects.id, queued.project.id));
-    const brief = projectRow.creativeBriefJson as {
-      legacyNote?: string;
-      pipelineInput?: Record<string, unknown>;
-    };
-    assert.equal(brief.legacyNote, 'created before pipeline input was saved');
-    assert.deepEqual(brief.pipelineInput, {
-      userUid: TEST_UID,
-      title: 'Legacy Project Without Pipeline Input',
-      prompt: baseInput().prompt,
-      formatType: 'short_form',
-      generationMode: 'text_to_video',
-      targetDurationSec: 60,
-      aspectRatio: '16:9',
-      visualStyle: 'Cinematic Documentary',
-      qualityTier: 'fast_preview',
-      targetPlatform: 'YouTube',
-      voiceName: 'Kore',
-      generateLiveAssets: true,
-    });
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalPexelsKey === undefined) delete process.env.PEXELS_API_KEY;
-    else process.env.PEXELS_API_KEY = originalPexelsKey;
-  }
+  const [projectRow] = await db
+    .select()
+    .from(schema.projects)
+    .where(eq(schema.projects.id, queued.project.id));
+  const brief = projectRow.creativeBriefJson as {
+    legacyNote?: string;
+    pipelineInput?: Record<string, unknown>;
+  };
+  assert.equal(brief.legacyNote, 'created before pipeline input was saved');
+  assert.deepEqual(brief.pipelineInput, {
+    userUid: TEST_UID,
+    title: 'Legacy Project Without Pipeline Input',
+    prompt: baseInput().prompt,
+    formatType: 'short_form',
+    generationMode: 'text_to_video',
+    targetDurationSec: 60,
+    aspectRatio: '16:9',
+    visualStyle: 'Cinematic Documentary',
+    qualityTier: 'fast_preview',
+    targetPlatform: 'YouTube',
+    voiceName: 'Kore',
+    visualPacing: 'MEDIUM',
+    sceneMotionMode: 'hybrid_hero',
+    generateLiveAssets: true,
+  });
 });
 
 test('retryProductionStage requeues a failed stage and resumes from its partial scene checkpoint', async () => {
@@ -977,7 +957,7 @@ test('stage failure marks job and project failed, refunds queued credits once, a
     .update(schema.scenes)
     .set({
       imageUrl: '/assets/images/scene_fixed.jpg',
-      captionCuesJson: [{ index: 1, text: 'Fixed caption', startSec: 0, endSec: 1 }],
+      captionCuesJson: [{ index: 1, text: firstScene.narrationText, startSec: 0, endSec: 1 }],
     })
     .where(eq(schema.scenes.id, firstScene.id));
   const retriedSuccess = await pipeline.retryProductionStage({
@@ -1174,7 +1154,7 @@ test('quality gate fails quality_assurance and blocks rendering and publishing u
     .update(schema.scenes)
     .set({
       imageUrl: '/assets/images/scene_fixed.jpg',
-      captionCuesJson: [{ index: 1, text: 'Fixed caption', startSec: 0, endSec: 1 }],
+      captionCuesJson: [{ index: 1, text: firstScene.narrationText, startSec: 0, endSec: 1 }],
     })
     .where(eq(schema.scenes.id, firstScene.id));
 

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getServerEnvConfig } from './env-config.ts';
+import { generateSceneImageAsset } from './provider-registry.ts';
 import {
   FailoverExhaustedError,
   ProviderInvocationError,
@@ -52,6 +53,12 @@ test('UnifiedProviderRegistry resolves capability chains by quality tier, budget
   assert.ok(!tightBudget.ordered.some((c) => c.spec.id === 'leonardo_ai'));
   assert.ok(tightBudget.excluded.some((e) => e.providerId === 'leonardo_ai'));
   assert.equal(tightBudget.ordered[0].spec.id, 'cloudflare_workers_ai');
+
+  // Voice failover prefers ElevenLabs, then configured Deepgram Aura-2, then the local tone fallback.
+  const voiceChain = registry.resolveFailoverChain({ capability: 'voice' });
+  const voiceIds = voiceChain.ordered.map((candidate) => candidate.spec.id);
+  assert.ok(voiceIds.indexOf('elevenlabs') < voiceIds.indexOf('deepgram_tts'));
+  assert.ok(voiceIds.indexOf('deepgram_tts') < voiceIds.indexOf('storyframe_dsp_fallback'));
 
   // Duration > 10s excludes VideoGen & Everypixel (maxDurationSec=10) and routes directly to Pexels Video
   const longClip = registry.resolveFailoverChain({
@@ -176,6 +183,72 @@ test('UnifiedProviderRegistry throws FailoverExhaustedError when all candidates 
   );
 });
 
+test('Failover exhaustion retains provider-specific image QA failure reasons', async () => {
+  const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
+    envConfigFn: buildConfiguredEnvMock,
+  });
+
+  await assert.rejects(
+    registry.executeWithFailover(
+      { capability: 'image', aspectRatio: '9:16' },
+      async (ctx) => {
+        throw new ProviderInvocationError(
+          `${ctx.provider.id} image rejected by visual QA: Vision QA request failed with HTTP 403.`,
+          { retryable: false }
+        );
+      }
+    ),
+    (err: unknown) =>
+      err instanceof FailoverExhaustedError &&
+      err.attempts.some((attempt) => attempt.error?.includes('HTTP 403')) &&
+      err.message.includes('HTTP 403')
+  );
+});
+
+test('Cloudflare image generation retries once after an empty response', async () => {
+  const envKeys = [
+    'CF_WORKER_AI_API_KEY',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_ACCOUNT_ID',
+    'LEONARDO_API_KEY',
+    'PEXELS_API_KEY',
+  ] as const;
+  const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  let requestCount = 0;
+
+  process.env.CF_WORKER_AI_API_KEY = 'test-cloudflare-token';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'test-cloudflare-account';
+  delete process.env.CLOUDFLARE_API_TOKEN;
+  delete process.env.LEONARDO_API_KEY;
+  delete process.env.PEXELS_API_KEY;
+  globalThis.fetch = async () => {
+    requestCount += 1;
+    return new Response(JSON.stringify({ result: { image: '' } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    await assert.rejects(
+      generateSceneImageAsset({
+        prompt: 'A lighthouse on a rocky coast at sunset',
+        aspectRatio: '9:16',
+        forceAiGeneration: true,
+      }),
+      /Cloudflare returned an empty image response/
+    );
+    assert.equal(requestCount, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test('UnifiedProviderRegistry snapshot reports capabilities, limits, and failover chains safely', () => {
   const registry = new UnifiedProviderRegistry();
   const snap = registry.getRegistrySnapshot();
@@ -183,4 +256,30 @@ test('UnifiedProviderRegistry snapshot reports capabilities, limits, and failove
   assert.ok(snap.failoverChains.image.orderedIds.includes('studio_vault_fallback'));
   assert.ok(snap.failoverChains.storage.orderedIds.includes('local_signed_vault'));
   assert.ok(snap.providers.every((p) => p.limits.rpmLimit > 0 && p.limits.maxConcurrency > 0));
+});
+
+
+test('UnifiedProviderRegistry continues to the local voice fallback after a non-retryable provider 4xx', async () => {
+  const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
+    envConfigFn: buildConfiguredEnvMock,
+  });
+
+  const run = await registry.executeWithFailover(
+    { capability: 'voice' },
+    async (ctx) => {
+      if (ctx.provider.id === 'elevenlabs' || ctx.provider.id === 'deepgram_tts') {
+        throw new ProviderInvocationError(`${ctx.provider.id} rejected request`, {
+          statusCode: 400,
+          retryable: false,
+        });
+      }
+      return { ok: true, provider: ctx.provider.id };
+    }
+  );
+
+  assert.equal(run.providerUsed, 'storyframe_dsp_fallback');
+  assert.equal(run.result.provider, 'storyframe_dsp_fallback');
+  assert.equal(run.attempts.length, 3);
+  assert.equal(run.attempts[1].statusCode, 400);
+  assert.equal(run.fallbackUsed, true);
 });

@@ -132,7 +132,6 @@ export type SceneVideoChoice =
 export type SceneImageChoice =
   | 'cloudflare_workers_ai'
   | 'leonardo_ai'
-  | 'pexels_photo'
   | 'studio_vault';
 
 export interface SmartScenePlanSlot {
@@ -176,7 +175,6 @@ export const PROVIDER_ESTIMATED_UNIT_COST_USD = {
   leonardo_ai: 0.025,
   cloudflare_workers_ai: 0.002,
   pexels_video: 0.0,
-  pexels_photo: 0.0,
   ffmpeg_motion: 0.0,
   studio_vault: 0.0,
   voiceAndRenderPerScene: 0.022,
@@ -315,7 +313,11 @@ export function planSmartMixedVideoScenes(params: {
     visualStyle: params.visualStyle,
   }).media_strategy;
   const mediaStrategy: MediaStrategy =
-    params.mediaStrategy === 'ai_only' || promptStrategy === 'ai_only' ? 'ai_only' : 'stock_only';
+    params.mediaStrategy === 'ai_only' ||
+    params.mediaStrategy === 'stock_only' ||
+    params.mediaStrategy === 'stock_plus_ai'
+      ? params.mediaStrategy
+      : promptStrategy;
 
   const rawCap = Number(params.budgetCapUsd);
   const budgetCapUsd =
@@ -335,25 +337,27 @@ export function planSmartMixedVideoScenes(params: {
   };
 
   if (stockOnly) {
-    // Pexels is mandatory; missing credentials must fail the scene, never switch media types.
-    pushImage('pexels_photo');
+    // Stock photos are disabled; use a single configured vault still instead.
+    pushImage('studio_vault');
   } else if (routingMode === 'leonardo_first') {
     if (params.available.leonardo) pushImage('leonardo_ai');
     else if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
-  } else if (routingMode === 'pexels_first' && allowStock) {
-    if (params.available.pexels) pushImage('pexels_photo');
-    if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
-    if (params.available.leonardo) pushImage('leonardo_ai');
-    pushImage('studio_vault');
+    else pushImage('studio_vault');
+  } else if (routingMode === 'pexels_first' && allowStock && params.available.cloudflareAi) {
+    pushImage('cloudflare_workers_ai');
+  } else if (routingMode === 'pexels_first' && allowStock && params.available.leonardo) {
+    pushImage('leonardo_ai');
+  } else if (params.available.cloudflareAi) {
+    pushImage('cloudflare_workers_ai');
+  } else if (params.available.leonardo) {
+    pushImage('leonardo_ai');
   } else {
-    // One provider is locked for the entire AI project. Never switch art engines scene-to-scene.
-    if (params.available.cloudflareAi) pushImage('cloudflare_workers_ai');
-    else if (params.available.leonardo) pushImage('leonardo_ai');
+    pushImage('studio_vault');
   }
 
   // Pick ONE locked image engine that fits the full-video visual budget
   let lockedImageEngine: SceneImageChoice = stockOnly
-    ? 'pexels_photo'
+    ? 'studio_vault'
     : imageCandidates[0] || (params.available.leonardo ? 'leonardo_ai' : 'cloudflare_workers_ai');
   let budgetStretchActivated =
     routingMode === 'stock_and_ai_stretch' ||
@@ -385,9 +389,7 @@ export function planSmartMixedVideoScenes(params: {
     if (params.available.pexels) pushVideo('pexels_video');
     pushVideo('ffmpeg_motion');
   } else if (routingMode === 'cloudflare_flux_first' || routingMode === 'stock_and_ai_stretch') {
-    if (routingMode === 'stock_and_ai_stretch' && allowStock && params.available.pexels) {
-      pushVideo('pexels_video');
-    }
+    if (allowStock && params.available.pexels) pushVideo('pexels_video');
     pushVideo('ffmpeg_motion');
   } else if (routingMode === 'pexels_first' && allowStock) {
     if (params.available.pexels) pushVideo('pexels_video');
@@ -412,23 +414,12 @@ export function planSmartMixedVideoScenes(params: {
   } else {
     // smart_mix & json2video_first:
     // Lock ONE cohesive engine across every scene so the video never shifts look mid-story.
-    if (mediaStrategy === 'ai_only') {
-      // AI-only scenes keep their one locked still-image provider; FFmpeg animates those keyframes.
-      pushVideo('ffmpeg_motion');
-    } else {
-      // stock_plus_ai: if lockedImageEngine is AI (FLUX/Leonardo), animate those cohesive keyframes;
-      // if lockedImageEngine is Pexels stock, use Pexels HD video consistently.
-      if (lockedImageEngine === 'pexels_photo' && params.available.pexels) {
-        pushVideo('pexels_video');
-        pushVideo('ffmpeg_motion');
-      } else {
-        pushVideo('ffmpeg_motion');
-        if (params.available.pexels) pushVideo('pexels_video');
-      }
-      if (params.available.videogen) pushVideo('videogen');
-      if (params.available.everypixel) pushVideo('everypixel_video');
-      if (params.available.leonardo) pushVideo('leonardo_motion');
-    }
+    // Prefer licensed stock motion footage whenever configured; retain FFmpeg motion for AI-only scenes.
+    if (allowStock && params.available.pexels) pushVideo('pexels_video');
+    pushVideo('ffmpeg_motion');
+    if (params.available.videogen) pushVideo('videogen');
+    if (params.available.everypixel) pushVideo('everypixel_video');
+    if (params.available.leonardo) pushVideo('leonardo_motion');
   }
 
   const remainingForVideo = Math.max(
@@ -462,14 +453,13 @@ export function planSmartMixedVideoScenes(params: {
   const imageProviderCounts: Record<SceneImageChoice, number> = {
     cloudflare_workers_ai: 0,
     leonardo_ai: 0,
-    pexels_photo: 0,
     studio_vault: 0,
   };
 
   const sceneImgCost = getImageUnitCost(lockedImageEngine);
   const sceneVideoCost = getVideoUnitCost(lockedVideoEngine);
   const slotCost = Number((sceneImgCost + sceneVideoCost).toFixed(4));
-  const preferFastStock = lockedImageEngine === 'pexels_photo' && allowStock;
+  const preferFastStock = false;
 
   const slots: SmartScenePlanSlot[] = [];
   for (let idx = 0; idx < count; idx++) {

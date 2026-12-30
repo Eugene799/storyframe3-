@@ -37,8 +37,6 @@ function buildUnifiedProviderProfiles(): Record<string, ProviderProfile> {
     };
   }
   const aliases: Array<[string, string]> = [
-    ['pexels_photo', 'pexels_photo'],
-    ['pexels', 'pexels_photo'],
     ['studio_vault', 'studio_vault_fallback'],
     ['ffmpeg_motion', 'ffmpeg_motion_compiler'],
   ];

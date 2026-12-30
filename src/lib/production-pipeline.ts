@@ -17,7 +17,12 @@ import {
   profiles,
   creditTransactions,
 } from '../db/schema.ts';
-import { calculateScenePlan, buildCaptionCues, type ScenePlanAllocation } from './scene-planner.ts';
+import {
+  calculateScenePlan,
+  buildCaptionCues,
+  normalizeTargetDuration,
+  type ScenePlanAllocation,
+} from './scene-planner.ts';
 import { getServerEnvConfig } from './env-config.ts';
 import {
   planSmartMixedVideoScenes,
@@ -38,7 +43,10 @@ import { MAX_SCENES } from './scene-planner.ts';
 import { buildDeterministicViralMetadata, cuesToSrt, type ViralMetadata } from './viral-metadata.ts';
 import { type ViralPlan } from './viral-planner.ts';
 import { STORYFRAME_60S_SCENES } from './storyframe-showcase.ts';
-import { persistSceneImageToR2, uploadMediaBufferToR2 } from './crypto-and-storage.ts';
+import {
+  downloadAndStoreExternalVideoToR2,
+  persistSceneImageToR2,
+} from './crypto-and-storage.ts';
 import type { CreditOperationType } from './credit-ledger.ts';
 import {
   assertProjectQualityGate,
@@ -58,6 +66,11 @@ import {
   type GlobalStyleBible,
   type StoryBible,
 } from './script-sanitizer-and-bible.ts';
+import {
+  isHybridHeroSceneIndex,
+  normalizeSceneMotionMode,
+  type SceneMotionMode,
+} from './production-presets.ts';
 
 export interface ProductionRunInput {
   userUid: string;
@@ -77,7 +90,66 @@ export interface ProductionRunInput {
   visualPacing?: VideoGenVisualPacing;
   convertImagesToVideos?: boolean;
   customAiStyle?: string;
+  sceneMotionMode?: SceneMotionMode;
   sourceUrl?: string;
+}
+
+export function normalizeProductionRunInput(input: ProductionRunInput): ProductionRunInput {
+  const title = String(input.title || '').trim();
+  const prompt = String(input.prompt || '').trim();
+  if (!input.userUid?.trim()) throw new Error('Authenticated user UID is required.');
+  if (!title) throw new Error('A project title is required.');
+  if (!prompt) throw new Error('A creative prompt or script is required.');
+
+  const formatType: ProductionRunInput['formatType'] =
+    input.formatType === 'long_form' ? 'long_form' : 'short_form';
+  const generationMode: ProductionRunInput['generationMode'] =
+    input.generationMode === 'script_to_video'
+      ? 'script_to_video'
+      : input.generationMode === 'image_to_video'
+      ? 'image_to_video'
+      : 'text_to_video';
+  const aspectRatio: ProductionRunInput['aspectRatio'] =
+    input.aspectRatio === '9:16' || input.aspectRatio === '1:1'
+      ? input.aspectRatio
+      : '16:9';
+  const qualityTier: ProductionRunInput['qualityTier'] =
+    input.qualityTier === 'high_quality'
+      ? 'high_quality'
+      : input.qualityTier === 'standard'
+      ? 'standard'
+      : 'fast_preview';
+  const visualPacing: VideoGenVisualPacing =
+    input.visualPacing === 'FAST' || input.visualPacing === 'SLOW'
+      ? input.visualPacing
+      : 'MEDIUM';
+
+  const requestedDuration = Number(input.targetDurationSec);
+  const targetDurationSec = Number.isFinite(requestedDuration)
+    ? normalizeTargetDuration(requestedDuration, formatType)
+    : formatType === 'long_form'
+    ? 300
+    : 60;
+
+  return {
+    ...input,
+    userUid: input.userUid.trim(),
+    title,
+    prompt,
+    formatType,
+    generationMode,
+    targetDurationSec,
+    aspectRatio,
+    visualStyle: String(input.visualStyle || '').trim() || 'Cinematic Documentary',
+    qualityTier,
+    targetPlatform:
+      String(input.targetPlatform || '').trim() ||
+      (formatType === 'short_form' ? 'YouTube Shorts' : 'YouTube'),
+    voiceName: String(input.voiceName || '').trim() || 'Kore',
+    generateLiveAssets: input.generateLiveAssets !== false,
+    visualPacing,
+    sceneMotionMode: normalizeSceneMotionMode(input.sceneMotionMode),
+  };
 }
 
 export const PIPELINE_STAGE_ORDER = [
@@ -111,7 +183,6 @@ export const PROVIDER_COST_TABLE_USD: Record<string, number> = {
   ollama_cloud: 0.001,
   cloudflare_workers_ai: 0.002,
   leonardo_ai: 0.025,
-  pexels_photo: 0,
   studio_vault: 0,
   studio_vault_fallback: 0,
   videogen: 0.14,
@@ -300,6 +371,8 @@ export interface ProductionPipelineResult {
   viralPlan: ViralPlan;
   viralMetadata: ViralMetadata;
   smartMixPlan: SmartMixedVideoPlan;
+  globalStyle: GlobalStyleBible;
+  sceneAudioCues: Array<{ sceneNumber: number; audioCue: string }>;
 }
 
 export interface QueueProductionPipelineOptions {
@@ -415,8 +488,8 @@ function resolveProductionRunInput(
     voiceName: 'Kore',
     generateLiveAssets: true,
   };
-  if (Object.keys(saved).length === 0) return fallback;
-  return { ...fallback, ...saved, userUid } as ProductionRunInput;
+  if (Object.keys(saved).length === 0) return normalizeProductionRunInput(fallback);
+  return normalizeProductionRunInput({ ...fallback, ...saved, userUid } as ProductionRunInput);
 }
 
 export function roundUsd(value: number): number {
@@ -574,8 +647,7 @@ export function computeStageCostEstimates(params: {
   const imageUnitCosts: Record<string, number> = {
     cloudflare_workers_ai: 0.002,
     leonardo_ai: 0.025,
-    pexels_photo: 0,
-    studio_vault: 0,
+      studio_vault: 0,
   };
   const videoUnitCosts: Record<string, number> = {
     videogen: 0.14,
@@ -1048,6 +1120,7 @@ interface SceneDraft {
   transitionType: string;
   durationSec: number;
   textOverlay: string;
+  audioCue: string;
   defaultImageUrl: string;
   qaScore: number;
   qaNotes: string;
@@ -1160,6 +1233,7 @@ function buildSceneDrafts(params: {
           (idx === 0
             ? input.title.split(/\s+/).slice(0, 4).join(' ').toUpperCase()
             : `BEAT ${String(idx + 1).padStart(2, '0')}`),
+      audioCue: showcaseSpec ? '' : templateScene.audio_cue || '',
       defaultImageUrl: showcaseSpec
         ? showcaseSpec.imageUrl
         : getStudioReferenceImage(idx, input.aspectRatio),
@@ -1373,6 +1447,20 @@ async function handleStoryboard(ctx: StageContext): Promise<StageHandlerResult> 
 async function handleScenePlan(ctx: StageContext): Promise<StageHandlerResult> {
   const stage1 = await getStageOutput<Stage1Output>(ctx, 'creative_brief');
   const drafts = buildSceneDrafts({ input: ctx.input, plan: ctx.plan, stage1 });
+  const existingBrief = asRecord(ctx.project.creativeBriefJson);
+  await db
+    .update(projects)
+    .set({
+      creativeBriefJson: {
+        ...existingBrief,
+        sceneAudioCues: drafts.map(({ sceneNumber, audioCue }) => ({
+          sceneNumber,
+          audioCue,
+        })),
+      },
+      updatedAt: new Date(),
+    })
+    .where(eq(projects.id, ctx.projectId));
   const existingScenes = await loadProjectScenes(ctx.projectId);
   const existingByNumber = new Map(existingScenes.map((scene) => [scene.sceneNumber, scene]));
   const [storyboardRow] = await db
@@ -1576,8 +1664,6 @@ async function handleAssetGeneration(ctx: StageContext): Promise<StageHandlerRes
             storyBible,
             mediaStrategy: storyBible.media_strategy,
             preferredImageProvider: smartMixPlan.lockedImageEngine,
-            shotType: scene.shot_type,
-            entitiesInShot: scene.entities_in_shot,
             aspectRatio: ctx.input.aspectRatio,
             fallbackIndex: scene.sceneNumber - 1,
             preferFastStock: forceAiScene
@@ -1913,19 +1999,6 @@ async function handleVoiceoverGeneration(ctx: StageContext): Promise<StageHandle
   };
 }
 
-/** Returns the R2 URL, or the provider URL if the copy fails so the render can still try it. */
-async function persistClipToR2(url: string, objectKey: string): Promise<string> {
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
-    if (!res.ok) return url;
-    const body = Buffer.from(await res.arrayBuffer());
-    const up = await uploadMediaBufferToR2({ objectKey, body, contentType: 'video/mp4', expiresInSec: 7 * 24 * 3600 });
-    return up.uploadedToR2 ? up.signedUrl : url;
-  } catch {
-    return url;
-  }
-}
-
 async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResult> {
   const stage5 = await getStageOutput<Stage5Output>(ctx, 'asset_generation');
   const smartMixPlan = stage5.smartMixPlan;
@@ -2020,6 +2093,19 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
             scene.visualDescription || scene.title || ctx.input.title,
             globalStyle
           );
+          const sceneMotionMode = ctx.input.sceneMotionMode || 'hybrid_hero';
+          const isHeroMotionSlot = isHybridHeroSceneIndex(
+            scene.sceneNumber - 1,
+            scenesList.length
+          );
+          const wantsLiveVideoForScene =
+            !forceAiScene && slot?.videoChoice === 'pexels_video'
+              ? true
+              : sceneMotionMode === 'ken_burns_2x'
+              ? false
+              : sceneMotionMode === 'full_ai_video'
+              ? true
+              : isHeroMotionSlot;
           const vidRes = await generateSceneVideoClip({
             prompt: scene.videoPrompt || styledPrompt,
             stockQuery,
@@ -2028,12 +2114,17 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
             aspectRatio: ctx.input.aspectRatio,
             durationSec: scene.durationSec,
             sceneIndex: scene.sceneNumber - 1,
-            enableVideoGen: slot ? slot.enableVideoGen : false,
+            enableVideoGen: wantsLiveVideoForScene && (slot ? slot.enableVideoGen : false),
             maxVideoGenPolls: 4,
-            enableEverypixelVideo: slot ? slot.enableEverypixel : scene.sceneNumber <= 2,
+            enableEverypixelVideo:
+              wantsLiveVideoForScene && (slot ? slot.enableEverypixel : scene.sceneNumber <= 2),
             maxEverypixelPolls: 3,
-            enableLeonardoMotion: slot ? slot.enableLeonardoMotion : false,
-            preferredVideoProvider: forceAiScene
+            enableLeonardoMotion:
+              wantsLiveVideoForScene &&
+              (slot ? slot.enableLeonardoMotion : sceneMotionMode === 'full_ai_video'),
+            preferredVideoProvider: !wantsLiveVideoForScene
+              ? 'ffmpeg_motion'
+              : forceAiScene && sceneMotionMode !== 'full_ai_video' && !isHeroMotionSlot
               ? 'ffmpeg_motion'
               : slot
               ? slot.videoChoice
@@ -2044,38 +2135,38 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
             convertImagesToVideos: ctx.input.convertImagesToVideos !== false,
           });
           const clipCost = costForProvider(vidRes.providerUsed);
-
-          // AI provider links are temporary, so copy the MP4 to R2 before saving it.
-          if (vidRes.videoUrl?.startsWith('https://') && !vidRes.providerUsed.includes('pexels')) {
-            vidRes.videoUrl = await persistClipToR2(
-              vidRes.videoUrl,
-              `projects/${ctx.projectId}/clips/scene_${String(scene.sceneNumber).padStart(2, '0')}_clip.mp4`
-            );
-          }
+          const clipObjectKey = `projects/${ctx.projectId}/clips/scene_${String(scene.sceneNumber).padStart(2, '0')}_clip.mp4`;
+          const storedClip = vidRes.videoUrl
+            ? await downloadAndStoreExternalVideoToR2({
+                sourceUrl: vidRes.videoUrl,
+                objectKey: clipObjectKey,
+              })
+            : null;
+          const durableVideoUrl = storedClip?.signedUrl ?? null;
 
           await db
             .update(scenes)
             .set({
-              videoClipUrl: vidRes.videoUrl,
+              videoClipUrl: durableVideoUrl,
               status: 'generating',
               updatedAt: new Date(),
             })
             .where(eq(scenes.id, scene.id));
 
-          if (vidRes.videoUrl) {
+          if (storedClip) {
             await upsertSceneAsset({
               userUid: ctx.userUid,
               projectId: ctx.projectId,
               sceneId: scene.id,
               title: `${ctx.input.title} — HD Motion Clip ${String(scene.sceneNumber).padStart(2, '0')}`,
               assetType: 'video',
-              storageProvider: 'cloudflare_r2',
-              objectKey: `projects/${ctx.projectId}/clips/scene_${String(scene.sceneNumber).padStart(2, '0')}_clip.mp4`,
-              mediaUrl: vidRes.videoUrl,
+              storageProvider: storedClip.storageProvider,
+              objectKey: storedClip.objectKey,
+              mediaUrl: storedClip.signedUrl,
               mimeType: 'video/mp4',
               aspectRatio: ctx.input.aspectRatio,
               durationSec: scene.durationSec,
-              sizeBytes: 2450000,
+              sizeBytes: storedClip.sizeBytes,
               promptUsed: scene.videoPrompt,
               providerName: vidRes.providerUsed,
             });
@@ -2084,7 +2175,7 @@ async function handleClipGeneration(ctx: StageContext): Promise<StageHandlerResu
           return {
             ok: true as const,
             scene,
-            videoUrl: vidRes.videoUrl,
+            videoUrl: durableVideoUrl,
             providerUsed: vidRes.providerUsed,
             modelUsed: vidRes.modelUsed,
             latencyMs: vidRes.latencyMs,
@@ -3141,6 +3232,22 @@ async function buildPipelineResult(
     (await resolveSmartMixPlan({ input: resolveProductionRunInput(project, userUid), projectId }));
   const viralMetadata =
     stage12?.viralMetadata || buildDeterministicViralMetadata({ plan: viralPlan });
+  const globalStyle =
+    (brief.globalStyle as GlobalStyleBible | undefined) ||
+    buildGlobalStyleBible({
+      prompt: resolveProductionRunInput(project, userUid).prompt,
+      title: project.title,
+      visualStyle: project.visualStyle,
+      aspectRatio: project.aspectRatio,
+    });
+  const sceneAudioCues = Array.isArray(brief.sceneAudioCues)
+    ? brief.sceneAudioCues.flatMap((cue) => {
+        const record = asRecord(cue);
+        const sceneNumber = Number(record.sceneNumber);
+        if (!Number.isInteger(sceneNumber) || typeof record.audioCue !== 'string') return [];
+        return [{ sceneNumber, audioCue: record.audioCue }];
+      })
+    : [];
   const plan = calculateScenePlan({
     targetDurationSec: project.targetDurationSec,
     formatType: project.formatType as 'short_form' | 'long_form',
@@ -3155,6 +3262,8 @@ async function buildPipelineResult(
     viralPlan,
     viralMetadata,
     smartMixPlan,
+    globalStyle,
+    sceneAudioCues,
   };
 }
 
@@ -3162,6 +3271,7 @@ export async function queueProductionPipeline(
   input: ProductionRunInput,
   options: QueueProductionPipelineOptions = {}
 ): Promise<QueuedProductionPipeline> {
+  input = normalizeProductionRunInput(input);
   const plan = calculateScenePlan({
     targetDurationSec: input.targetDurationSec,
     formatType: input.formatType,

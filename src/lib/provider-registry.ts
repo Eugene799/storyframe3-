@@ -26,8 +26,6 @@ import {
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import {
   type GlobalStyleBible,
   type StoryBible,
@@ -62,32 +60,11 @@ import {
   ProviderInvocationError,
 } from './unified-provider-registry.ts';
 
-const execFileAsync = promisify(execFile);
 export function getSafeAiImageDimensions(aspectRatio: string): { width: number; height: number } {
   if (aspectRatio === '9:16') return { width: 768, height: 1024 };
   if (aspectRatio === '1:1') return { width: 768, height: 768 };
   return { width: 1024, height: 576 };
 }
-
-export function evaluateVisionQaResponse(raw: string): { passed: boolean; reason?: string } {
-  const jsonMatch = String(raw || '').match(/\{[\s\S]*\}/);
-  if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict; fail-closed.' };
-  let verdict: Record<string, unknown>;
-  try {
-    verdict = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
-  } catch {
-    return { passed: false, reason: 'Vision QA returned malformed JSON; fail-closed.' };
-  }
-  const requiredFlags = ['stackedBodies', 'duplicateFigures', 'missingOrMeltedFaces', 'extremeBlur', 'styleShift', 'eraClash', 'collageGrid'];
-  if (!requiredFlags.every((key) => typeof verdict[key] === 'boolean')) {
-    return { passed: false, reason: 'Vision QA returned an incomplete verdict; fail-closed.' };
-  }
-  const failures = requiredFlags.filter((key) => verdict[key] === true);
-  return failures.length
-    ? { passed: false, reason: `Vision QA rejected image: ${failures.join(', ')}.` }
-    : { passed: true };
-}
-
 
 function removeInventedCharacterSentences(text: string, sourcePrompt: string): string {
   const allowedSource = sourcePrompt.toLowerCase();
@@ -100,7 +77,7 @@ function removeInventedCharacterSentences(text: string, sourcePrompt: string): s
     console.warn(`[StoryFrame Script] removed invented non-fiction character reference: ${match[1]}`);
     return false;
   });
-  return kept.join(' ').replace(/\\s+/g, ' ').trim();
+  return kept.join(' ').replace(/\s+/g, ' ').trim();
 }
 
 function parseRetryAfterMs(headerVal: string | null): number | undefined {
@@ -228,14 +205,30 @@ export async function runBatchedOrchestration(
   };
   const first = await run(0);
   const scenes = [...first.payload.scenes];
+  const providerNames = new Set([first.providerUsed].filter(Boolean));
+  const modelNames = new Set([first.modelUsed].filter(Boolean));
+  let latencyMs = first.latencyMs;
   for (let start = 1; start < parts; start += 3) {
     const group = Array.from({ length: Math.min(3, parts - start) }, (_, i) => start + i);
     const results = await Promise.all(group.map((p) => run(p, first.payload.story_bible)));
-    for (const r of results) scenes.push(...r.payload.scenes);
+    for (const r of results) {
+      scenes.push(...r.payload.scenes);
+      providerNames.add(r.providerUsed);
+      modelNames.add(r.modelUsed);
+      latencyMs += r.latencyMs;
+    }
+  }
+  if (scenes.length !== total) {
+    throw new Error(
+      `Batched orchestration returned ${scenes.length} scenes for a ${total}-scene production.`
+    );
   }
   return {
     ...first,
     payload: { ...first.payload, scenes: scenes.map((s, i) => ({ ...s, sceneNumber: i + 1 })) },
+    providerUsed: Array.from(providerNames).join(' + '),
+    modelUsed: Array.from(modelNames).join(' + '),
+    latencyMs,
   };
 }
 
@@ -723,8 +716,8 @@ export async function runOrchestrationReasoning(params: {
                     '- storyboard: {styleGuide, continuityRules, characterBible: [{name, role, visualTraits}]}\n' +
                     '- scenes: [{sceneNumber, chapterTitle, title, narration, audio_cue, visual_prompt, stock_query, must_match_lighting, video_prompt, cameraMovement, transitionType, textOverlay, requires_ai_visual}]\n\n' +
                     'STRICT RULES FOR EVERY SCENE:\n' +
-                    '1) Lock media_strategy and canonical style FIRST. Only narrative_fiction/stylized_animation may create a named protagonist; documentary_explainer/cinematic_essay MUST set protagonistName=null, protagonist=null, characterBible=[], and must never invent a narrator or fictional person. Preserve only real people explicitly named in the user prompt. Use one locked visual medium/style across all scenes.\\n' +
-                    '2) Every visual_prompt MUST be under 55 words describing ONE single continuous camera shot. Avoid rigid full-figure staging boilerplate. Keep faces naturally framed with headroom. At least 30% of scenes must be environment_only/detail_insert shots with no people at all (landscapes, architecture, objects, light, nature). Match literal color cues from narration. NEVER include collage/grid/montage/storyboard/multiple/newspaper/posters/signs/billboard/quoted text or black-and-white.\\n' +
+                    '1) Lock media_strategy and canonical style FIRST. Only narrative_fiction/stylized_animation may create a named protagonist; documentary_explainer/cinematic_essay MUST set protagonistName=null, protagonist=null, characterBible=[], and must never invent a narrator or fictional person. Preserve only real people explicitly named in the user prompt. Use one locked visual medium/style across all scenes.\n' +
+                    '2) Every visual_prompt MUST be under 55 words describing ONE single continuous camera shot. Avoid rigid full-figure staging boilerplate. Keep faces naturally framed with headroom. At least 30% of scenes must be environment_only/detail_insert shots with no people at all (landscapes, architecture, objects, light, nature). Match literal color cues from narration. NEVER include collage/grid/montage/storyboard/multiple/newspaper/posters/signs/billboard/quoted text or black-and-white.\n' +
                     '3) NEVER contradict primary_vehicle and NEVER repeat the same core action/verb across consecutive scenes.\n' +
                     '4) In fiction/story mode, NEVER inject generic productivity, hustle, or self-help quotes (e.g. "One deliberate hour of calm execution..."). Every single narration line must advance the story seamlessly, introducing the protagonist name in Scene 1. Ban awkward phrasing ("alone silhouette"), avoid repeating the same word/root in one line ("alone ... lone"), and limit recurring motifs ("heartbeat", "breath") to at most once per video.\n' +
                     '5) "narration" MUST read like natural spoken human storytelling — NEVER end any sentence with forced filler adverbs ("deeply", "silently", "brightly", "softly", "still", "above", "tonight") and include ZERO meta/camera/style words ("the camera", "pulls away", "morphs into", "warm amber", "navy", "final loop", "frame", "scene", "visual").\n' +
@@ -831,95 +824,154 @@ const SCENE_CAMERA_VARIATIONS = [
 ];
 
 /**
- * Fail-closed Cloudflare/Gemini Vision QA check on generated AI images.
- * Rejects candidates when the model is unconfigured, unavailable, or returns an incomplete verdict.
+ * Required Cloudflare Vision QA check on generated still images.
+ * Missing credentials, transport failures, and malformed model responses fail closed:
+ * an image is never accepted as scene-relevant without an explicit positive verdict.
  */
+function logImageProviderDiagnostic(event: string, details: Record<string, unknown> = {}): void {
+  console.warn(JSON.stringify({
+    ts: new Date().toISOString(),
+    level: 'warn',
+    category: 'image_provider_diagnostic',
+    event,
+    ...details,
+  }));
+}
+
+async function safeProviderErrorDetail(res: Response): Promise<string> {
+  return (await res.text().catch(() => ''))
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+    .replace(/(?:api[_ -]?key|token|secret)\s*[:=]\s*[^,\s"']+/gi, '[credential redacted]')
+    .replace(/https?:\/\/[^\s"']+/gi, '[url]')
+    .slice(0, 220);
+}
+
+export function evaluateVisionQaDescription(
+  rawDescription: string,
+  options: { requireStyle?: boolean } = {}
+): { passed: boolean; reason?: string } {
+  const jsonMatch = rawDescription.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict.' };
+
+  let verdict: {
+    isCollageOrGrid?: boolean;
+    hasFloatingLogoOrText?: boolean;
+    hasDuplicateHero?: boolean;
+    isSceneRelevant?: boolean;
+    isStyleConsistent?: boolean;
+    detectedSubjects?: string;
+    reason?: string;
+  };
+  try {
+    verdict = JSON.parse(jsonMatch[0]);
+  } catch {
+    return { passed: false, reason: 'Vision QA returned malformed JSON.' };
+  }
+
+  const requiredFlags = ['isCollageOrGrid', 'hasFloatingLogoOrText', 'hasDuplicateHero', 'isSceneRelevant'];
+  if (!requiredFlags.every((key) => typeof verdict[key as keyof typeof verdict] === 'boolean')) {
+    return { passed: false, reason: 'Vision QA returned an incomplete safety verdict.' };
+  }
+  if (options.requireStyle && typeof verdict.isStyleConsistent !== 'boolean') {
+    return { passed: false, reason: 'Vision QA returned no locked-style verdict.' };
+  }
+  if (verdict.isCollageOrGrid) return { passed: false, reason: 'Vision QA flagged multi-panel collage/grid.' };
+  if (verdict.hasFloatingLogoOrText) return { passed: false, reason: 'Vision QA flagged floating logo, sticker overlay, or garbled text.' };
+  if (verdict.hasDuplicateHero) return { passed: false, reason: 'Vision QA flagged duplicate hero characters in frame.' };
+  if (verdict.isSceneRelevant !== true) {
+    return {
+      passed: false,
+      reason: `Vision QA did not confirm scene relevance: ${String(verdict.reason || verdict.detectedSubjects || 'no positive scene match verdict').slice(0, 220)}`,
+    };
+  }
+  if (options.requireStyle && verdict.isStyleConsistent !== true) {
+    return { passed: false, reason: 'Vision QA did not confirm consistency with the locked visual style.' };
+  }
+  return { passed: true };
+}
+
+export const CLOUDFLARE_VISION_QA_MODEL_ID = '@cf/moondream/moondream3.1-9B-A2B';
+
+export function buildCloudflareVisionQaRequest(params: {
+  dataUri: string;
+  protagonistHint?: string;
+  expectedScenePrompt?: string;
+  narrationText?: string;
+  expectedStyle?: string;
+}): {
+  task: 'query';
+  image: string;
+  question: string;
+  reasoning: false;
+  max_tokens: number;
+} {
+  return {
+    task: 'query',
+    image: params.dataUri,
+    question: `Compare the image to this exact intended scene. SCENE PROMPT: "${(params.expectedScenePrompt || '').slice(0, 700)}". NARRATION: "${(params.narrationText || '').slice(0, 350)}". LOCKED VISUAL STYLE: "${(params.expectedStyle || '').slice(0, 300)}". Reply ONLY valid JSON: {"isCollageOrGrid":boolean,"hasFloatingLogoOrText":boolean,"hasDuplicateHero":boolean,"isSceneRelevant":boolean,"isStyleConsistent":boolean,"detectedSubjects":"short list","reason":"short explanation"}. Set isSceneRelevant=false when the main visible subject/action does not clearly match the scene prompt and narration, including unrelated sports, football players, vehicles, professions, settings, or random stock imagery not requested. Set isStyleConsistent=false when the image visibly changes the locked medium or art direction; when no locked style is provided, set it true. Do not reject merely for a different camera angle or reasonable visual metaphor. Also check for collage/grid, floating sticker/logo/garbled text, and duplicate ${params.protagonistHint || 'main hero'}.`,
+    reasoning: false,
+    max_tokens: 192,
+  };
+}
+
+export function extractCloudflareVisionQaAnswer(payload: unknown): string {
+  if (!payload || typeof payload !== 'object') return '';
+  const result = (payload as {
+    result?: { answer?: unknown; description?: unknown; response?: unknown };
+  }).result;
+  return String(result?.answer ?? result?.description ?? result?.response ?? '').trim();
+}
+
 async function checkImageWithVisionModel(params: {
   dataUri: string;
   protagonistHint?: string;
   expectedStyle?: string;
+  expectedScenePrompt?: string;
+  narrationText?: string;
 }): Promise<{ passed: boolean; reason?: string }> {
   const cfg = getServerEnvConfig();
-  if (!params.dataUri.startsWith('data:image/')) {
-    return { passed: false, reason: 'Vision QA requires a valid image data URI.' };
+  if (
+    !cfg.cloudflare.workersAiConfigured ||
+    !cfg.cloudflare.apiToken ||
+    !cfg.cloudflare.accountId
+  ) {
+    return { passed: false, reason: 'Vision QA is unavailable because Cloudflare Workers AI is not configured.' };
   }
-  const match = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(params.dataUri);
-  if (!match) return { passed: false, reason: 'Vision QA received malformed image data.' };
-
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-vision-'));
+  if (!params.dataUri.startsWith('data:image/')) {
+    return { passed: false, reason: 'Vision QA received an unsupported image payload.' };
+  }
+  if (!/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+$/i.test(params.dataUri)) {
+    return { passed: false, reason: 'Vision QA received a malformed image payload.' };
+  }
   try {
-    const inputPath = path.join(tmpDir, 'candidate.bin');
-    const previewPath = path.join(tmpDir, 'preview.jpg');
-    await fs.writeFile(inputPath, Buffer.from(match[1].replace(/\s+/g, ''), 'base64'));
-    await execFileAsync('ffmpeg', [
-      '-y', '-hide_banner', '-loglevel', 'error', '-i', inputPath,
-      '-frames:v', '1', '-vf', 'scale=384:512:force_original_aspect_ratio=decrease,pad=384:512:(ow-iw)/2:(oh-ih)/2',
-      '-q:v', '5', previewPath,
-    ], { timeout: 10000 });
-    const preview = await fs.readFile(previewPath);
-    if (preview.length < 128) return { passed: false, reason: 'Vision QA preview conversion failed.' };
-    const imageUrl = `data:image/jpeg;base64,${preview.toString('base64')}`;
-    const prompt = [
-      'Inspect this single video frame. Return ONLY JSON with boolean keys:',
-      'stackedBodies, duplicateFigures, missingOrMeltedFaces, extremeBlur, styleShift, eraClash, collageGrid.',
-      'Flag stacked/duplicated human figures, missing/deformed faces, severe blur, cartoon/claymation or incompatible medium changes, ancient clothing with modern skyscrapers, or multi-panel collage layouts.',
-      `Expected locked project medium and style: ${params.expectedStyle || 'cinematic 35mm live-action film photography'}. Reject visible medium/style drift from that reference. Subject hint: ${params.protagonistHint || 'none'}.`,
-    ].join(' ');
-    if (!cfg.cloudflare.workersAiConfigured || !cfg.cloudflare.apiToken || !cfg.cloudflare.accountId) {
-      if (!cfg.gemini.configured || !cfg.gemini.apiKey) {
-        console.warn('[StoryFrame Vision QA] unavailable: Cloudflare and Gemini credentials are not configured; rejecting AI candidate.');
-        return { passed: false, reason: 'Vision QA unavailable; AI candidate rejected (fail-closed).' };
-      }
-      const geminiResponse = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.gemini.apiKey.trim())}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(10000),
-          body: JSON.stringify({
-            contents: [{ parts: [
-              { text: `${prompt} Return only the JSON object with all seven boolean keys.` },
-              { inline_data: { mime_type: 'image/jpeg', data: preview.toString('base64') } },
-            ] }],
-            generationConfig: { temperature: 0, maxOutputTokens: 180 },
-          }),
-        }
-      );
-      if (!geminiResponse.ok) {
-        console.warn(`[StoryFrame Vision QA] Gemini provider error HTTP ${geminiResponse.status}; rejecting candidate.`);
-        return { passed: false, reason: `Gemini Vision QA HTTP ${geminiResponse.status}; fail-closed.` };
-      }
-      const geminiBody = await geminiResponse.json();
-      const geminiRaw = (geminiBody?.candidates?.[0]?.content?.parts || [])
-        .map((part: { text?: string }) => String(part.text || ''))
-        .join(' ');
-      const geminiVerdict = evaluateVisionQaResponse(geminiRaw);
-      console.info(`[StoryFrame Vision QA] provider=gemini-2.5-flash verdict=${geminiVerdict.passed ? 'PASS' : 'REJECT'} reason=${geminiVerdict.reason || 'NONE'}`);
-      return geminiVerdict;
-    }
-    const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.cloudflare.accountId.trim())}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`,
+    const accountId = cfg.cloudflare.accountId.trim();
+    const apiToken = cfg.cloudflare.apiToken.trim();
+    const res = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_VISION_QA_MODEL_ID}`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${cfg.cloudflare.apiToken.trim()}`, 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(10000),
-        body: JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: imageUrl } }] }], max_tokens: 180 }),
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(4500),
+        body: JSON.stringify(buildCloudflareVisionQaRequest(params)),
       }
     );
-    if (!response.ok) {
-      console.warn(`[StoryFrame Vision QA] provider error HTTP ${response.status}; rejecting candidate.`);
-      return { passed: false, reason: `Vision QA provider HTTP ${response.status}; fail-closed.` };
+    if (!res.ok) {
+      logImageProviderDiagnostic('vision_http_error', { statusCode: res.status, detail: await safeProviderErrorDetail(res) });
+      return { passed: false, reason: `Vision QA request failed with HTTP ${res.status}.` };
     }
-    const body = await response.json();
-    const raw = String(body?.result?.response || body?.result?.description || '');
-    const verdict = evaluateVisionQaResponse(raw);
-    console.info(`[StoryFrame Vision QA] provider=cloudflare-llama-3.2-11b verdict=${verdict.passed ? 'PASS' : 'REJECT'} reason=${verdict.reason || 'NONE'}`);
-    return verdict;
+    const json = await res.json().catch(() => null);
+    const rawDesc = extractCloudflareVisionQaAnswer(json);
+    const decision = evaluateVisionQaDescription(rawDesc, { requireStyle: Boolean(params.expectedStyle) });
+    if (!decision.passed) {
+      logImageProviderDiagnostic('vision_invalid_or_rejected_verdict', { reason: decision.reason });
+    }
+    return decision;
   } catch (error) {
-    console.error('[StoryFrame Vision QA] failed closed:', error instanceof Error ? error.message : String(error));
-    return { passed: false, reason: 'Vision QA execution failed; fail-closed.' };
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    logImageProviderDiagnostic('vision_request_failed', { error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+    return { passed: false, reason: 'Vision QA request failed; candidate rejected rather than bypassing semantic checks.' };
   }
 }
 
@@ -929,6 +981,8 @@ async function runQaGateOnRemoteOrDataVisual(params: {
   globalStyle?: GlobalStyleBible | null;
   storyBible?: StoryBible | null;
   runVisionCheck?: boolean;
+  expectedScenePrompt?: string;
+  narrationText?: string;
 }): Promise<{ passed: boolean; reasons: string[]; autoCropFilter?: string }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-visqa-'));
   try {
@@ -974,16 +1028,20 @@ async function runQaGateOnRemoteOrDataVisual(params: {
 
     if (params.runVisionCheck && !targetFile.toLowerCase().endsWith('.mp4')) {
       const imageBytes = await fs.readFile(targetFile);
-      const mime = targetFile.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+      const lowerTargetFile = targetFile.toLowerCase();
+      const imageMime = lowerTargetFile.endsWith('.png') ? 'image/png'
+        : lowerTargetFile.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
       const vision = await checkImageWithVisionModel({
-        dataUri: `data:${mime};base64,${imageBytes.toString('base64')}`,
+        dataUri: `data:${imageMime};base64,${imageBytes.toString('base64')}`,
         protagonistHint: params.storyBible?.protagonist,
         expectedStyle: params.storyBible?.canonical_visual_style || params.globalStyle?.camera_style,
+        expectedScenePrompt: params.expectedScenePrompt,
+        narrationText: params.narrationText,
       });
       if (!vision.passed) {
         return {
           passed: false,
-          reasons: [vision.reason || 'Vision QA flagged collage/overlay defect.'],
+          reasons: [vision.reason || 'Vision QA flagged scene relevance, collage, or overlay defect.'],
           autoCropFilter: decision.autoCropFilter,
         };
       }
@@ -995,8 +1053,8 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       autoCropFilter: decision.autoCropFilter,
     };
   } catch (error) {
-    console.error('[StoryFrame Visual QA] candidate rejected after QA exception:', error instanceof Error ? error.message : String(error));
-    return { passed: false, reasons: ['Visual QA execution failed; fail-closed.'] };
+    logImageProviderDiagnostic('visual_qa_internal_error', { error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+    return { passed: false, reasons: ['Visual QA could not complete; candidate rejected fail-closed.'] };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -1026,13 +1084,22 @@ async function tryPexelsImageCandidate(params: {
         headers: { Authorization: params.apiKey },
         signal: AbortSignal.timeout(6500),
       }
-    ).catch(() => null);
-    if (!res?.ok) continue;
+    ).catch((error) => {
+      logImageProviderDiagnostic('pexels_network_error', { page, error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+      return null;
+    });
+    if (!res?.ok) {
+      logImageProviderDiagnostic('pexels_http_error', { page, statusCode: res?.status ?? null, detail: res ? await safeProviderErrorDetail(res) : 'No HTTP response' });
+      continue;
+    }
 
     const data = await res.json().catch(() => null);
     const photos: Array<{ alt?: string; url?: string; width?: number; height?: number; src?: { large2x?: string; large?: string } }> =
       Array.isArray(data?.photos) ? data.photos : [];
-    if (photos.length === 0) continue;
+    if (photos.length === 0) {
+      logImageProviderDiagnostic('pexels_empty_results', { page });
+      continue;
+    }
 
     for (let i = 0; i < Math.min(photos.length, 10); i++) {
       const candidate = photos[(params.sceneIdx + i) % photos.length];
@@ -1043,18 +1110,27 @@ async function tryPexelsImageCandidate(params: {
         `${candidate?.alt || ''} ${candidate?.url || ''}`,
         params.globalStyle
       );
-      if (!relevance.accepted) continue;
+      if (!relevance.accepted) {
+        logImageProviderDiagnostic('pexels_metadata_rejected', { page, candidateIndex: i, reason: String((relevance as any).reason || 'metadata relevance rejected').slice(0, 140) });
+        continue;
+      }
 
       const qa = await runQaGateOnRemoteOrDataVisual({
         sourceUrl: url,
         targetAspectRatio: params.aspectRatio,
         globalStyle: params.globalStyle,
+        expectedScenePrompt: params.query,
+        narrationText: params.query,
+        runVisionCheck: true,
       });
       if (qa.passed) {
+        logImageProviderDiagnostic('pexels_candidate_accepted', { page, candidateIndex: i });
         return url;
       }
+      logImageProviderDiagnostic('pexels_qa_rejected', { page, candidateIndex: i, reasons: qa.reasons.slice(0, 3) });
     }
   }
+  logImageProviderDiagnostic('pexels_exhausted', { sceneIndex: params.sceneIdx });
   return null;
 }
 
@@ -1065,8 +1141,13 @@ async function tryLeonardoImageCandidate(params: {
   aspectRatio: string;
   excludeSet: Set<string>;
   seed?: number;
-}): Promise<string | null> {
-  const dims = getSafeAiImageDimensions(params.aspectRatio);
+}): Promise<{ imageUrl: string | null; failureReason: string }> {
+  const dims =
+    params.aspectRatio === '9:16'
+      ? { width: 576, height: 1024 }
+      : params.aspectRatio === '1:1'
+      ? { width: 768, height: 768 }
+      : { width: 1024, height: 576 };
 
   const createRes = await fetch('https://cloud.leonardo.ai/api/rest/v1/generations', {
     method: 'POST',
@@ -1086,13 +1167,26 @@ async function tryLeonardoImageCandidate(params: {
       modelId: 'de7d3faf-762f-48e0-b3b7-9d0ac3a3fcf3',
       ...(params.seed ? { seed: params.seed } : {}),
     }),
-  }).catch(() => null);
+  }).catch((error) => {
+    logImageProviderDiagnostic('leonardo_create_network_error', { error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+    return null;
+  });
 
-  if (!createRes?.ok) return null;
+  if (!createRes?.ok) {
+    const detail = createRes ? await safeProviderErrorDetail(createRes) : 'No HTTP response';
+    logImageProviderDiagnostic('leonardo_create_http_error', { statusCode: createRes?.status ?? null, detail });
+    return {
+      imageUrl: null,
+      failureReason: `Leonardo image request failed${createRes ? ` with HTTP ${createRes.status}` : ''}: ${detail}`,
+    };
+  }
   const createData = await createRes.json().catch(() => null);
   const generationId = createData?.sdGenerationJob?.generationId;
-  if (!generationId) return null;
+  if (!generationId) {
+    return { imageUrl: null, failureReason: 'Leonardo returned no generation ID.' };
+  }
 
+  let failureReason = 'Leonardo generation produced no usable image URL.';
   for (let attempt = 0; attempt < 6; attempt++) {
     await new Promise((r) => setTimeout(r, 1800));
     const pollRes = await fetch(
@@ -1104,19 +1198,29 @@ async function tryLeonardoImageCandidate(params: {
         },
         signal: AbortSignal.timeout(4500),
       }
-    ).catch(() => null);
+    ).catch((error) => {
+      logImageProviderDiagnostic('leonardo_poll_network_error', { attempt: attempt + 1, error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+      return null;
+    });
+    if (!pollRes?.ok && pollRes) {
+      const detail = await safeProviderErrorDetail(pollRes);
+      failureReason = `Leonardo status request failed with HTTP ${pollRes.status}: ${detail}`;
+      logImageProviderDiagnostic('leonardo_poll_http_error', { attempt: attempt + 1, statusCode: pollRes.status, detail });
+    }
     if (pollRes?.ok) {
       const pollData = await pollRes.json().catch(() => null);
       const generatedUrl = pollData?.generations_by_pk?.generated_images?.[0]?.url;
       if (generatedUrl && !params.excludeSet.has(generatedUrl)) {
-        return generatedUrl;
+        return { imageUrl: generatedUrl, failureReason: '' };
       }
       if (pollData?.generations_by_pk?.status === 'FAILED') {
+        logImageProviderDiagnostic('leonardo_generation_failed', { attempt: attempt + 1 });
+        failureReason = 'Leonardo marked the image generation as failed.';
         break;
       }
     }
   }
-  return null;
+  return { imageUrl: null, failureReason };
 }
 
 /**
@@ -1146,6 +1250,8 @@ export async function generateSceneImageAsset(params: {
   const requestedMediaStrategy = params.storyBible?.media_strategy || params.mediaStrategy;
   const resolvedMediaStrategy = requestedMediaStrategy === 'ai_only' || requestedMediaStrategy === 'stock_only'
     ? requestedMediaStrategy
+    : requestedMediaStrategy === 'stock_plus_ai'
+    ? 'stock_plus_ai'
     : classifyPromptGenreAndMediaStrategy({
         prompt: params.prompt,
         visualStyle: params.globalStyle?.camera_style,
@@ -1204,6 +1310,13 @@ export async function generateSceneImageAsset(params: {
       ? 'cloudflare_workers_ai'
       : 'leonardo_ai'
     : params.preferredImageProvider;
+  const excludedImageProviders = isStylizedStory
+    ? preferredProvider === 'leonardo_ai'
+      ? ['pexels_photo', 'cloudflare_workers_ai', 'studio_vault_fallback']
+      : ['pexels_photo', 'leonardo_ai', 'studio_vault_fallback']
+    : resolvedMediaStrategy === 'stock_only'
+      ? ['pexels_photo', 'cloudflare_workers_ai', 'leonardo_ai']
+      : ['pexels_photo'];
   const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
 
   const imageRun = await unifiedProviderRegistry.executeWithFailover<{
@@ -1218,13 +1331,7 @@ export async function generateSceneImageAsset(params: {
       aspectRatio: validRatio,
       preferFast: isStylizedStory ? false : params.preferFastStock,
       preferredProvider,
-      excludeProviders: isStylizedStory
-        ? preferredProvider === 'leonardo_ai'
-          ? ['pexels_photo', 'cloudflare_workers_ai', 'studio_vault_fallback']
-          : ['pexels_photo', 'leonardo_ai', 'studio_vault_fallback']
-        : resolvedMediaStrategy === 'stock_only'
-        ? ['cloudflare_workers_ai', 'leonardo_ai', 'studio_vault_fallback']
-        : undefined,
+      excludeProviders: excludedImageProviders,
     },
     async (ctx) => {
       if (ctx.provider.id === 'cloudflare_workers_ai') {
@@ -1233,7 +1340,8 @@ export async function generateSceneImageAsset(params: {
         }
         const accountId = cfg.cloudflare.accountId.trim();
         const apiToken = cfg.cloudflare.apiToken.trim();
-        const primaryModel = '@cf/black-forest-labs/flux-1-schnell';
+        const primaryModel = ctx.modelId || cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
+        let failureReason = 'Cloudflare returned no image.';
 
         for (let attempt = 0; attempt < 3; attempt++) {
           const promptForAttempt = attempt === 0 ? concisePrompt : simplifiedRetryPrompt;
@@ -1256,11 +1364,19 @@ export async function generateSceneImageAsset(params: {
             }
           ).catch(() => null);
 
+          if (!cfRes?.ok && cfRes) {
+            const detail = await safeProviderErrorDetail(cfRes);
+            failureReason = `Cloudflare image request failed with HTTP ${cfRes.status}: ${detail}`;
+            logImageProviderDiagnostic('cloudflare_http_error', { statusCode: cfRes.status, model: primaryModel, detail });
+          } else if (!cfRes) {
+            failureReason = 'Cloudflare image request failed without an HTTP response.';
+            logImageProviderDiagnostic('cloudflare_network_error', { model: primaryModel });
+          }
           if (cfRes?.ok) {
             const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
             let candidateUri: string | null = null;
             if (contentType.includes('application/json')) {
-              const cfData = await cfRes.json();
+              const cfData = await cfRes.json().catch(() => null);
               const b64Image = cfData?.result?.image;
               if (typeof b64Image === 'string' && b64Image.length > 64) {
                 candidateUri = `data:image/jpeg;base64,${b64Image}`;
@@ -1278,9 +1394,12 @@ export async function generateSceneImageAsset(params: {
                 targetAspectRatio: validRatio,
                 globalStyle: params.globalStyle,
                 storyBible: params.storyBible,
+                expectedScenePrompt: params.prompt,
+                narrationText: params.stockQuery || params.prompt,
                 runVisionCheck: true,
               });
               if (qa.passed) {
+                logImageProviderDiagnostic('cloudflare_candidate_accepted', { model: primaryModel, attempt: attempt + 1 });
                 return {
                   imageUrl: candidateUri,
                   providerUsed: 'cloudflare_workers_ai',
@@ -1291,6 +1410,15 @@ export async function generateSceneImageAsset(params: {
                       : 'Passed visual + anti-collage QA gate after simplified prompt retry.',
                 };
               }
+              logImageProviderDiagnostic('cloudflare_candidate_qa_rejected', { model: primaryModel, attempt: attempt + 1, reasons: qa.reasons.slice(0, 3) });
+              failureReason = `Cloudflare image rejected by visual QA: ${qa.reasons
+                .slice(0, 3)
+                .map((reason) => reason.replace(/\s+/g, ' ').slice(0, 180))
+                .join('; ')}`;
+              if (attempt < 2) continue;
+            } else {
+              failureReason = `Cloudflare returned an empty image response (${contentType || 'unknown content type'}).`;
+              logImageProviderDiagnostic('cloudflare_empty_image_response', { model: primaryModel, attempt: attempt + 1 });
               if (attempt < 2) continue;
             }
           } else if (attempt < 2) {
@@ -1334,6 +1462,8 @@ export async function generateSceneImageAsset(params: {
                 targetAspectRatio: validRatio,
                 globalStyle: params.globalStyle,
                 storyBible: params.storyBible,
+                expectedScenePrompt: params.prompt,
+                narrationText: params.stockQuery || params.prompt,
                 runVisionCheck: true,
               });
               if (qa.passed) {
@@ -1351,7 +1481,7 @@ export async function generateSceneImageAsset(params: {
           break;
         }
 
-        return null;
+        throw new ProviderInvocationError(failureReason, { retryable: false });
       }
 
       if (ctx.provider.id === 'pexels_photo') {
@@ -1375,8 +1505,9 @@ export async function generateSceneImageAsset(params: {
 
       if (ctx.provider.id === 'leonardo_ai') {
         if (!cfg.leonardo.configured || !cfg.leonardo.apiKey) return null;
-        for (let leoAttempt = 0; leoAttempt < 3; leoAttempt++) {
-          const leoUrl = await tryLeonardoImageCandidate({
+        let failureReason = 'Leonardo returned no image.';
+        for (let leoAttempt = 0; leoAttempt < 2; leoAttempt++) {
+          const candidate = await tryLeonardoImageCandidate({
             apiKey: cfg.leonardo.apiKey,
             prompt: leoAttempt === 0 ? concisePrompt : simplifiedRetryPrompt,
             negativePrompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
@@ -1384,12 +1515,18 @@ export async function generateSceneImageAsset(params: {
             excludeSet,
             seed: randomSeed + leoAttempt,
           });
-          if (!leoUrl) continue;
+          const leoUrl = candidate.imageUrl;
+          if (!leoUrl) {
+            failureReason = candidate.failureReason;
+            continue;
+          }
           const qa = await runQaGateOnRemoteOrDataVisual({
             sourceUrl: leoUrl,
             targetAspectRatio: validRatio,
             globalStyle: params.globalStyle,
             storyBible: params.storyBible,
+            expectedScenePrompt: params.prompt,
+            narrationText: params.stockQuery || params.prompt,
             runVisionCheck: true,
           });
           if (qa.passed) {
@@ -1400,17 +1537,20 @@ export async function generateSceneImageAsset(params: {
               qaNotes: 'Passed visual + anti-collage QA gate.',
             };
           }
+          failureReason = `Leonardo image rejected by visual QA: ${qa.reasons
+            .slice(0, 3)
+            .map((reason) => reason.replace(/\s+/g, ' ').slice(0, 180))
+            .join('; ')}`;
         }
-        return null;
+        throw new ProviderInvocationError(failureReason, { retryable: false });
       }
 
-      return {
-        imageUrl: getStudioReferenceImage(sceneIdx, validRatio),
-        providerUsed: 'studio_vault_fallback',
-        modelUsed: 'curated-reference-frame',
-        isFallback: true,
-        qaNotes: 'Curated studio vault still selected for clean Ken Burns motion.',
-      };
+      // Never silently substitute an unrelated studio reference for a requested scene.
+      // A missing scene-specific visual is a production blocker, not a successful fallback.
+      throw new ProviderInvocationError(
+        'No scene-relevant image provider succeeded; refusing to render an unrelated generic fallback image.',
+        { retryable: false }
+      );
     }
   );
 
@@ -1843,6 +1983,8 @@ export async function generateSceneVideoClip(params: {
   const requestedMediaStrategy = params.storyBible?.media_strategy || params.mediaStrategy;
   const resolvedMediaStrategy = requestedMediaStrategy === 'ai_only' || requestedMediaStrategy === 'stock_only'
     ? requestedMediaStrategy
+    : requestedMediaStrategy === 'stock_plus_ai'
+    ? 'stock_plus_ai'
     : classifyPromptGenreAndMediaStrategy({
         prompt: params.prompt,
         visualStyle: params.globalStyle?.camera_style,
@@ -1881,19 +2023,14 @@ export async function generateSceneVideoClip(params: {
     };
   }
 
-  const lockedAiVideo = resolvedMediaStrategy === 'ai_only' || params.storyBible?.media_strategy === 'ai_only';
   const stockOnlyVideo = resolvedMediaStrategy === 'stock_only' || params.storyBible?.media_strategy === 'stock_only';
   const shouldTryVideoGen = !stockOnlyVideo && (
-    lockedAiVideo
-      ? params.preferredVideoProvider === 'videogen'
-      : params.enableVideoGen === true || params.forceAiGeneration === true ||
-        (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false)
+    params.enableVideoGen === true || params.forceAiGeneration === true ||
+    (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false)
   );
   const shouldTryLeonardoMotion = !stockOnlyVideo && (
-    lockedAiVideo
-      ? params.preferredVideoProvider === 'leonardo_motion'
-      : params.enableLeonardoMotion === true || params.forceAiGeneration === true ||
-        (params.preferredVideoProvider === 'leonardo_motion' && params.enableLeonardoMotion !== false)
+    params.enableLeonardoMotion === true || params.forceAiGeneration === true ||
+    (params.preferredVideoProvider === 'leonardo_motion' && params.enableLeonardoMotion !== false)
   );
   const excludeVideoProviders: string[] = [];
   if (!shouldTryVideoGen) excludeVideoProviders.push('videogen');
@@ -1905,12 +2042,6 @@ export async function generateSceneVideoClip(params: {
     // Do not fall back to live-action Pexels B-roll for AI-only projects.
     excludeVideoProviders.push('pexels_video');
   }
-  if (lockedAiVideo) {
-    for (const providerId of ['videogen', 'everypixel_video', 'leonardo_motion']) {
-      if (providerId !== params.preferredVideoProvider) excludeVideoProviders.push(providerId);
-    }
-  }
-
   const tryPexelsVideo = async (queryText: string) => {
     if (isStylizedStory || !cfg.pexels.configured || !cfg.pexels.apiKey) return null;
     try {
@@ -2316,12 +2447,7 @@ export async function generateSceneVideoClip(params: {
       if (ctx.provider.id === 'pexels_video') {
         const primary = await tryPexelsVideo(cleanQuery);
         if (primary) return primary;
-        const fallbackQuery = params.globalStyle?.is_dark_night_mood
-          ? 'dark room minimal desk lamp night'
-          : 'minimal studio work portrait';
-        if (fallbackQuery !== cleanQuery) {
-          return tryPexelsVideo(fallbackQuery);
-        }
+        // Do not substitute generic footage when scene-specific search has no acceptable match.
         return null;
       }
 
@@ -2351,8 +2477,8 @@ export async function generateSceneVideoClip(params: {
 }
 
 /**
- * Generates a real playable 24kHz mono 16-bit WAV audio data URL if ElevenLabs is not configured or unreachable,
- * sized dynamically to spoken word count so audio-driven scene timing never truncates speech.
+ * Generates a synthetic non-speech 24kHz WAV tone placeholder for offline diagnostics only.
+ * The voice API marks this result as synthetic and refuses to save it as narration.
  */
 function synthesizeHarmonicVoiceWavDataUrl(durationSec: number): string {
   const sampleRate = 24000;
@@ -2391,8 +2517,55 @@ function synthesizeHarmonicVoiceWavDataUrl(durationSec: number): string {
 }
 
 /**
- * Agent 7 — Voiceover and Narration Generation via ElevenLabs (`ELEVENLABS_API_KEY`, `eleven_multilingual_v2`),
- * protected by deterministic pre-TTS sanitization so ZERO stage directions or audio cues ever enter TTS.
+ * Deepgram Aura REST limits each request to 2,000 characters. Split at sentence
+ * boundaries where possible and preserve exact chunk order for audio concatenation.
+ */
+function splitDeepgramTtsText(text: string, maxChars = 1900): string[] {
+  const remaining = text.trim();
+  if (!remaining) return [];
+  const chunks: string[] = [];
+  let rest = remaining;
+  while (rest.length > maxChars) {
+    const window = rest.slice(0, maxChars + 1);
+    const sentenceBoundary = Math.max(
+      window.lastIndexOf('. '),
+      window.lastIndexOf('! '),
+      window.lastIndexOf('? '),
+      window.lastIndexOf('; '),
+      window.lastIndexOf(', ')
+    );
+    let splitAt = sentenceBoundary >= Math.floor(maxChars * 0.55)
+      ? sentenceBoundary + 1
+      : window.lastIndexOf(' ');
+    if (splitAt <= 0) splitAt = maxChars;
+    const chunk = rest.slice(0, splitAt).trim();
+    if (!chunk) throw new Error('Deepgram TTS could not split narration into safe request sizes.');
+    chunks.push(chunk);
+    rest = rest.slice(splitAt).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
+}
+
+function deepgramAuraModelForVoice(voiceName?: string): string {
+  const map: Record<string, string> = {
+    Kore: 'aura-2-thalia-en',
+    Rachel: 'aura-2-thalia-en',
+    Bella: 'aura-2-asteria-en',
+    Zephyr: 'aura-2-luna-en',
+    Puck: 'aura-2-orion-en',
+    Josh: 'aura-2-orion-en',
+    Charon: 'aura-2-hermes-en',
+    Adam: 'aura-2-hermes-en',
+    Fenrir: 'aura-2-zeus-en',
+    Arnold: 'aura-2-zeus-en',
+  };
+  return map[voiceName || ''] || 'aura-2-thalia-en';
+}
+
+/**
+ * Agent 7 — Voiceover and Narration Generation via ElevenLabs with Deepgram Aura-2
+ * as a real spoken-audio failover. Stage directions are removed before either provider.
  */
 export async function generateVoiceoverNarration(params: {
   text: string;
@@ -2507,6 +2680,61 @@ export async function generateVoiceoverNarration(params: {
       inputChars: sanitizedText.length,
     },
     async (ctx) => {
+      if (ctx.provider.id === 'deepgram_tts') {
+        if (!cfg.deepgram.configured || !cfg.deepgram.apiKey) return null;
+        const model = deepgramAuraModelForVoice(params.voiceName);
+        const chunks = splitDeepgramTtsText(sanitizedText);
+        if (!chunks.length) return null;
+        const audioParts: Buffer[] = [];
+        for (const chunk of chunks) {
+          const url = new URL('https://api.deepgram.com/v1/speak');
+          url.searchParams.set('model', model);
+          url.searchParams.set('encoding', 'mp3');
+          url.searchParams.set('container', 'none');
+          const res = await fetch(url.toString(), {
+            method: 'POST',
+            headers: {
+              Authorization: `Token ${cfg.deepgram.apiKey.trim()}`,
+              'Content-Type': 'application/json',
+              Accept: 'audio/mpeg',
+            },
+            body: JSON.stringify({ text: chunk }),
+            signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 20000)),
+          });
+          if (res.status === 429 || res.status >= 500) {
+            throw new ProviderInvocationError(`Deepgram TTS HTTP ${res.status}`, {
+              statusCode: res.status,
+              retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after')),
+              retryable: true,
+            });
+          }
+          if (!res.ok) {
+            const errorBody = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 500);
+            throw new ProviderInvocationError(
+              `Deepgram TTS HTTP ${res.status}${errorBody ? `: ${errorBody}` : ''}`,
+              {
+                statusCode: res.status,
+                retryable: res.status >= 500,
+              }
+            );
+          }
+          const audio = Buffer.from(await res.arrayBuffer());
+          if (audio.byteLength < 128 || !String(res.headers.get('content-type') || '').toLowerCase().includes('audio')) {
+            throw new ProviderInvocationError('Deepgram TTS returned an empty or non-audio response.', {
+              retryable: true,
+            });
+          }
+          audioParts.push(audio);
+        }
+        const audioBuffer = Buffer.concat(audioParts);
+        return {
+          audioDataUrl: `data:audio/mpeg;base64,${audioBuffer.toString('base64')}`,
+          sanitizedText,
+          estimatedSpokenDurationSec: fallbackDurationSec,
+          modelUsed: model,
+        };
+      }
+
       if (ctx.provider.id === 'elevenlabs') {
         if (!cfg.elevenlabs.configured || !cfg.elevenlabs.apiKey) return null;
         const voiceId =
@@ -2553,13 +2781,16 @@ export async function generateVoiceoverNarration(params: {
         return null;
       }
 
-      return {
-        audioDataUrl: synthesizeHarmonicVoiceWavDataUrl(fallbackDurationSec),
+      if (ctx.provider.id === 'storyframe_dsp_fallback') {
+        return {
+          audioDataUrl: synthesizeHarmonicVoiceWavDataUrl(fallbackDurationSec),
         sanitizedText,
         estimatedSpokenDurationSec: fallbackDurationSec,
         modelUsed: 'synthetic-harmonic-wav',
-        isSyntheticFallback: true,
-      };
+          isSyntheticFallback: true,
+        };
+      }
+      return null;
     }
   );
 

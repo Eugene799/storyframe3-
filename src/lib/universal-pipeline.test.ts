@@ -102,7 +102,7 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     });
     assert.equal(mixPlan.providerCounts.ffmpeg_motion, scenes.length);
     assert.equal(mixPlan.imageProviderCounts.cloudflare_workers_ai, scenes.length);
-    assert.equal(mixPlan.imageProviderCounts.pexels_photo, 0);
+    assert.equal(Object.hasOwn(mixPlan.imageProviderCounts, 'pexels_photo'), false);
     assert.equal(mixPlan.lockedVideoEngine, 'ffmpeg_motion');
     assert.equal(mixPlan.failoverVideoEngines.length, 0);
     assert.equal(mixPlan.failoverImageEngines.length, 0);
@@ -110,13 +110,13 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     assert.equal(new Set(mixPlan.slots.map((s) => s.videoChoice)).size, 1);
   });
 
-  it('2. Genre B (Documentary Explainer): Roman marine concrete — stock_only, zero fiction/hero injection, zero hardcoded defaults', async () => {
+  it('2. Genre B (Documentary Explainer): Roman marine concrete — stock video plus AI stills, zero fiction/hero injection, zero hardcoded defaults', async () => {
     const prompt =
       'A 60-second documentary explainer on how ancient Roman marine concrete heals its own cracks when seawater reacts with volcanic ash and lime clasts inside harbor breakwaters.';
 
     const stage1 = classifyPromptGenreAndMediaStrategy({ prompt });
     assert.equal(stage1.mode, 'documentary_explainer');
-    assert.equal(stage1.media_strategy, 'stock_only');
+    assert.equal(stage1.media_strategy, 'stock_plus_ai');
 
     const orchestrated = await runOrchestrationReasoning({
       title: 'Why Roman Harbor Concrete Lasts 2000 Years',
@@ -132,7 +132,7 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
 
     const { story_bible, global_style, scenes } = orchestrated.payload;
     assert.equal(story_bible.mode, 'documentary_explainer');
-    assert.equal(story_bible.media_strategy, 'stock_only');
+    assert.equal(story_bible.media_strategy, 'stock_plus_ai');
     assert.equal(story_bible.protagonist, '');
     assert.equal(story_bible.protagonistName, null);
     assert.equal(story_bible.is_narrative_fiction, false);
@@ -160,14 +160,14 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
   });
 
 
-  it('2b. Essay/devotional prompts stay stock-only and never invent a protagonist', async () => {
+  it('2b. Essay/devotional prompts use stock video plus AI stills and never invent a protagonist', async () => {
     const prompt = 'A 60-second devotional essay about practicing gratitude during ordinary family life, with real-world nature, home, and community footage.';
     const classification = classifyPromptGenreAndMediaStrategy({ prompt });
     assert.equal(classification.mode, 'cinematic_essay');
-    assert.equal(classification.media_strategy, 'stock_only');
+    assert.equal(classification.media_strategy, 'stock_plus_ai');
     const animationHistory = classifyPromptGenreAndMediaStrategy({ prompt: 'A documentary explainer about the history of cartoons and animation studios.' });
     assert.equal(animationHistory.mode, 'documentary_explainer');
-    assert.equal(animationHistory.media_strategy, 'stock_only');
+    assert.equal(animationHistory.media_strategy, 'stock_plus_ai');
     const result = await runOrchestrationReasoning({
       title: 'A Quiet Practice of Gratitude',
       prompt,
@@ -182,18 +182,19 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     assert.equal(result.payload.story_bible.protagonist, '');
     assert.equal(result.payload.story_bible.protagonistName, null);
     assert.equal(result.payload.storyboard.characterBible.length, 0);
-    assert.equal(result.payload.story_bible.media_strategy, 'stock_only');
+    assert.equal(result.payload.story_bible.media_strategy, 'stock_plus_ai');
     for (const scene of result.payload.scenes) {
-      assert.equal(/\\b[A-Z][a-z]{2,14}(?:'s)?\\s+(?:steps?|walks?|moves?|turns?|looks?|stands?|enters?|leads?|travels?|explores?|speaks?|says?|smiles?|reaches?|follows?|discovers?|pauses?)\\b/.test(scene.narration), false, `Invented character action in non-fiction narration: ${scene.narration}`);
+      assert.equal(/\b[A-Z][a-z]{2,14}(?:'s)?\s+(?:steps?|walks?|moves?|turns?|looks?|stands?|enters?|leads?|travels?|explores?|speaks?|says?|smiles?|reaches?|follows?|discovers?|pauses?)\b/.test(scene.narration), false, `Invented character action in non-fiction narration: ${scene.narration}`);
     }
     const routing = planSmartMixedVideoScenes({
       sceneCount: 10,
       mediaStrategy: result.payload.story_bible.media_strategy,
       available: { cloudflareAi: true, leonardo: true, pexels: true, videogen: true, everypixel: true },
     });
-    assert.equal(routing.lockedImageEngine, 'pexels_photo');
+    assert.equal(routing.lockedImageEngine, 'cloudflare_workers_ai');
     assert.equal(routing.failoverImageEngines.length, 0);
-    assert.equal(routing.imageProviderCounts.pexels_photo, 10);
+    assert.equal(routing.imageProviderCounts.cloudflare_workers_ai, 10);
+    assert.equal(Object.hasOwn(routing.imageProviderCounts, 'pexels_photo'), false);
   });
 
   it('2c. Narrative fiction stays AI-only with one locked image provider and named lead', async () => {
@@ -222,9 +223,21 @@ describe('Universal 3-Stage Media Pipeline (3 Unrelated Genres + Engine Lock + 1
     assert.equal(routing.lockedImageEngine, 'cloudflare_workers_ai');
     assert.equal(routing.failoverImageEngines.length, 0);
     assert.equal(routing.imageProviderCounts.cloudflare_workers_ai, 10);
-    assert.equal(routing.imageProviderCounts.pexels_photo, 0);
+    assert.equal(Object.hasOwn(routing.imageProviderCounts, 'pexels_photo'), false);
     assert.equal(routing.lockedVideoEngine, 'ffmpeg_motion');
     assert.equal(routing.failoverVideoEngines.length, 0);
+  });
+
+  it('keeps an explicit saved media strategy authoritative over a conflicting prompt classification', () => {
+    const stockLocked = planSmartMixedVideoScenes({
+      sceneCount: 6,
+      prompt: 'A fictional science-fiction story about a stranded pilot.',
+      mediaStrategy: 'stock_only',
+      available: { cloudflareAi: true, leonardo: true, pexels: true, videogen: true, everypixel: true },
+    });
+    assert.equal(stockLocked.lockedImageEngine, 'studio_vault');
+    assert.equal(stockLocked.imageProviderCounts.cloudflare_workers_ai, 0);
+    assert.equal(Object.hasOwn(stockLocked.imageProviderCounts, 'pexels_photo'), false);
   });
 
   it('3. Ken Burns camera motion filter produces visibly smooth 1.00->1.12 zoom-in, 1.12->1.00 pull-out, and 1.12 pan/tilt', () => {
