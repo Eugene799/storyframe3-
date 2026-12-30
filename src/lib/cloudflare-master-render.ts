@@ -34,7 +34,6 @@ type RendererManifestScene = {
 };
 
 function rendererConfig() {
-  const enabled = process.env.CLOUDFLARE_MASTER_RENDER_ENABLED === 'true';
   const secret = process.env.CLOUDFLARE_RENDERER_HMAC_SECRET || '';
   const accountId =
     process.env.CLOUDFLARE_ACCOUNT_ID || process.env.R2_ACCOUNT_ID || '';
@@ -44,7 +43,6 @@ function rendererConfig() {
     process.env.CLOUDFLARE_RENDERER_URL || DEFAULT_RENDERER_URL
   ).replace(/\/+$/, '');
   if (
-    !enabled ||
     Buffer.byteLength(secret, 'utf8') < 32 ||
     !accountId ||
     bucket !== R2_BUCKET
@@ -55,7 +53,8 @@ function rendererConfig() {
 }
 
 export function isCloudflareMasterRenderEnabled(): boolean {
-  return rendererConfig() !== null;
+  return process.env.CLOUDFLARE_MASTER_RENDER_ENABLED === 'true' &&
+    rendererConfig() !== null;
 }
 
 function cameraPreset(value: unknown): string {
