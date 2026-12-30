@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { randomUUID } from 'node:crypto';
 import {
   verifyBearerToken,
   toApiErrorResponse,
@@ -33,6 +34,11 @@ import {
   verifyStripeWebhookSignature,
 } from '@/src/lib/crypto-and-storage.ts';
 import { compileRealMp4MasterFromScenes } from '@/src/lib/media-compiler.ts';
+import {
+  enqueueCloudflareMasterRender,
+  isCloudflareMasterRenderEnabled,
+  syncCloudflareMasterRender,
+} from '@/src/lib/cloudflare-master-render.ts';
 import { pollJson2VideoRenderStatus } from '@/src/lib/invideo-upgrade-suite.ts';
 import { getPlanById } from '@/src/lib/pricing-plans.ts';
 import { getCachedStripePriceIdForPlan } from '@/src/lib/stripe-catalog.ts';
@@ -60,10 +66,11 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'jobId query parameter is required.' }, { status: 400 });
     }
 
-    const [job] = await db
+    const [jobRecord] = await db
       .select()
       .from(renderJobs)
       .where(and(eq(renderJobs.id, jobId), eq(renderJobs.userUid, decoded.uid)));
+    let job = jobRecord;
 
     if (!job) {
       return NextResponse.json({ error: 'Render job not found.' }, { status: 404 });
@@ -73,7 +80,8 @@ export async function GET(req: NextRequest) {
     if (
       job.externalRenderId &&
       !job.externalRenderId.startsWith('mp4_h264_') &&
-      !job.externalRenderId.startsWith('mp4_worker_')
+      !job.externalRenderId.startsWith('mp4_worker_') &&
+      !job.externalRenderId.startsWith('cloudflare_master_v1_')
     ) {
       cloudStatus = await pollJson2VideoRenderStatus(job.externalRenderId);
       if (cloudStatus.status === 'done' && cloudStatus.videoUrl) {
@@ -111,6 +119,10 @@ export async function GET(req: NextRequest) {
           }
         }
       }
+    }
+
+    if (job.externalRenderId?.startsWith('cloudflare_master_v1_')) {
+      job = await syncCloudflareMasterRender(job);
     }
 
     let freshSignedUrl = job.outputUrl;
@@ -266,6 +278,10 @@ export async function POST(req: NextRequest) {
         maxConcurrent: 2,
         label: 'FFmpeg MP4 render',
         task: async () => {
+          const cloudflareMasterEnabled = isCloudflareMasterRenderEnabled();
+          const rendererRequestId = cloudflareMasterEnabled
+            ? randomUUID().replace(/-/g, '')
+            : null;
           const creditsRequired = estimateOperationCreditCost({ operation: 'render_master' });
           const ledger = await checkAndDeductCredits({
             userUid: decoded.uid,
@@ -273,7 +289,11 @@ export async function POST(req: NextRequest) {
             operationType: 'render_master',
             operationLabel: 'Master MP4 Render Export',
             projectId,
-            metadata: { resolution: body.resolution || '720p', aspectRatio: body.aspectRatio || '9:16' },
+            metadata: {
+              resolution: body.resolution || '720p',
+              aspectRatio: body.aspectRatio || '9:16',
+              ...(rendererRequestId ? { rendererRequestId } : {}),
+            },
           });
 
           try {
@@ -319,6 +339,109 @@ export async function POST(req: NextRequest) {
             const sortedScenes = [...projectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
 
             const targetAspect = String(body.aspectRatio || projectRow?.aspectRatio || '16:9');
+
+            // Cloudflare is an opt-in renderer. The existing Render compiler remains the
+            // default and automatic fallback when the project's media is not in story-frames.
+            if (rendererRequestId) {
+              const normalizedControls = Object.fromEntries(
+                sortedScenes.map((scene) => [
+                  String(scene.id),
+                  normalizeSceneAudioControl(sceneAudioControls[String(scene.id)]),
+                ])
+              );
+              const queuedJobValues = {
+                userUid: decoded.uid,
+                projectId,
+                renderProvider: 'cloudflare_h264_master_compiler',
+                externalRenderId: `cloudflare_master_v1_${rendererRequestId}_${sortedScenes.length}`,
+                resolution: String(body.resolution || '720p'),
+                aspectRatio: targetAspect,
+                format: 'mp4',
+                status: 'queued',
+                progress: 5,
+                durationSec: sortedScenes.reduce(
+                  (sum, scene) => sum + Number(scene.durationSec || 0),
+                  0
+                ),
+              };
+              const [queuedJob] = await db
+                .insert(renderJobs)
+                .values(queuedJobValues)
+                .returning();
+
+              try {
+                const cloudflareResult = await enqueueCloudflareMasterRender({
+                  requestId: rendererRequestId,
+                  projectId,
+                  scenes: sortedScenes,
+                  globalStyle: brief.globalStyle || null,
+                  aspectRatio: targetAspect,
+                  resolution: String(body.resolution || '720p'),
+                  captionStyle: resolvedCaptionStyle,
+                  audioBedPreset: resolvedAudioBedPreset,
+                  sceneMotionMode: resolvedMotionMode,
+                  enableMusicBed: body.enableMusicBed !== false,
+                  burnSubtitles: body.burnSubtitles !== false,
+                  sceneAudioCues: brief.sceneAudioCues || [],
+                  sceneAudioControls: normalizedControls,
+                });
+
+                if (cloudflareResult) {
+                  await db
+                    .update(projects)
+                    .set({
+                      timelineStateJson: {
+                        ...timelineState,
+                        renderPreferences: {
+                          captionStyle: resolvedCaptionStyle,
+                          audioBedPreset: resolvedAudioBedPreset,
+                          sceneMotionMode: resolvedMotionMode,
+                        },
+                        sceneAudioControls,
+                      },
+                      status: 'rendering',
+                      progress: 95,
+                      updatedAt: new Date(),
+                    })
+                    .where(eq(projects.id, projectId))
+                    .catch((error) => {
+                      // Finalization will also set project status; dispatch acceptance must
+                      // not be converted into a credit-refunded failure by this write.
+                      console.error(
+                        '[render] Cloudflare job accepted; project status update deferred:',
+                        error instanceof Error ? error.message : String(error)
+                      );
+                    });
+
+                  return NextResponse.json({
+                    renderJob: queuedJob,
+                    renderer: 'cloudflare',
+                    queued: true,
+                    rendererStatus: cloudflareResult.response.status || 'pending',
+                    creditsDeducted: ledger.creditsDeducted,
+                    creditsRemaining: ledger.balanceAfter,
+                    message: 'Master render accepted. Poll the render job for completion.',
+                  }, { status: 202 });
+                }
+
+                // The manifest could not safely use the Cloudflare R2 input contract.
+                // Remove the unused placeholder and continue through the established Render compiler.
+                await db.delete(renderJobs).where(eq(renderJobs.id, queuedJob.id));
+              } catch (dispatchError) {
+                await db
+                  .update(renderJobs)
+                  .set({
+                    status: 'failed',
+                    progress: 100,
+                    errorInfo: dispatchError instanceof Error
+                      ? dispatchError.message.slice(0, 1000)
+                      : 'Cloudflare renderer dispatch failed',
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(renderJobs.id, queuedJob.id));
+                throw dispatchError;
+              }
+            }
 
             // Compile a genuine, ffprobe-verified H.264 High Profile (30fps) / 48kHz AAC MP4 master binary
             const compiled = await compileRealMp4MasterFromScenes({

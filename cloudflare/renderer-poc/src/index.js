@@ -1,8 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
+import { validateMasterRenderManifest, validateLegacySourceUrl, MASTER_RENDER_LIMITS } from "./manifest-schema.js";
 
 const PORT = 8080;
 const IDLE_MS = 15 * 60 * 1000;
-const MAX_MANIFEST_BYTES = 32 * 1024;
+const MAX_MANIFEST_BYTES = MASTER_RENDER_LIMITS.maxManifestBytes;
 const MAX_VIDEO_BYTES = 512 * 1024 * 1024;
 const RENDER_QUEUE = "storyframe-render-jobs";
 const RENDER_DLQ = "storyframe-render-jobs-dlq";
@@ -35,7 +36,10 @@ export class RendererContainer extends DurableObject {
         image: container.images.base,
         instance: "standard-3",
         enableInternet: true,
-        env: { ALLOWED_SOURCE_HOST_SUFFIXES: this.env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com" }
+        env: {
+          ALLOWED_SOURCE_HOST_SUFFIXES: this.env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com",
+          R2_ACCOUNT_ID: this.env.R2_ACCOUNT_ID || ""
+        }
       });
     }
     await container.setInactivityTimeout(IDLE_MS);
@@ -56,7 +60,9 @@ const json = (status, body) => Response.json(body, { status, headers: { "cache-c
 const safeId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
 const objectPrefix = (projectId, jobId) => `cloudflare-render-poc/${projectId}/${jobId}`;
 const statusKey = (projectId, jobId) => objectPrefix(projectId, jobId) + ".json";
-const outputKey = (projectId, jobId) => objectPrefix(projectId, jobId) + ".mp4";
+const outputKey = (manifest) => manifest.schemaVersion === 1
+  ? manifest.output.keyPrefix + "/master.mp4"
+  : objectPrefix(manifest.projectId, manifest.jobId) + ".mp4";
 
 async function authorized(request, env, bodyBytes = new Uint8Array()) {
   const secret = env.RENDERER_HMAC_SECRET;
@@ -84,7 +90,7 @@ async function readManifestBytes(request) {
   const declaredHeader = request.headers.get("content-length");
   const declared = declaredHeader === null ? null : Number(declaredHeader);
   if (declared !== null && (!Number.isSafeInteger(declared) || declared < 0 || declared > MAX_MANIFEST_BYTES)) {
-    throw new Error("Manifest exceeds 32 KiB or has an invalid Content-Length");
+    throw new Error("Manifest exceeds 1 MiB or has an invalid Content-Length");
   }
   if (!request.body) throw new Error("Manifest body is required");
   const reader = request.body.getReader();
@@ -97,7 +103,7 @@ async function readManifestBytes(request) {
       size += value.byteLength;
       if (size > MAX_MANIFEST_BYTES) {
         await reader.cancel();
-        throw new Error("Manifest exceeds 32 KiB");
+        throw new Error("Manifest exceeds 1 MiB");
       }
       chunks.push(value);
     }
@@ -111,21 +117,17 @@ async function readManifestBytes(request) {
 }
 
 function validateManifest(manifest, env) {
-  if (!safeId(manifest?.projectId) || !safeId(manifest?.jobId) || typeof manifest?.sourceUrl !== "string") {
-    throw new Error("projectId, jobId, and sourceUrl are required");
+  if (manifest?.schemaVersion !== undefined) {
+    return validateMasterRenderManifest(manifest, env);
   }
-  let source;
-  try { source = new URL(manifest.sourceUrl); } catch { throw new Error("Invalid source URL"); }
-  const suffixes = (env.ALLOWED_SOURCE_HOST_SUFFIXES || "r2.cloudflarestorage.com")
-    .split(",").map((s) => s.trim().toLowerCase());
-  const expectedHost = env.R2_ACCOUNT_ID ? env.R2_ACCOUNT_ID.toLowerCase() + ".r2.cloudflarestorage.com" : "";
-  if (source.protocol !== "https:" || source.username || source.password || source.port || source.hash ||
-      !expectedHost || source.hostname.toLowerCase() !== expectedHost ||
-      source.pathname.split("/")[1] !== "story-frames" ||
-      !suffixes.some((s) => s && (source.hostname === s || source.hostname.endsWith("." + s)))) {
-    throw new Error("Source URL must use this account's HTTPS R2 endpoint without credentials or a custom port");
+  if (!safeId(manifest?.projectId) || !safeId(manifest?.jobId)) {
+    throw new Error("projectId and jobId are required");
   }
-  return { projectId: manifest.projectId, jobId: manifest.jobId, sourceUrl: source.toString() };
+  return {
+    projectId: manifest.projectId,
+    jobId: manifest.jobId,
+    sourceUrl: validateLegacySourceUrl(manifest.sourceUrl, env)
+  };
 }
 
 async function writeStatus(env, projectId, jobId, value) {
@@ -144,11 +146,14 @@ async function readStatus(env, projectId, jobId) {
 }
 
 async function renderAndStore(manifest, env) {
-  const key = outputKey(manifest.projectId, manifest.jobId);
+  const isMaster = manifest.schemaVersion === 1;
+  const key = outputKey(manifest);
   const existing = await env.RENDER_OUTPUTS.head(key);
   if (existing?.customMetadata?.projectId === manifest.projectId &&
       existing?.customMetadata?.jobId === manifest.jobId &&
-      existing.size > 1024 && existing.size <= MAX_VIDEO_BYTES) {
+      existing.size > 1024 && existing.size <= MAX_VIDEO_BYTES &&
+      (!isMaster || (existing.customMetadata.qaPassed === "true" &&
+        Number(existing.customMetadata.sceneCount) === manifest.scenes.length))) {
     await writeStatus(env, manifest.projectId, manifest.jobId, {
       status: "completed", objectKey: key, sizeBytes: existing.size,
       etag: existing.etag, videoCodec: existing.customMetadata.videoCodec || "h264",
@@ -162,7 +167,7 @@ async function renderAndStore(manifest, env) {
   const rendered = await env.RENDERER.get(id).fetch("https://container/render", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ sourceUrl: manifest.sourceUrl })
+    body: JSON.stringify(isMaster ? manifest : { sourceUrl: manifest.sourceUrl })
   });
   if (!rendered.ok) {
     const detail = await rendered.text();
@@ -179,9 +184,20 @@ async function renderAndStore(manifest, env) {
 
   const videoCodec = rendered.headers.get("x-storyframe-video-codec") || "unknown";
   const audioCodec = rendered.headers.get("x-storyframe-audio-codec") || "unknown";
+  const sceneCount = Number(rendered.headers.get("x-storyframe-scene-count") || 0);
+  const durationSec = Number(rendered.headers.get("x-storyframe-duration-sec") || 0);
+  const qaPassed = rendered.headers.get("x-storyframe-qa-passed") === "true";
+  if (isMaster && (!qaPassed || sceneCount !== manifest.scenes.length ||
+      !Number.isFinite(durationSec) || durationSec <= 0 || videoCodec !== "h264" ||
+      audioCodec !== "aac")) {
+    throw new Error("Master render failed output QA metadata verification");
+  }
   const stored = await env.RENDER_OUTPUTS.put(key, rendered.body, {
     httpMetadata: { contentType: "video/mp4", cacheControl: "private, no-store" },
-    customMetadata: { projectId: manifest.projectId, jobId: manifest.jobId, videoCodec, audioCodec }
+    customMetadata: {
+      projectId: manifest.projectId, jobId: manifest.jobId, videoCodec, audioCodec,
+      ...(isMaster ? { sceneCount: String(sceneCount), durationSec: String(durationSec), qaPassed: "true" } : {})
+    }
   });
   if (!stored || stored.size <= 1024 || stored.size > MAX_VIDEO_BYTES ||
       (declared !== null && stored.size !== declared)) {
@@ -189,7 +205,8 @@ async function renderAndStore(manifest, env) {
   }
   await writeStatus(env, manifest.projectId, manifest.jobId, {
     status: "completed", objectKey: key, etag: stored.etag, sizeBytes: stored.size,
-    videoCodec, audioCodec
+    videoCodec, audioCodec,
+    ...(isMaster ? { sceneCount, durationSec, qaPassed } : {})
   });
 }
 
@@ -212,7 +229,7 @@ export default {
       catch (error) { return json(400, { error: error instanceof Error ? error.message : "Invalid manifest" }); }
       try {
         const current = await readStatus(env, manifest.projectId, manifest.jobId);
-        if (current?.status === "completed" && current.objectKey === outputKey(manifest.projectId, manifest.jobId)) {
+        if (current?.status === "completed" && current.objectKey === outputKey(manifest)) {
           const existing = await env.RENDER_OUTPUTS.head(current.objectKey);
           if (existing && existing.size === current.sizeBytes) return json(200, { ok: true, duplicate: true, ...current });
         }

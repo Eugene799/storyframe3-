@@ -36,13 +36,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
-      - name: Verify renderer syntax and Wrangler configuration
+      - name: Verify renderer tests
         working-directory: cloudflare/renderer-poc
         run: |
-          node --check src/index.js
-          node --check container/server.mjs
           npm install --no-audit --no-fund
-          npx wrangler deploy --dry-run --outdir=/tmp/storyframe-renderer-worker
+          npm test
       - name: Build and deploy Worker plus Container image
         working-directory: cloudflare/renderer-poc
         env:
