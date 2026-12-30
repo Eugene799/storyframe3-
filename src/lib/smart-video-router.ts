@@ -412,16 +412,6 @@ export function planSmartMixedVideoScenes(params: {
     }
   }
 
-  // Stock footage is the default live-motion source in every non-AI-only mode.
-  // This keeps all ordinary scenes moving instead of using stock stills or Ken Burns frames.
-  if (allowStock && params.available.pexels) {
-    const pexelsIndex = videoCandidates.indexOf('pexels_video');
-    if (pexelsIndex > 0) {
-      videoCandidates.splice(pexelsIndex, 1);
-      videoCandidates.unshift('pexels_video');
-    }
-  }
-
   const remainingForVideo = Math.max(
     0,
     visualBudgetUsd - count * getImageUnitCost(lockedImageEngine)

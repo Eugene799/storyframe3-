@@ -16,6 +16,7 @@ import { scenes, agentRuns, projects } from '@/src/db/schema.ts';
 import { createProjectVersionSnapshot } from '@/src/lib/project-versions.ts';
 import { and, eq } from 'drizzle-orm';
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
+import { sanitizeNarrationForTts } from '@/src/lib/script-sanitizer-and-bible.ts';
 import {
   generateSceneImageAsset,
   generateSceneVideoClip,
@@ -69,7 +70,7 @@ export async function PATCH(req: NextRequest) {
           durationSec: halfDur,
           trimEndSec: halfDur,
           title: `${existingScene.title} (Part A)`,
-          captionCuesJson: buildCaptionCues(existingScene.narrationText, halfDur),
+          captionCuesJson: buildCaptionCues(sanitizeNarrationForTts(existingScene.narrationText), halfDur),
           updatedAt: new Date(),
         })
         .where(eq(scenes.id, sceneId))
@@ -94,7 +95,7 @@ export async function PATCH(req: NextRequest) {
           trimStartSec: 0,
           trimEndSec: remDur,
           textOverlay: existingScene.textOverlay,
-          captionCuesJson: buildCaptionCues(existingScene.narrationText, remDur),
+          captionCuesJson: buildCaptionCues(sanitizeNarrationForTts(existingScene.narrationText), remDur),
           imageUrl: existingScene.imageUrl,
           voiceName: existingScene.voiceName,
           status: 'completed',
@@ -262,10 +263,15 @@ export async function PATCH(req: NextRequest) {
                 })
               : Promise.resolve(null),
           ]);
+          if (imgRes.isFallback) {
+            throw new Error(
+              'Scene regeneration stopped: no live image provider returned a scene-verified image. The existing scene image was preserved and credits will be refunded.'
+            );
+          }
           imageProviderUsed = imgRes.providerUsed;
           imageModelUsed = imgRes.modelUsed;
           imageLatencyMs = imgRes.latencyMs;
-          imageIsFallback = Boolean(imgRes.isFallback);
+          imageIsFallback = false;
           finalImageUrl = imgRes.imageUrl;
           finalVideoUrl = videoRes?.videoUrl || existingScene.videoClipUrl;
           storageProvider = imgRes.isFallback ? 'local_vault' : 'cloudflare_r2';
@@ -291,7 +297,7 @@ export async function PATCH(req: NextRequest) {
             durationSec: roundedSceneDur,
             trimStartSec: 0,
             trimEndSec: exactSceneDur,
-            captionCuesJson: buildCaptionCues(cleanNarration, exactSceneDur),
+            captionCuesJson: buildCaptionCues(sanitizeNarrationForTts(cleanNarration), exactSceneDur),
             status: 'completed',
             retryCount: existingScene.retryCount + 1,
             qaScore: imageIsFallback ? 86 : 98,
@@ -359,7 +365,7 @@ export async function PATCH(req: NextRequest) {
         cameraMovement: body.cameraMovement ?? existingScene.cameraMovement,
         voiceName: body.voiceName ?? existingScene.voiceName,
         imageUrl: body.imageUrl ?? existingScene.imageUrl,
-        captionCuesJson: buildCaptionCues(nextNarration, nextDuration),
+        captionCuesJson: buildCaptionCues(sanitizeNarrationForTts(nextNarration), nextDuration),
         updatedAt: new Date(),
       })
       .where(eq(scenes.id, sceneId))

@@ -116,6 +116,7 @@ type StudioTab =
   | 'video_editor'
   | 'asset_library'
   | 'ai_voice_studio'
+  | 'caption_defects'
   | 'rendering_queue'
   | 'publishing_studio'
   | 'analytics'
@@ -184,6 +185,7 @@ const STUDIO_TABS: readonly StudioTab[] = [
   'video_editor',
   'asset_library',
   'ai_voice_studio',
+  'caption_defects',
   'rendering_queue',
   'publishing_studio',
   'analytics',
@@ -455,6 +457,8 @@ export default function StoryFrameStudio() {
   } | null>(null);
   const [isLoadingQualityGate, setIsLoadingQualityGate] = useState(false);
   const [qualityGateLoadError, setQualityGateLoadError] = useState<string | null>(null);
+  const [qualityGateRefreshVersion, setQualityGateRefreshVersion] = useState(0);
+  const [repairingCaptionSceneId, setRepairingCaptionSceneId] = useState<number | null>(null);
 
   // Image Generator Form State
   const [imgPrompt, setImgPrompt] = useState('');
@@ -463,9 +467,8 @@ export default function StoryFrameStudio() {
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
 
   // Voice Studio Form State
-  const [voiceScript, setVoiceScript] = useState(
-    'Every frame in StoryFrame AI is orchestrated across twelve autonomous production agents with frame-accurate narration.'
-  );
+  const [voiceScript, setVoiceScript] = useState('');
+  const [voiceSceneId, setVoiceSceneId] = useState<number | ''>('');
   const [selectedVoiceName, setSelectedVoiceName] = useState('Kore');
   const [voiceStylePrompt, setVoiceStylePrompt] = useState('Authoritative, warm cinematic documentary narrator');
   const [isGeneratingVoice, setIsGeneratingVoice] = useState(false);
@@ -849,11 +852,14 @@ export default function StoryFrameStudio() {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
   const activeProjectScenes = scenes.filter((s) => s.projectId === activeProject?.id);
+  const selectedVoiceSceneId = activeProjectScenes.some((scene) => scene.id === voiceSceneId)
+    ? voiceSceneId
+    : activeProjectScenes[0]?.id || '';
   const activeProjectScript = scripts.find((s) => s.projectId === activeProject?.id);
   const activeProjectStoryboard = storyboards.find((s) => s.projectId === activeProject?.id);
   const activeProjectAgentRuns = agentRuns.filter((a) => a.projectId === activeProject?.id);
   const qualityGateProjectId =
-    activeTab === 'video_editor' && activeProject && activeProject.id !== 100
+    (activeTab === 'video_editor' || activeTab === 'caption_defects') && activeProject && activeProject.id !== 100
       ? activeProject.id
       : null;
   const activeProjectQaJobSignature = qualityGateProjectId
@@ -870,6 +876,7 @@ export default function StoryFrameStudio() {
           sceneNumber: scene.sceneNumber,
           status: scene.status,
           title: scene.title,
+          narrationText: scene.narrationText,
           visualDescription: scene.visualDescription,
           imageUrl: scene.imageUrl ? scene.imageUrl.trim().slice(0, 24) : null,
           videoClipUrl: scene.videoClipUrl ? scene.videoClipUrl.trim().slice(0, 24) : null,
@@ -932,7 +939,7 @@ export default function StoryFrameStudio() {
     return () => {
       cancelled = true;
     };
-  }, [qualityGateProjectId, activeProjectGateSignature, idToken]);
+  }, [qualityGateProjectId, activeProjectGateSignature, qualityGateRefreshVersion, idToken]);
   const activeProjectGenerationJobs = generationJobs
     .filter((job) => job.projectId === activeProject?.id)
     .sort((a, b) => a.id - b.id);
@@ -1437,22 +1444,16 @@ export default function StoryFrameStudio() {
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.creditsRefunded) await fetchStudioWorkspace(idToken);
         setActionBanner({ type: 'error', message: data.error || 'Image synthesis failed' });
       } else {
         await fetchStudioWorkspace(idToken);
         setImgPrompt('');
         setImgTitle('');
-        setActionBanner(
-          data.isFallback
-            ? {
-                type: 'error',
-                message: `Live AI image providers returned no unique frame (${data.providerUsed}); saved fallback reference visual to Asset Vault instead.`,
-              }
-            : {
-                type: 'success',
-                message: `Generated fresh image via ${data.providerUsed} (${data.modelUsed}) and persisted to Cloudflare R2 Asset Vault.`,
-              }
-        );
+        setActionBanner({
+          type: 'success',
+          message: `Generated fresh image via ${data.providerUsed} (${data.modelUsed}) and persisted to Cloudflare R2 Asset Vault.`,
+        });
       }
     } catch {
       setActionBanner({
@@ -1483,7 +1484,7 @@ export default function StoryFrameStudio() {
           voiceName: selectedVoiceName,
           stylePrompt: voiceStylePrompt,
           projectId: activeProject?.id,
-          sceneId: activeProjectScenes[0]?.id,
+          sceneId: selectedVoiceSceneId || undefined,
         }),
       });
       const data = await res.json();
@@ -1497,6 +1498,11 @@ export default function StoryFrameStudio() {
           message: `Generated 24kHz WAV narration (${selectedVoiceName}) via ${data.modelUsed}.`,
         });
       }
+    } catch (error) {
+      setActionBanner({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Network error while generating narration.',
+      });
     } finally {
       setIsGeneratingVoice(false);
     }
@@ -1538,16 +1544,37 @@ export default function StoryFrameStudio() {
       icon: Compass,
     },
     {
+      id: 'video_generator',
+      tab: 'create_video',
+      matchTabs: ['create_video'],
+      label: 'Video Generator',
+      icon: Clapperboard,
+    },
+    {
+      id: 'image_generator',
+      tab: 'image_generator',
+      matchTabs: ['image_generator'],
+      label: 'Image Generator',
+      icon: Sparkles,
+    },
+    {
+      id: 'narration',
+      tab: 'ai_voice_studio',
+      matchTabs: ['ai_voice_studio'],
+      label: 'Narration Studio',
+      icon: Volume2,
+    },
+    {
+      id: 'caption_defects',
+      tab: 'caption_defects',
+      matchTabs: ['caption_defects'],
+      label: 'Caption Defects',
+      icon: AlertTriangle,
+    },
+    {
       id: 'workbench',
       tab: 'storyboard_studio',
-      matchTabs: [
-        'storyboard_studio',
-        'video_editor',
-        'image_generator',
-        'ai_voice_studio',
-        'asset_library',
-        'create_video',
-      ],
+      matchTabs: ['storyboard_studio', 'video_editor', 'asset_library'],
       label: 'Scenes & Timeline',
       icon: Clapperboard,
     },
@@ -1577,10 +1604,16 @@ export default function StoryFrameStudio() {
   const isInWorkbenchGroup = [
     'storyboard_studio',
     'video_editor',
+    'asset_library',
+  ].includes(activeTab);
+  const isInStudioGroup = [
+    'storyboard_studio',
+    'video_editor',
     'image_generator',
     'ai_voice_studio',
     'asset_library',
     'create_video',
+    'caption_defects',
   ].includes(activeTab);
 
   const isInProjectsGroup = ['video_projects', 'rendering_queue'].includes(activeTab);
@@ -1690,9 +1723,9 @@ export default function StoryFrameStudio() {
           <button
             type="button"
             onClick={() => setActiveTab('storyboard_studio')}
-            aria-pressed={isInWorkbenchGroup}
+            aria-pressed={isInStudioGroup}
             className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              isInWorkbenchGroup ? 'text-amber-400 underline underline-offset-4' : ''
+              isInStudioGroup ? 'text-amber-400 underline underline-offset-4' : ''
             }`}
           >
             Studio
@@ -1886,10 +1919,7 @@ export default function StoryFrameStudio() {
                 [
                   { id: 'storyboard_studio', label: 'Storyboard & Brief' },
                   { id: 'video_editor', label: 'Timeline Editor' },
-                  { id: 'image_generator', label: 'Image Studio' },
-                  { id: 'ai_voice_studio', label: 'Voiceover' },
                   { id: 'asset_library', label: 'R2 Asset Vault' },
-                  { id: 'create_video', label: 'Custom Pipeline Builder' },
                 ] as const
               ).map((sub) => (
                 <button
@@ -2616,10 +2646,14 @@ export default function StoryFrameStudio() {
                           createPrompt,
                           createPromptAttachments
                         );
-                        const scriptToUse =
-                          composedScript ||
-                          'Staying hydrated keeps your body and mind running at their best.';
-                        if (!composedScript) setCreatePrompt(scriptToUse);
+                        const scriptToUse = composedScript.trim();
+                        if (!scriptToUse) {
+                          setActionBanner({
+                            type: 'error',
+                            message: 'Enter a narration script or creative prompt before launching VideoGen. No placeholder script will be substituted.',
+                          });
+                          return;
+                        }
 
                         setIsRunningVideoGenWorkflow(true);
                         try {
@@ -3527,7 +3561,7 @@ export default function StoryFrameStudio() {
                 project={activeProject}
                 scenes={activeProjectScenes}
                 onUpdateScene={async (sceneId, updates) => {
-                  await fetch('/api/scenes', {
+                  const res = await fetch('/api/scenes', {
                     method: 'PATCH',
                     headers: {
                       'Content-Type': 'application/json',
@@ -3539,7 +3573,12 @@ export default function StoryFrameStudio() {
                       ...updates,
                     }),
                   });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) {
+                    throw new Error(data.error || `Scene update failed (${res.status}).`);
+                  }
                   await fetchStudioWorkspace(idToken);
+                  setQualityGateRefreshVersion((version) => version + 1);
                 }}
                 onSplitScene={async (sceneId) => {
                   await fetch('/api/scenes', {
@@ -3828,12 +3867,30 @@ export default function StoryFrameStudio() {
                     </label>
                   </div>
 
+                  {activeProjectScenes.length > 0 && (
+                    <label className="block text-xs font-medium text-slate-200">
+                      Attach narration to scene
+                      <select
+                        value={selectedVoiceSceneId}
+                        onChange={(e) => setVoiceSceneId(e.target.value ? Number(e.target.value) : '')}
+                        className="mt-1.5 w-full px-3 py-2 rounded bg-slate-950 border border-slate-800 text-xs text-white"
+                      >
+                        {activeProjectScenes.map((scene) => (
+                          <option key={scene.id} value={scene.id}>
+                            Scene {scene.sceneNumber}: {scene.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
                   <label className="block text-xs font-medium text-slate-200">
                     Narration Script
                     <textarea
                       rows={4}
                       value={voiceScript}
                       onChange={(e) => setVoiceScript(e.target.value)}
+                      placeholder="Paste the exact narration you want synthesized. Stage directions are removed before speech generation."
                       className="mt-1.5 w-full px-3.5 py-2 rounded bg-slate-950 border border-slate-800 text-sm text-white"
                     />
                   </label>
@@ -3844,8 +3901,10 @@ export default function StoryFrameStudio() {
                     className="w-full py-2.5 px-4 rounded bg-amber-500 text-slate-950 font-semibold text-xs hover:bg-amber-400 disabled:opacity-50 transition-colors"
                   >
                     {isGeneratingVoice
-                      ? 'Synthesizing 24kHz WAV Narration...'
-                      : 'Generate Voiceover & Attach to Active Scene'}
+                      ? 'Synthesizing Narration...'
+                      : activeProjectScenes.length > 0
+                        ? 'Generate & Attach to Selected Scene'
+                        : 'Generate Narration Audio'}
                   </button>
                 </form>
 
@@ -3870,6 +3929,146 @@ export default function StoryFrameStudio() {
           )}
 
           {/* PAGE 9: RENDERING QUEUE */}
+          {activeTab === 'caption_defects' && (
+            <div className="space-y-6">
+              <div className="border-b border-slate-800 pb-4">
+                <h1 className="text-2xl font-bold text-white">Caption Defects &amp; Narration Sync</h1>
+                <p className="text-xs text-slate-400 mt-1">
+                  Independent QA for the selected project. Checks missing captions, malformed timing,
+                  overlaps, and caption text that differs from the spoken narration. Repairs rebuild
+                  caption cues from saved narration without changing the script or spending generation credits.
+                </p>
+              </div>
+
+              {!activeProject ? (
+                <div className="border border-slate-800 bg-slate-900/70 rounded-lg p-5 text-sm text-slate-300">
+                  Select a saved project from the Active Project selector to inspect caption defects.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border border-slate-800 bg-slate-900/70 rounded-lg p-4">
+                    <div>
+                      <div className="text-sm font-semibold text-white">{activeProject.title}</div>
+                      <div className="text-xs text-slate-400">
+                        {activeProjectScenes.length} scene(s) · {activeProjectQualityGate?.projectId === activeProject.id
+                          ? activeProjectQualityGate.report.issues.filter((issue) => issue.code === 'caption_problem' || issue.code === 'subtitle_overlap').length
+                          : '—'} caption defect(s)
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('ai_voice_studio')}
+                      className="px-3 py-2 rounded border border-slate-700 text-xs text-slate-200 hover:border-amber-500"
+                    >
+                      Open Narration Studio
+                    </button>
+                  </div>
+
+                  {isLoadingQualityGate && (
+                    <div className="text-xs text-slate-400">Running caption and narration quality checks...</div>
+                  )}
+                  {qualityGateLoadError && (
+                    <div role="alert" className="border border-rose-800 bg-rose-950/40 rounded p-3 text-xs text-rose-200">
+                      {qualityGateLoadError}
+                    </div>
+                  )}
+                  {!isLoadingQualityGate && !qualityGateLoadError && activeProjectQualityGate?.projectId === activeProject.id && (
+                    <div className="space-y-3">
+                      {activeProjectScenes.map((scene) => {
+                        const sceneIssues = activeProjectQualityGate.report.issues.filter(
+                          (issue) =>
+                            issue.sceneNumber === scene.sceneNumber &&
+                            (issue.code === 'caption_problem' || issue.code === 'subtitle_overlap')
+                        );
+                        const cueCount = Array.isArray(scene.captionCuesJson) ? scene.captionCuesJson.length : 0;
+                        return (
+                          <div key={scene.id} className="border border-slate-800 bg-slate-900/70 rounded-lg p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="text-sm font-semibold text-white">
+                                  Scene {scene.sceneNumber}: {scene.title}
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  {cueCount} caption cue(s) · {scene.durationSec}s
+                                </div>
+                              </div>
+                              <span className={`text-[10px] font-semibold uppercase ${sceneIssues.length ? 'text-rose-300' : 'text-emerald-300'}`}>
+                                {sceneIssues.length ? `${sceneIssues.length} defect(s)` : 'Captions pass'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                              <div className="rounded bg-slate-950 border border-slate-800 p-3">
+                                <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Spoken narration source</div>
+                                <p className="text-xs text-slate-200 whitespace-pre-wrap">{scene.narrationText || 'No narration text saved.'}</p>
+                              </div>
+                              <div className="rounded bg-slate-950 border border-slate-800 p-3">
+                                <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Caption text</div>
+                                <p className="text-xs text-slate-200 whitespace-pre-wrap">
+                                  {cueCount
+                                    ? scene.captionCuesJson!.map((cue) => cue.text).join(' ')
+                                    : 'No caption cues saved.'}
+                                </p>
+                              </div>
+                            </div>
+                            {sceneIssues.map((issue, index) => (
+                              <div key={`${issue.code}-${index}`} className="text-xs text-rose-300">
+                                {issue.message}
+                              </div>
+                            ))}
+                            {sceneIssues.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={repairingCaptionSceneId === scene.id || !scene.narrationText.trim()}
+                                onClick={async () => {
+                                  setRepairingCaptionSceneId(scene.id);
+                                  try {
+                                    const res = await fetch('/api/scenes', {
+                                      method: 'PATCH',
+                                      headers: {
+                                        'Content-Type': 'application/json',
+                                        Authorization: `Bearer ${idToken}`,
+                                      },
+                                      body: JSON.stringify({
+                                        action: 'update_scene',
+                                        sceneId: scene.id,
+                                        narrationText: scene.narrationText,
+                                        durationSec: scene.durationSec,
+                                      }),
+                                    });
+                                    const data = await res.json().catch(() => ({}));
+                                    if (!res.ok) throw new Error(data.error || 'Caption repair failed.');
+                                    await fetchStudioWorkspace(idToken);
+                                    setActionBanner({
+                                      type: 'success',
+                                      message: `Rebuilt captions for Scene #${scene.sceneNumber} from its saved narration.`,
+                                    });
+                                  } catch (error) {
+                                    setActionBanner({
+                                      type: 'error',
+                                      message: error instanceof Error ? error.message : 'Caption repair failed.',
+                                    });
+                                  } finally {
+                                    setRepairingCaptionSceneId(null);
+                                  }
+                                }}
+                                className="px-3 py-2 rounded bg-amber-500 text-slate-950 text-xs font-semibold disabled:opacity-50"
+                              >
+                                {repairingCaptionSceneId === scene.id ? 'Repairing...' : 'Repair captions from narration'}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {activeProjectScenes.length === 0 && (
+                        <div className="text-xs text-slate-400">No scenes are available for caption QA.</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {activeTab === 'rendering_queue' && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">

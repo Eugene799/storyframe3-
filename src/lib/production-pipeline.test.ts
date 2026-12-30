@@ -11,6 +11,7 @@ import {
   costForProvider,
   normalizeStageCheckpoint,
   roundUsd,
+  normalizeProductionRunInput,
 } from './production-pipeline.ts';
 import type { SmartMixedVideoPlan } from './smart-video-router.ts';
 import { evaluateQualityGate, qualityGateErrorMessage } from './production-quality-gate.ts';
@@ -24,6 +25,34 @@ test('pipeline defines 12 ordered stages and 12 unique agent specs', () => {
     .map((spec) => spec.agentNumber)
     .sort((a, b) => a - b);
   assert.deepEqual(agentNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+});
+
+test('production pipeline normalizes invalid runtime enum and asset settings', () => {
+  const normalized = normalizeProductionRunInput({
+    userUid: '  user-1  ',
+    title: '  Test Project  ',
+    prompt: '  Create a grounded documentary.  ',
+    formatType: 'short_form',
+    generationMode: 'unexpected_mode' as 'text_to_video',
+    targetDurationSec: 600,
+    aspectRatio: '4:5' as '16:9',
+    visualStyle: '',
+    qualityTier: 'unexpected_tier' as 'standard',
+    targetPlatform: '',
+    generateLiveAssets: false,
+    sceneMotionMode: 'invalid_mode' as 'full_ai_video',
+  });
+
+  assert.equal(normalized.userUid, 'user-1');
+  assert.equal(normalized.title, 'Test Project');
+  assert.equal(normalized.prompt, 'Create a grounded documentary.');
+  assert.equal(normalized.generationMode, 'text_to_video');
+  assert.equal(normalized.targetDurationSec, 180);
+  assert.equal(normalized.aspectRatio, '16:9');
+  assert.equal(normalized.qualityTier, 'fast_preview');
+  assert.equal(normalized.generateLiveAssets, false);
+  assert.equal(normalized.targetPlatform, 'YouTube Shorts');
+  assert.equal(normalized.sceneMotionMode, 'hybrid_hero');
 });
 
 test('normalizeStageCheckpoint restores durable lease, cost, duration, and scene checkpoints', () => {

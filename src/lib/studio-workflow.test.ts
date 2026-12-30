@@ -122,7 +122,7 @@ async function seedCleanScene(projectId: number, sceneNumber = 1) {
       imagePrompt: `Studio timeline scene ${sceneNumber}`,
       videoPrompt: 'Slow dolly in',
       durationSec: 60,
-      captionCuesJson: [{ index: 1, text: `Cue ${sceneNumber}`, startSec: 0, endSec: 3 }],
+      captionCuesJson: [{ index: 1, text: `Narration for scene ${sceneNumber}.`, startSec: 0, endSec: 3 }],
       imageUrl: '/assets/images/scene_cyberpunk_laboratory_1796698003884.jpg',
       audioClipUrl: createWavDataUri(0.4),
       status: 'completed',

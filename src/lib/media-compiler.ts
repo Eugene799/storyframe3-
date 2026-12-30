@@ -93,6 +93,25 @@ export interface CompiledMp4Master {
   qaReport: PostRenderQaReport;
 }
 
+export interface CompiledMp4MasterFile extends Omit<CompiledMp4Master, 'mp4Buffer'> {
+  mp4FilePath: string;
+  cleanup: () => Promise<void>;
+}
+
+export interface CompileRealMp4MasterParams {
+  scenes: CompilerSceneInput[];
+  aspectRatio?: string;
+  resolution?: string;
+  fps?: number;
+  maxDurationPerSceneSec?: number;
+  globalStyle?: GlobalStyleBible | null;
+  enableMusicBed?: boolean;
+  burnSubtitles?: boolean;
+  captionStyle?: CaptionStylePreset;
+  audioBedPreset?: AudioBedPreset;
+  outputMode?: 'buffer' | 'file';
+}
+
 const MAX_REMOTE_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB safety limit per remote clip
 const PUBLIC_ASSETS_ROOT = path.resolve(process.cwd(), 'public');
 const DEFAULT_FALLBACK_IMAGE = path.resolve(
@@ -854,18 +873,15 @@ export async function probeCompiledMp4(filePath: string): Promise<{
  * with audio-driven scene durations (+0.35s breathing room), 0.05s voice fades, visual QA gating,
  * 0.25s crossfades, ducked ambient music bed, consistent color grading, and burned-in 9:16 subtitles.
  */
-export async function compileRealMp4MasterFromScenes(params: {
-  scenes: CompilerSceneInput[];
-  aspectRatio?: string;
-  resolution?: string;
-  fps?: number;
-  maxDurationPerSceneSec?: number;
-  globalStyle?: GlobalStyleBible | null;
-  enableMusicBed?: boolean;
-  burnSubtitles?: boolean;
-  captionStyle?: CaptionStylePreset;
-  audioBedPreset?: AudioBedPreset;
-}): Promise<CompiledMp4Master> {
+export function compileRealMp4MasterFromScenes(
+  params: CompileRealMp4MasterParams & { outputMode: 'file' }
+): Promise<CompiledMp4MasterFile>;
+export function compileRealMp4MasterFromScenes(
+  params: CompileRealMp4MasterParams & { outputMode?: 'buffer' }
+): Promise<CompiledMp4Master>;
+export async function compileRealMp4MasterFromScenes(
+  params: CompileRealMp4MasterParams
+): Promise<CompiledMp4Master | CompiledMp4MasterFile> {
   const fps = params.fps ?? 30;
   const aspectRatio = params.aspectRatio || '9:16';
   const inputScenes =
@@ -899,6 +915,7 @@ export async function compileRealMp4MasterFromScenes(params: {
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-mp4-'));
   let hasRealAudioTracks = false;
+  let preserveTempDir = false;
 
   try {
     const hasTransitions = inputScenes.length > 1;
@@ -1352,14 +1369,13 @@ export async function compileRealMp4MasterFromScenes(params: {
     console.info(`[StoryFrame MP4] master encode complete; starting QA: ${masterPath}`);
     const qaReport = await runPostRenderQaCheck(masterPath, masterDurationSec * 0.85);
 
-    const mp4Buffer = await fs.readFile(masterPath);
-    if (mp4Buffer.byteLength < 1024) {
-      throw new Error('Compiled MP4 buffer failed integrity check (unexpectedly small output).');
+    const fileStat = await fs.stat(masterPath);
+    if (fileStat.size < 1024) {
+      throw new Error('Compiled MP4 file failed integrity check (unexpectedly small output).');
     }
 
-    return {
-      mp4Buffer,
-      fileSizeBytes: mp4Buffer.byteLength,
+    const metadata = {
+      fileSizeBytes: fileStat.size,
       durationSec: Math.max(1, Math.round(qaReport.exactDurationSec)),
       exactDurationSec: qaReport.exactDurationSec,
       videoCodec: qaReport.videoCodec,
@@ -1371,7 +1387,26 @@ export async function compileRealMp4MasterFromScenes(params: {
       subtitlesAssContent: dialogueCount > 0 ? assContent : undefined,
       qaReport,
     };
+
+    if (params.outputMode === 'file') {
+      preserveTempDir = true;
+      let cleaned = false;
+      return {
+        ...metadata,
+        mp4FilePath: masterPath,
+        cleanup: async () => {
+          if (cleaned) return;
+          cleaned = true;
+          await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        },
+      };
+    }
+
+    const mp4Buffer = await fs.readFile(masterPath);
+    return { ...metadata, mp4Buffer };
   } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    if (!preserveTempDir) {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 }
