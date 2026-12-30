@@ -2981,9 +2981,10 @@ export default function StoryFrameStudio() {
                   Studio Keyframe & Reference Image Generator
                 </h1>
                 <p className="text-xs text-slate-400 mt-1">
-                  Synthesize character concepts, storyboard frames, and thumbnails for free via
-                  Cloudflare Workers AI (FLUX.1-schnell), with Leonardo AI fallback,
-                  stored directly in the R2 Asset Library. Stock video is used for motion footage.
+                  Generate character concepts, storyboard frames, and thumbnails with
+                  Cloudflare Workers AI (FLUX.1-schnell), with Leonardo AI as a fallback.
+                  QA-approved keyframes are saved to the R2 Asset Library; stock photography
+                  is not used.
                 </p>
               </div>
 
