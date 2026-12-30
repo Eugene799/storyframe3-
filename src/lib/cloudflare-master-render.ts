@@ -6,7 +6,6 @@ import {
   profiles,
   projects,
   renderJobs,
-  scenes,
 } from '@/src/db/schema.ts';
 import { buildCloudflareRendererAuthHeaders } from '@/src/lib/cloudflare-renderer-auth.ts';
 import { generateSignedMediaUrl } from '@/src/lib/crypto-and-storage.ts';
@@ -471,13 +470,15 @@ export async function syncCloudflareMasterRender(
     throw new Error('Cloudflare master output did not pass StoryFrame finalization checks.');
   }
 
+  const storageConfig = rendererConfig();
+  if (!storageConfig) throw new Error('Cloudflare master renderer configuration is unavailable.');
   const signed = await generateSignedMediaUrl({
     objectKey: expectedKey,
     operation: 'get',
     contentType: 'video/mp4',
     expiresInSec: 3600,
   });
-  if (r2ObjectKeyFromUrl(signed.signedUrl, rendererConfig()!.accountId) !== expectedKey) {
+  if (r2ObjectKeyFromUrl(signed.signedUrl, storageConfig.accountId) !== expectedKey) {
     throw new Error('StoryFrame storage client did not produce a signed URL for the expected R2 object.');
   }
   const verification = await fetch(signed.signedUrl, {
