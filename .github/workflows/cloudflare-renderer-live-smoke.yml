@@ -127,7 +127,8 @@ jobs:
                 media: { imageUrl, audioClipUrl: audioUrl } },
               { sceneNumber: 2, title: 'Queue to R2 output verification', durationSec: 2.5,
                 narrationText: 'The Cloudflare renderer consumed signed source media and wrote the finished master to R2.',
-                cameraMovement: 'Pan Left to Right', transitionType: 'fade', media: {} }
+                cameraMovement: 'Pan Left to Right', transitionType: 'fade',
+                media: { audioClipUrl: audioUrl } }
             ]
           };
 
