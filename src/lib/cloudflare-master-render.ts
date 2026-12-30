@@ -129,7 +129,9 @@ async function signedSourceUrl(
     contentType,
     expiresInSec: 45 * 60,
   });
-  return signed.signedUrl;
+  return r2ObjectKeyFromUrl(signed.signedUrl, accountId) === objectKey
+    ? signed.signedUrl
+    : null;
 }
 
 function contentTypeForUrl(raw: string): string {
@@ -412,7 +414,14 @@ export async function syncCloudflareMasterRender(
     job.status === 'completed' ||
     job.status === 'failed'
   ) return job;
-  const requestId = job.externalRenderId.slice(EXTERNAL_ID_PREFIX.length);
+  const [requestId, expectedSceneCountRaw] = job.externalRenderId
+    .slice(EXTERNAL_ID_PREFIX.length)
+    .split('_');
+  const expectedSceneCount = Number(expectedSceneCountRaw);
+  if (!/^[a-f0-9]{32}$/i.test(requestId || '') ||
+      !Number.isInteger(expectedSceneCount) || expectedSceneCount < 1 || expectedSceneCount > 150) {
+    throw new Error('Cloudflare render job reference is malformed.');
+  }
   const status = await getCloudflareStatus(String(job.projectId), requestId);
   if (!status) return job;
 
@@ -446,11 +455,7 @@ export async function syncCloudflareMasterRender(
   }
 
   const expectedKey = `master-renders/${job.projectId}/${requestId}/master.mp4`;
-  const sceneRows = await db
-    .select()
-    .from(scenes)
-    .where(eq(scenes.projectId, job.projectId));
-  const sceneCount = sceneRows.length;
+  const sceneCount = expectedSceneCount;
   if (
     status.status !== 'completed' ||
     status.objectKey !== expectedKey ||
@@ -472,6 +477,9 @@ export async function syncCloudflareMasterRender(
     contentType: 'video/mp4',
     expiresInSec: 3600,
   });
+  if (r2ObjectKeyFromUrl(signed.signedUrl, rendererConfig()!.accountId) !== expectedKey) {
+    throw new Error('StoryFrame storage client did not produce a signed URL for the expected R2 object.');
+  }
   const verification = await fetch(signed.signedUrl, {
     method: 'GET',
     headers: { Range: 'bytes=0-0' },
@@ -526,15 +534,23 @@ export async function syncCloudflareMasterRender(
         updatedAt: new Date(),
       })
       .where(eq(renderJobs.id, job.id));
-    await tx
-      .update(projects)
-      .set({
-        finalVideoUrl: signed.signedUrl,
-        status: 'completed',
-        progress: 100,
-        updatedAt: new Date(),
-      })
-      .where(eq(projects.id, job.projectId));
+    const [latestJob] = await tx
+      .select({ id: renderJobs.id })
+      .from(renderJobs)
+      .where(eq(renderJobs.projectId, job.projectId))
+      .orderBy(desc(renderJobs.createdAt))
+      .limit(1);
+    if (latestJob?.id === job.id) {
+      await tx
+        .update(projects)
+        .set({
+          finalVideoUrl: signed.signedUrl,
+          status: 'completed',
+          progress: 100,
+          updatedAt: new Date(),
+        })
+        .where(eq(projects.id, job.projectId));
+    }
   });
 
   const [updated] = await db
