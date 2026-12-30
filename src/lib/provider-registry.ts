@@ -2420,7 +2420,7 @@ export async function generateVoiceoverNarration(params: {
             });
           }
           if (!res.ok) {
-            const errorBody = (await res.text().catch(() => '')).replace(/\\s+/g, ' ').slice(0, 500);
+            const errorBody = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 500);
             throw new ProviderInvocationError(
               `Deepgram TTS HTTP ${res.status}${errorBody ? `: ${errorBody}` : ''}`,
               {
