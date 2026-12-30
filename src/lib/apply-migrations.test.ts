@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 
@@ -139,7 +139,7 @@ test('apply-migrations skips DDL gracefully when allowReadOnlyRole is true and r
   await withMigrationDatabase(
     'REVOKE CREATE ON SCHEMA public FROM PUBLIC;',
     async ({ env }) => {
-      const { runMigrations } = await import(migrationScript);
+      const { runMigrations } = await import(pathToFileURL(migrationScript).href);
       const prevEnv = {
         SQL_HOST: process.env.SQL_HOST,
         SQL_PORT: process.env.SQL_PORT,

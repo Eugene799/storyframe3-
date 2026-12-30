@@ -5,7 +5,10 @@ import {
   toApiErrorResponse,
   ForbiddenError,
 } from '@/src/lib/firebase-admin.ts';
-import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
+import {
+  refreshStoredSceneVideoClipUrls,
+  verifyProjectOwnership,
+} from '@/src/lib/studio-repository.ts';
 import {
   checkAndDeductCredits,
   estimateOperationCreditCost,
@@ -336,7 +339,13 @@ export async function POST(req: NextRequest) {
               .select()
               .from(scenes)
               .where(eq(scenes.projectId, projectId));
-            const sortedScenes = [...projectScenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
+            const renewedProjectScenes = await refreshStoredSceneVideoClipUrls(
+              decoded.uid,
+              projectScenes
+            );
+            const sortedScenes = [...renewedProjectScenes].sort(
+              (a, b) => a.sceneNumber - b.sceneNumber
+            );
 
             const targetAspect = String(body.aspectRatio || projectRow?.aspectRatio || '16:9');
 

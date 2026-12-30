@@ -164,6 +164,27 @@ export async function generateSignedMediaUrl(params: {
   return r2Storage.generateSignedUrl(params);
 }
 
+export async function renewStoredMediaUrl(params: {
+  objectKey: string;
+  storageProvider: 'cloudflare_r2' | 'local_signed';
+  contentType?: string;
+  expiresInSec?: number;
+}): Promise<string> {
+  const signed = await generateSignedMediaUrl({
+    objectKey: params.objectKey,
+    operation: 'get',
+    contentType: params.contentType,
+    expiresInSec: params.expiresInSec ?? 7 * 24 * 3600,
+    forceLocalSigned: params.storageProvider === 'local_signed',
+  });
+  if (signed.storageProvider !== params.storageProvider) {
+    throw new Error(
+      `Cannot renew ${params.storageProvider} media URL while that storage provider is unavailable.`
+    );
+  }
+  return signed.signedUrl;
+}
+
 /**
  * Directly uploads a real media binary or manifest buffer to Cloudflare R2 (or confined local vault fallback)
  * and returns a verified signed download URL pointing to the actual stored bytes.
@@ -515,6 +536,22 @@ export function isAllowedInlineMediaTarget(
 ): table is InlineMediaTable {
   if (!(table in VALID_INLINE_TABLE_COLS)) return false;
   return VALID_INLINE_TABLE_COLS[table as InlineMediaTable].has(col as InlineMediaColumn);
+}
+
+export function signedMediaUrlReferencesObjectKey(mediaUrl: string, objectKey: string): boolean {
+  if (!mediaUrl || !objectKey) return false;
+  try {
+    const url = new URL(mediaUrl, 'https://storyframe.invalid');
+    if (url.pathname === '/api/storage/signed') {
+      return url.searchParams.get('key') === objectKey && url.searchParams.get('op') === 'get';
+    }
+    return (
+      url.searchParams.has('X-Amz-Signature') &&
+      decodeURIComponent(url.pathname).replace(/^\/+/, '').endsWith(objectKey)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function decodeDataUriBinary(
