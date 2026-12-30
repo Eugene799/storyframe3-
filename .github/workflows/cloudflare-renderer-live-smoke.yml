@@ -57,11 +57,10 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { createHash, createHmac } from 'node:crypto';
-          import { writeFile } from 'node:fs/promises';
-          const sdk = await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/client-s3/dist-es/index.js');
-          const presigner = await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/s3-request-presigner/dist-es/index.js');
-          const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = sdk;
-          const { getSignedUrl } = presigner;
+          import { createRequire } from 'node:module';
+          const require = createRequire(process.env.RUNNER_TEMP + '/r2-smoke/package.json');
+          const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+          const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 
           const required = ['RENDERER_HMAC_SECRET', 'CLOUDFLARE_ACCOUNT_ID',
             'CLOUDFLARE_R2_ACCESS_KEY_ID', 'CLOUDFLARE_R2_SECRET_ACCESS_KEY'];
