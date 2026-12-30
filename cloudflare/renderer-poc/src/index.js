@@ -63,6 +63,7 @@ const statusKey = (projectId, jobId) => objectPrefix(projectId, jobId) + ".json"
 const outputKey = (manifest) => manifest.schemaVersion === 1
   ? manifest.output.keyPrefix + "/master.mp4"
   : objectPrefix(manifest.projectId, manifest.jobId) + ".mp4";
+const errorMessage = (error) => (error instanceof Error ? error.message : String(error)).slice(0, 2000);
 
 async function authorized(request, env, bodyBytes = new Uint8Array()) {
   const secret = env.RENDERER_HMAC_SECRET;
@@ -261,15 +262,25 @@ export default {
       const body = message.body;
       if (batch.queue === RENDER_DLQ) {
         if (safeId(body?.projectId) && safeId(body?.jobId)) {
+          const current = await readStatus(env, body.projectId, body.jobId).catch(() => null);
           await writeStatus(env, body.projectId, body.jobId, {
-            status: "failed", error: "Render job exhausted automatic queue retries"
+            status: "failed", error: current?.error || "Render job exhausted automatic queue retries"
           });
         }
         continue;
       }
       if (batch.queue !== RENDER_QUEUE) throw new Error("Unexpected queue: " + batch.queue);
-      const manifest = validateManifest(body, env);
-      await renderAndStore(manifest, env);
+      try {
+        const manifest = validateManifest(body, env);
+        await renderAndStore(manifest, env);
+      } catch (error) {
+        if (safeId(body?.projectId) && safeId(body?.jobId)) {
+          await writeStatus(env, body.projectId, body.jobId, {
+            status: "failed", error: errorMessage(error)
+          }).catch(() => {});
+        }
+        throw error;
+      }
     }
   }
 };
