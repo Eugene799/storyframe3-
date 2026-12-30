@@ -103,6 +103,8 @@ test('video, image, narration, and caption QA are independent top-level tabs', a
     await expect(navButton).toHaveAttribute('aria-pressed', 'true');
   }
 });
+
+
 test('invalid deep links normalize without swallowing the next navigation action', async ({ page }) => {
   await signIn(page);
   await page.goto('/?tab=not-a-studio-tab');
