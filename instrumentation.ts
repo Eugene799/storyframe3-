@@ -1,5 +1,3 @@
-let productionWorkerStarted = false;
-
 export async function register() {
   if (
     process.env.NEXT_RUNTIME !== 'nodejs' ||
@@ -37,29 +35,5 @@ export async function register() {
     console.warn(
       `[instrumentation] Runtime migration skipped (server startup continuing): ${message}`
     );
-  }
-
-  // The Video Generator persists queued stages in PostgreSQL. Start the worker
-  // inside the existing Render web process so those stages are drained without
-  // requiring a separately billed Render service.
-  if (productionWorkerStarted) return;
-  productionWorkerStarted = true;
-
-  try {
-    const { runProductionWorker } = await import('./src/lib/production-worker.ts');
-    const controller = new AbortController();
-    const stopWorker = () => controller.abort();
-    process.once('SIGINT', stopWorker);
-    process.once('SIGTERM', stopWorker);
-
-    console.info('[instrumentation] Starting the production pipeline worker.');
-    void runProductionWorker({ signal: controller.signal }).catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(`[instrumentation] Production pipeline worker stopped unexpectedly: ${message}`);
-    });
-  } catch (error) {
-    productionWorkerStarted = false;
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`[instrumentation] Could not start production pipeline worker: ${message}`);
   }
 }
