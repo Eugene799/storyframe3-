@@ -2420,10 +2420,14 @@ export async function generateVoiceoverNarration(params: {
             });
           }
           if (!res.ok) {
-            throw new ProviderInvocationError(`Deepgram TTS HTTP ${res.status}`, {
-              statusCode: res.status,
-              retryable: res.status >= 500,
-            });
+            const errorBody = (await res.text().catch(() => '')).replace(/\\s+/g, ' ').slice(0, 500);
+            throw new ProviderInvocationError(
+              `Deepgram TTS HTTP ${res.status}${errorBody ? `: ${errorBody}` : ''}`,
+              {
+                statusCode: res.status,
+                retryable: res.status >= 500,
+              }
+            );
           }
           const audio = Buffer.from(await res.arrayBuffer());
           if (audio.byteLength < 128 || !String(res.headers.get('content-type') || '').toLowerCase().includes('audio')) {
