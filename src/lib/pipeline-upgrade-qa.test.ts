@@ -40,7 +40,7 @@ import {
   runOrchestrationReasoning,
   generateVoiceoverNarration,
   alignAudioWithDeepgramNova2,
-  evaluateVisionQaDescription,
+  evaluateVisionQaDescription,\n  buildCloudflareVisionQaRequest,\n  extractCloudflareVisionQaAnswer,\n  CLOUDFLARE_VISION_QA_MODEL_ID,
 } from './provider-registry.ts';
 import {
   compileRealMp4MasterFromScenes,
@@ -1401,6 +1401,32 @@ test('10. Character Cast Cards, Next Episode chaining, Channel Presets, Retentio
 
 
 
+
+test('Cloudflare vision QA uses the supported Moondream query schema', () => {
+  const dataUri = 'data:image/png;base64,aGVsbG8=';
+  const request = buildCloudflareVisionQaRequest({
+    dataUri,
+    protagonistHint: 'the lighthouse keeper',
+    expectedScenePrompt: 'A lighthouse keeper stands on a stormy cliff.',
+    narrationText: 'The keeper watches the storm.',
+  });
+
+  assert.equal(CLOUDFLARE_VISION_QA_MODEL_ID, '@cf/moondream/moondream3.1-9B-A2B');
+  assert.deepEqual(request, {
+    task: 'query',
+    image: dataUri,
+    question: assert.match(request.question, /A lighthouse keeper stands on a stormy cliff/),
+    reasoning: false,
+    max_tokens: 192,
+  });
+  assert.match(request.question, /The keeper watches the storm/);
+  assert.match(request.question, /duplicate the lighthouse keeper/);
+  assert.equal(
+    extractCloudflareVisionQaAnswer({ result: { answer: '  {"isSceneRelevant":true}  ' } }),
+    '{"isSceneRelevant":true}'
+  );
+  assert.equal(extractCloudflareVisionQaAnswer({ result: { response: 'fallback answer' } }), 'fallback answer');
+});
 
 test('Vision QA fails closed unless the model explicitly confirms scene relevance', () => {
   const accepted = evaluateVisionQaDescription(
