@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,15 +12,109 @@ import {
   PutObjectCommand,
 } from '@aws-sdk/client-s3';
 import {
+  downloadAndStoreExternalVideoToR2,
+  renewStoredMediaUrl,
+  signedMediaUrlReferencesObjectKey,
+} from './crypto-and-storage.ts';
+import {
   CloudflareR2StorageAdapter,
   R2_MAX_SIGNED_TTL_SEC,
   R2_MIN_SIGNED_TTL_SEC,
   R2StorageError,
   clampSignedUrlTtl,
   normalizeAndValidateObjectKey,
+  resolveConfinedVaultPath,
   verifyLocalSignedUrl,
   type R2ConfigSnapshot,
 } from './r2-storage.ts';
+
+test('downloadAndStoreExternalVideoToR2 returns verified storage metadata and rejects failed downloads', async () => {
+  const objectKey = `projects/test-${randomUUID()}/clip.mp4`;
+  const filePath = resolveConfinedVaultPath(objectKey);
+  const previousFetch = globalThis.fetch;
+  const previousNodeEnv = Object.getOwnPropertyDescriptor(process.env, 'NODE_ENV');
+  Object.defineProperty(process.env, 'NODE_ENV', {
+    configurable: true,
+    enumerable: true,
+    value: 'test',
+    writable: true,
+  });
+
+  try {
+    const clipBytes = Buffer.alloc(2048, 1);
+    globalThis.fetch = async () =>
+      new Response(clipBytes, {
+        status: 200,
+        headers: {
+          'content-type': 'video/mp4',
+          'content-length': String(clipBytes.byteLength),
+        },
+      });
+
+    const stored = await downloadAndStoreExternalVideoToR2({
+      sourceUrl: 'https://example.com/clip.mp4',
+      objectKey,
+    });
+
+    assert.equal(stored.objectKey, objectKey);
+    assert.equal(stored.sizeBytes, clipBytes.byteLength);
+    assert.equal(stored.storageProvider, 'local_signed');
+    assert.match(stored.signedUrl, /^\/api\/storage\/signed\?/);
+
+    globalThis.fetch = async () =>
+      new Response('upstream unavailable', {
+        status: 503,
+        headers: { 'content-type': 'text/plain' },
+      });
+
+    await assert.rejects(
+      downloadAndStoreExternalVideoToR2({
+        sourceUrl: 'https://example.com/unavailable.mp4',
+        objectKey: `${objectKey}.failed`,
+      }),
+      /External video download failed with HTTP 503/
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousNodeEnv) {
+      Object.defineProperty(process.env, 'NODE_ENV', previousNodeEnv);
+    } else {
+      Reflect.deleteProperty(process.env, 'NODE_ENV');
+    }
+    await fs.rm(filePath, { force: true });
+    await fs.rm(path.dirname(filePath), { recursive: true, force: true });
+  }
+});
+
+test('renewStoredMediaUrl signs the durable object key and distinguishes external media URLs', async () => {
+  const objectKey = `projects/test-${randomUUID()}/clip.mp4`;
+  const signedUrl = await renewStoredMediaUrl({
+    objectKey,
+    storageProvider: 'local_signed',
+    contentType: 'video/mp4',
+  });
+  const parsedUrl = new URL(signedUrl, 'http://localhost');
+
+  assert.equal(parsedUrl.pathname, '/api/storage/signed');
+  assert.equal(parsedUrl.searchParams.get('key'), objectKey);
+  assert.equal(parsedUrl.searchParams.get('op'), 'get');
+  const expiresAt = Number(parsedUrl.searchParams.get('exp'));
+  assert.ok(expiresAt - Date.now() > 6 * 24 * 60 * 60 * 1000);
+  assert.equal(
+    verifyLocalSignedUrl(
+      objectKey,
+      'get',
+      parsedUrl.searchParams.get('exp') || '',
+      parsedUrl.searchParams.get('sig') || ''
+    ),
+    true
+  );
+  assert.equal(signedMediaUrlReferencesObjectKey(signedUrl, objectKey), true);
+  assert.equal(
+    signedMediaUrlReferencesObjectKey('https://provider.example/temporary-clip.mp4', objectKey),
+    false
+  );
+});
 
 test('normalizeAndValidateObjectKey blocks path traversal, leading slash, backslashes, and control characters', () => {
   assert.equal(normalizeAndValidateObjectKey('projects/42/render.mp4'), 'projects/42/render.mp4');

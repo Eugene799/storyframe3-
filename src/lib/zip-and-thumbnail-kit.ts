@@ -208,10 +208,29 @@ export async function burnThumbnailCoverJpg(params: {
         : { w: 1280, h: 720, maxChars: 18, fontSize: 82, yStart: 420, bandY: 340, bandH: 380 };
 
     const lines = wrapHeadlineLines(params.titleText, dims.maxChars);
-    const fontPath = '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf';
-    const fontArg = (await fs.access(fontPath).then(() => true).catch(() => false))
-      ? `fontfile='${fontPath}':`
-      : '';
+    const windowsFonts = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
+    const fontCandidates =
+      process.platform === 'win32'
+        ? [
+            path.join(windowsFonts, 'arialbd.ttf'),
+            path.join(windowsFonts, 'segoeuib.ttf'),
+            path.join(windowsFonts, 'arial.ttf'),
+          ]
+        : [
+            '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+            '/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf',
+          ];
+    let fontPath: string | null = null;
+    for (const candidate of fontCandidates) {
+      if (await fs.access(candidate).then(() => true).catch(() => false)) {
+        fontPath = candidate;
+        break;
+      }
+    }
+    const escapedFontPath = fontPath
+      ?.replace(/\\/g, '/')
+      .replace(/^([A-Za-z]):/, '$1\\:');
+    const fontArg = escapedFontPath ? `fontfile='${escapedFontPath}':` : '';
 
     const filters: string[] = [
       `scale=${dims.w}:${dims.h}:force_original_aspect_ratio=increase:flags=lanczos`,

@@ -182,14 +182,30 @@ export async function runBatchedOrchestration(
   };
   const first = await run(0);
   const scenes = [...first.payload.scenes];
+  const providerNames = new Set([first.providerUsed].filter(Boolean));
+  const modelNames = new Set([first.modelUsed].filter(Boolean));
+  let latencyMs = first.latencyMs;
   for (let start = 1; start < parts; start += 3) {
     const group = Array.from({ length: Math.min(3, parts - start) }, (_, i) => start + i);
     const results = await Promise.all(group.map((p) => run(p, first.payload.story_bible)));
-    for (const r of results) scenes.push(...r.payload.scenes);
+    for (const r of results) {
+      scenes.push(...r.payload.scenes);
+      providerNames.add(r.providerUsed);
+      modelNames.add(r.modelUsed);
+      latencyMs += r.latencyMs;
+    }
+  }
+  if (scenes.length !== total) {
+    throw new Error(
+      `Batched orchestration returned ${scenes.length} scenes for a ${total}-scene production.`
+    );
   }
   return {
     ...first,
     payload: { ...first.payload, scenes: scenes.map((s, i) => ({ ...s, sceneNumber: i + 1 })) },
+    providerUsed: Array.from(providerNames).join(' + '),
+    modelUsed: Array.from(modelNames).join(' + '),
+    latencyMs,
   };
 }
 
@@ -1060,7 +1076,7 @@ async function tryLeonardoImageCandidate(params: {
   negativePrompt?: string;
   aspectRatio: string;
   excludeSet: Set<string>;
-}): Promise<string | null> {
+}): Promise<{ imageUrl: string | null; failureReason: string }> {
   const dims =
     params.aspectRatio === '9:16'
       ? { width: 576, height: 1024 }
@@ -1090,13 +1106,20 @@ async function tryLeonardoImageCandidate(params: {
   });
 
   if (!createRes?.ok) {
-    logImageProviderDiagnostic('leonardo_create_http_error', { statusCode: createRes?.status ?? null, detail: createRes ? await safeProviderErrorDetail(createRes) : 'No HTTP response' });
-    return null;
+    const detail = createRes ? await safeProviderErrorDetail(createRes) : 'No HTTP response';
+    logImageProviderDiagnostic('leonardo_create_http_error', { statusCode: createRes?.status ?? null, detail });
+    return {
+      imageUrl: null,
+      failureReason: `Leonardo image request failed${createRes ? ` with HTTP ${createRes.status}` : ''}: ${detail}`,
+    };
   }
   const createData = await createRes.json().catch(() => null);
   const generationId = createData?.sdGenerationJob?.generationId;
-  if (!generationId) return null;
+  if (!generationId) {
+    return { imageUrl: null, failureReason: 'Leonardo returned no generation ID.' };
+  }
 
+  let failureReason = 'Leonardo generation produced no usable image URL.';
   for (let attempt = 0; attempt < 6; attempt++) {
     await new Promise((r) => setTimeout(r, 1800));
     const pollRes = await fetch(
@@ -1113,21 +1136,24 @@ async function tryLeonardoImageCandidate(params: {
       return null;
     });
     if (!pollRes?.ok && pollRes) {
-      logImageProviderDiagnostic('leonardo_poll_http_error', { attempt: attempt + 1, statusCode: pollRes.status, detail: await safeProviderErrorDetail(pollRes) });
+      const detail = await safeProviderErrorDetail(pollRes);
+      failureReason = `Leonardo status request failed with HTTP ${pollRes.status}: ${detail}`;
+      logImageProviderDiagnostic('leonardo_poll_http_error', { attempt: attempt + 1, statusCode: pollRes.status, detail });
     }
     if (pollRes?.ok) {
       const pollData = await pollRes.json().catch(() => null);
       const generatedUrl = pollData?.generations_by_pk?.generated_images?.[0]?.url;
       if (generatedUrl && !params.excludeSet.has(generatedUrl)) {
-        return generatedUrl;
+        return { imageUrl: generatedUrl, failureReason: '' };
       }
       if (pollData?.generations_by_pk?.status === 'FAILED') {
         logImageProviderDiagnostic('leonardo_generation_failed', { attempt: attempt + 1 });
+        failureReason = 'Leonardo marked the image generation as failed.';
         break;
       }
     }
   }
-  return null;
+  return { imageUrl: null, failureReason };
 }
 
 /**
@@ -1228,6 +1254,7 @@ export async function generateSceneImageAsset(params: {
         const accountId = cfg.cloudflare.accountId.trim();
         const apiToken = cfg.cloudflare.apiToken.trim();
         const primaryModel = ctx.modelId || cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
+        let failureReason = 'Cloudflare returned no image.';
 
         for (let attempt = 0; attempt < 2; attempt++) {
           const promptForAttempt = attempt === 0 ? concisePrompt : simplifiedRetryPrompt;
@@ -1248,7 +1275,9 @@ export async function generateSceneImageAsset(params: {
           );
 
           if (!cfRes.ok) {
-            logImageProviderDiagnostic('cloudflare_http_error', { statusCode: cfRes.status, model: primaryModel, detail: await safeProviderErrorDetail(cfRes) });
+            const detail = await safeProviderErrorDetail(cfRes);
+            failureReason = `Cloudflare image request failed with HTTP ${cfRes.status}: ${detail}`;
+            logImageProviderDiagnostic('cloudflare_http_error', { statusCode: cfRes.status, model: primaryModel, detail });
           }
           if (cfRes.ok) {
             const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
@@ -1289,9 +1318,15 @@ export async function generateSceneImageAsset(params: {
                 };
               }
               logImageProviderDiagnostic('cloudflare_candidate_qa_rejected', { model: primaryModel, attempt: attempt + 1, reasons: qa.reasons.slice(0, 3) });
+              failureReason = `Cloudflare image rejected by visual QA: ${qa.reasons
+                .slice(0, 3)
+                .map((reason) => reason.replace(/\s+/g, ' ').slice(0, 180))
+                .join('; ')}`;
               if (attempt === 0) continue;
             } else {
+              failureReason = `Cloudflare returned an empty image response (${contentType || 'unknown content type'}).`;
               logImageProviderDiagnostic('cloudflare_empty_image_response', { model: primaryModel, attempt: attempt + 1 });
+              if (attempt === 0) continue;
             }
           } else if (cfRes.status === 429 || cfRes.status >= 500) {
             if (attempt === 0) {
@@ -1307,7 +1342,7 @@ export async function generateSceneImageAsset(params: {
           break;
         }
 
-        return null;
+        throw new ProviderInvocationError(failureReason, { retryable: false });
       }
 
       if (ctx.provider.id === 'pexels_photo') {
@@ -1331,15 +1366,20 @@ export async function generateSceneImageAsset(params: {
 
       if (ctx.provider.id === 'leonardo_ai') {
         if (!cfg.leonardo.configured || !cfg.leonardo.apiKey) return null;
+        let failureReason = 'Leonardo returned no image.';
         for (let leoAttempt = 0; leoAttempt < 2; leoAttempt++) {
-          const leoUrl = await tryLeonardoImageCandidate({
+          const candidate = await tryLeonardoImageCandidate({
             apiKey: cfg.leonardo.apiKey,
             prompt: leoAttempt === 0 ? concisePrompt : simplifiedRetryPrompt,
             negativePrompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
             aspectRatio: validRatio,
             excludeSet,
           });
-          if (!leoUrl) break;
+          const leoUrl = candidate.imageUrl;
+          if (!leoUrl) {
+            failureReason = candidate.failureReason;
+            break;
+          }
           const qa = await runQaGateOnRemoteOrDataVisual({
             sourceUrl: leoUrl,
             targetAspectRatio: validRatio,
@@ -1357,8 +1397,12 @@ export async function generateSceneImageAsset(params: {
               qaNotes: 'Passed visual + anti-collage QA gate.',
             };
           }
+          failureReason = `Leonardo image rejected by visual QA: ${qa.reasons
+            .slice(0, 3)
+            .map((reason) => reason.replace(/\s+/g, ' ').slice(0, 180))
+            .join('; ')}`;
         }
-        return null;
+        throw new ProviderInvocationError(failureReason, { retryable: false });
       }
 
       // Never silently substitute an unrelated studio reference for a requested scene.

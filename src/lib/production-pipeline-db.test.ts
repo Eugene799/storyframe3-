@@ -232,6 +232,17 @@ test('background worker drains a queued pipeline to completion', async () => {
   assert.equal(state.project.status, 'completed');
   assert.equal(state.project.progress, 100);
   assert.equal(state.failedStage, null);
+  const completedBrief = state.project.creativeBriefJson as {
+    globalStyle?: unknown;
+    sceneAudioCues?: Array<{ sceneNumber: number; audioCue: string }>;
+  };
+  assert.ok(completedBrief.globalStyle);
+  assert.ok(Array.isArray(completedBrief.sceneAudioCues));
+  assert.ok(
+    completedBrief.sceneAudioCues.every(
+      (cue) => Number.isInteger(cue.sceneNumber) && typeof cue.audioCue === 'string'
+    )
+  );
   assert.deepEqual(
     state.stages.map((stage) => stage.stage),
     [...pipeline.PIPELINE_STAGE_ORDER]
@@ -290,6 +301,8 @@ test('background worker backfills legacy input and fails closed when no live vis
     qualityTier: 'fast_preview',
     targetPlatform: 'YouTube',
     voiceName: 'Kore',
+    visualPacing: 'MEDIUM',
+    sceneMotionMode: 'hybrid_hero',
     generateLiveAssets: true,
   });
 });
