@@ -210,23 +210,24 @@ test('Cloudflare image generation retries empty responses with fresh seeds', asy
     'CF_WORKER_AI_API_KEY',
     'CLOUDFLARE_API_TOKEN',
     'CLOUDFLARE_ACCOUNT_ID',
+    'CLOUDFLARE_AI_IMAGE_MODEL',
     'LEONARDO_API_KEY',
     'PEXELS_API_KEY',
   ] as const;
   const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
   let requestCount = 0;
-  const requestSeeds: number[] = [];
+  const requestBodies: Array<Record<string, unknown>> = [];
 
   process.env.CF_WORKER_AI_API_KEY = 'test-cloudflare-token';
   process.env.CLOUDFLARE_ACCOUNT_ID = 'test-cloudflare-account';
+  process.env.CLOUDFLARE_AI_IMAGE_MODEL = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
   delete process.env.CLOUDFLARE_API_TOKEN;
   delete process.env.LEONARDO_API_KEY;
   delete process.env.PEXELS_API_KEY;
   globalThis.fetch = async (_input, init) => {
     requestCount += 1;
-    const body = JSON.parse(String(init?.body || '{}')) as { seed?: number };
-    if (typeof body.seed === 'number') requestSeeds.push(body.seed);
+    requestBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
     return new Response(JSON.stringify({ result: { image: '' } }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
@@ -243,7 +244,76 @@ test('Cloudflare image generation retries empty responses with fresh seeds', asy
       /Cloudflare returned an empty image response/
     );
     assert.equal(requestCount, 3);
-    assert.equal(new Set(requestSeeds).size, 3);
+    assert.equal(
+      new Set(requestBodies.map((body) => body.seed)).size,
+      3,
+      'Cloudflare models with seed support should continue to receive a fresh seed per retry'
+    );
+    assert.ok(requestBodies.every((body) => body.width === 768 && body.height === 1024));
+    assert.deepEqual(
+      requestBodies.map((body) => Object.keys(body).sort()),
+      Array.from({ length: 3 }, () => ['height', 'prompt', 'seed', 'steps', 'width'])
+    );
+    assert.ok(requestBodies.every((body) => body.steps === 8));
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('Cloudflare image HTTP errors retain provider details without sending unsupported FLUX inputs', async () => {
+  const envKeys = [
+    'CF_WORKER_AI_API_KEY',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_ACCOUNT_ID',
+    'CLOUDFLARE_AI_IMAGE_MODEL',
+    'LEONARDO_API_KEY',
+    'PEXELS_API_KEY',
+  ] as const;
+  const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  const primaryBodies: Array<Record<string, unknown>> = [];
+
+  process.env.CF_WORKER_AI_API_KEY = 'test-cloudflare-token';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'test-cloudflare-account';
+  delete process.env.CLOUDFLARE_API_TOKEN;
+  delete process.env.CLOUDFLARE_AI_IMAGE_MODEL;
+  delete process.env.LEONARDO_API_KEY;
+  delete process.env.PEXELS_API_KEY;
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith('/@cf/black-forest-labs/flux-1-schnell')) {
+      primaryBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+    }
+    return new Response(
+      JSON.stringify({
+        errors: [{ message: "Additional properties '/width, /height, /seed' not allowed" }],
+        success: false,
+        result: {},
+      }),
+      { status: 400, headers: { 'content-type': 'application/json' } }
+    );
+  };
+
+  try {
+    await assert.rejects(
+      generateSceneImageAsset({
+        prompt: 'A lighthouse on a rocky coast at sunset',
+        aspectRatio: '9:16',
+        forceAiGeneration: true,
+      }),
+      /Cloudflare image request failed with HTTP 400:.*Additional properties/
+    );
+    assert.equal(primaryBodies.length, 3);
+    assert.ok(
+      primaryBodies.every(
+        (body) =>
+          Object.keys(body).sort().join(',') === 'prompt,steps' &&
+          body.steps === 8
+      )
+    );
   } finally {
     globalThis.fetch = originalFetch;
     for (const [key, value] of previousEnv) {

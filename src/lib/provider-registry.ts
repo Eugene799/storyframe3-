@@ -1357,9 +1357,13 @@ export async function generateSceneImageAsset(params: {
               body: JSON.stringify({
                 prompt: promptForAttempt,
                 steps: 8,
-                width: aiDims.width,
-                height: aiDims.height,
-                seed: randomSeed + attempt,
+                ...(primaryModel === '@cf/black-forest-labs/flux-1-schnell'
+                  ? {}
+                  : {
+                      width: aiDims.width,
+                      height: aiDims.height,
+                      seed: randomSeed + attempt,
+                    }),
               }),
             }
           ).catch(() => null);
