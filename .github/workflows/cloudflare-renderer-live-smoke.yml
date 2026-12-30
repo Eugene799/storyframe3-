@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_smoke:
-        description: "Type SMOKE to submit one short test render to the live Cloudflare queue"
+        description: "Type SMOKE to upload test media and submit one live render to Cloudflare"
         required: true
         type: string
 
@@ -42,28 +42,75 @@ jobs:
         with:
           node-version: 22
 
-      - name: Enqueue and verify one live master render
+      - name: Install isolated R2 smoke-test SDK
+        run: npm install --prefix "$RUNNER_TEMP/r2-smoke" --no-save --no-audit --no-fund @aws-sdk/client-s3 @aws-sdk/s3-request-presigner
+
+      - name: Upload real R2 image/audio sources and verify one live master render
         env:
           RENDERER_URL: https://storyframe-renderer-poc.eugenemcmillian26.workers.dev
           RENDERER_HMAC_SECRET: ${{ secrets.RENDERER_HMAC_SECRET }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           node --input-type=module <<'NODE'
           import { createHash, createHmac } from 'node:crypto';
-          const base = process.env.RENDERER_URL;
-          const secret = process.env.RENDERER_HMAC_SECRET || '';
-          if (Buffer.byteLength(secret, 'utf8') < 32) throw new Error('Missing or invalid repository secret RENDERER_HMAC_SECRET (minimum 32 bytes).');
+          import { writeFile } from 'node:fs/promises';
+          import { S3Client, PutObjectCommand, DeleteObjectCommand } from process.env.RUNNER_TEMP
+            ? await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/client-s3/dist-es/index.js')
+            : await import('@aws-sdk/client-s3');
+          import { getSignedUrl } from process.env.RUNNER_TEMP
+            ? await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/s3-request-presigner/dist-es/index.js')
+            : await import('@aws-sdk/s3-request-presigner');
+
+          const required = ['RENDERER_HMAC_SECRET', 'CLOUDFLARE_ACCOUNT_ID',
+            'CLOUDFLARE_R2_ACCESS_KEY_ID', 'CLOUDFLARE_R2_SECRET_ACCESS_KEY'];
+          for (const key of required) if (!process.env[key]) throw new Error('Missing required GitHub Actions secret: ' + key);
+          if (Buffer.byteLength(process.env.RENDERER_HMAC_SECRET, 'utf8') < 32) throw new Error('RENDERER_HMAC_SECRET must be at least 32 bytes.');
+
+          const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const bucket = 'story-frames';
+          const endpoint = `https://${accountId}.r2.cloudflarestorage.com`;
+          const s3 = new S3Client({ region: 'auto', endpoint, forcePathStyle: true,
+            credentials: { accessKeyId: process.env.CLOUDFLARE_R2_ACCESS_KEY_ID,
+              secretAccessKey: process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY } });
+          const projectId = 'cloudflare-live-source-smoke';
+          const jobId = `gha-${process.env.RUN_ID}-${process.env.RUN_ATTEMPT}`;
+          const imageKey = `smoke-inputs/${jobId}/source.png`;
+          const audioKey = `smoke-inputs/${jobId}/source.wav`;
+
+          // A small real PNG and a 2.5-second PCM WAV are uploaded to the private R2 bucket.
+          const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII=', 'base64');
+          const sampleRate = 48000, seconds = 2.5, samples = Math.floor(sampleRate * seconds);
+          const wav = Buffer.alloc(44 + samples * 2);
+          wav.write('RIFF', 0); wav.writeUInt32LE(36 + samples * 2, 4); wav.write('WAVE', 8);
+          wav.write('fmt ', 12); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+          wav.writeUInt16LE(1, 22); wav.writeUInt32LE(sampleRate, 24);
+          wav.writeUInt32LE(sampleRate * 2, 28); wav.writeUInt16LE(2, 32);
+          wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(samples * 2, 40);
+          for (let i = 0; i < samples; i++) wav.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 440 * i / sampleRate) * 3500), 44 + i * 2);
+
+          await s3.send(new PutObjectCommand({ Bucket: bucket, Key: imageKey, Body: png, ContentType: 'image/png' }));
+          await s3.send(new PutObjectCommand({ Bucket: bucket, Key: audioKey, Body: wav, ContentType: 'audio/wav' }));
+          const imageUrl = await getSignedUrl(s3, new (await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/client-s3/dist-es/index.js')).GetObjectCommand({ Bucket: bucket, Key: imageKey }), { expiresIn: 1800 });
+          const audioUrl = await getSignedUrl(s3, new (await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/client-s3/dist-es/index.js')).GetObjectCommand({ Bucket: bucket, Key: audioKey }), { expiresIn: 1800 });
+          for (const [label, url] of [['image', imageUrl], ['audio', audioUrl]]) {
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`Signed R2 ${label} GET failed with HTTP ${response.status}`);
+            console.log(`SIGNED_R2_SOURCE_FETCH_PASS ${label}`);
+          }
+
+          const secret = process.env.RENDERER_HMAC_SECRET;
           function signedHeaders(method, url, body = '') {
             const timestamp = String(Math.floor(Date.now() / 1000));
             const bodyHash = createHash('sha256').update(body).digest('hex');
-            const canonical = [method.toUpperCase(), url.pathname + url.search, timestamp, bodyHash].join('\n');
+            const canonical = [method.toUpperCase(), url.pathname + url.search, timestamp, bodyHash].join('\\n');
             return { 'content-type': 'application/json', 'x-storyframe-timestamp': timestamp,
               'x-storyframe-signature': createHmac('sha256', secret).update(canonical, 'utf8').digest('hex') };
           }
           const now = Date.now();
-          const projectId = 'cloudflare-live-smoke';
-          const jobId = `gha-${process.env.RUN_ID}-${process.env.RUN_ATTEMPT}`;
           const manifest = {
             schemaVersion: 1, projectId, jobId,
             createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 20 * 60 * 1000).toISOString(),
@@ -74,47 +121,54 @@ jobs:
               setting_world: 'abstract cinematic test environment', camera_style: 'slow cinematic movement',
               negative_rules: 'no logos, no watermarks, no real people', is_dark_night_mood: false,
               is_stylized_fiction: true, canonical_visual_style: 'clean abstract cinematic test' },
-            preferences: { burnSubtitles: true, enableMusicBed: true, captionStyle: 'classic_clean',
+            preferences: { burnSubtitles: true, enableMusicBed: false, captionStyle: 'classic_clean',
               audioBedPreset: 'ambient_subtle', sceneMotionMode: 'hybrid_hero' },
             scenes: [
-              { sceneNumber: 1, title: 'Cloudflare live pipeline verification', durationSec: 2.5,
-                narrationText: 'This is a live StoryFrame Cloudflare renderer pipeline test.',
+              { sceneNumber: 1, title: 'Signed R2 image and audio source verification', durationSec: 2.5,
                 cameraMovement: 'Slow Dolly In', transitionType: 'fade',
-                captionCues: [{ startSec: 0, endSec: 2.5, text: 'Cloudflare live renderer test' }], media: {} },
-              { sceneNumber: 2, title: 'Queue to R2 verification', durationSec: 2.5,
-                narrationText: 'The queue, container, video compiler, quality gate, and storage path are being verified.',
+                captionCues: [{ startSec: 0, endSec: 2.5, text: 'Signed R2 source media test' }],
+                media: { imageUrl, audioClipUrl: audioUrl } },
+              { sceneNumber: 2, title: 'Queue to R2 output verification', durationSec: 2.5,
+                narrationText: 'The Cloudflare renderer consumed signed source media and wrote the finished master to R2.',
                 cameraMovement: 'Pan Left to Right', transitionType: 'fade', media: {} }
             ]
           };
+
           async function request(method, url, body = '') {
             const response = await fetch(url, { method, headers: signedHeaders(method, new URL(url), body),
               ...(method === 'POST' ? { body } : {}) });
             const raw = await response.text(); let data;
             try { data = JSON.parse(raw); } catch { data = { raw: raw.slice(0, 1000) }; }
-            if (!response.ok) throw new Error(`${method} ${url} returned HTTP ${response.status}: ${JSON.stringify(data)}`);
+            if (!response.ok) throw new Error(`${method} ${url.pathname} returned HTTP ${response.status}: ${JSON.stringify(data)}`);
             return data;
           }
-          const enqueueUrl = new URL('/enqueue', base);
-          const accepted = await request('POST', enqueueUrl, JSON.stringify(manifest));
-          console.log('Enqueue response:', JSON.stringify(accepted));
-          const statusUrl = new URL('/status', base);
-          statusUrl.searchParams.set('projectId', projectId); statusUrl.searchParams.set('jobId', jobId);
-          const deadline = Date.now() + 20 * 60 * 1000;
-          while (Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 15000));
-            const state = await request('GET', statusUrl);
-            console.log('Live render status:', JSON.stringify(state));
-            if (state.status === 'completed') {
-              if (state.qaPassed !== true || state.videoCodec !== 'h264' || state.audioCodec !== 'aac' ||
-                  Number(state.sceneCount) !== 2 || !state.objectKey || Number(state.sizeBytes) <= 1024)
-                throw new Error('Render completed but required output QA metadata is missing or invalid.');
-              console.log('LIVE_CLOUDFLARE_RENDER_PASS', JSON.stringify({ projectId, jobId,
-                objectKey: state.objectKey, sizeBytes: state.sizeBytes, sceneCount: state.sceneCount,
-                durationSec: state.durationSec, videoCodec: state.videoCodec, audioCodec: state.audioCodec,
-                qaPassed: state.qaPassed }));
-              process.exit(0);
+          try {
+            const accepted = await request('POST', new URL('/enqueue', process.env.RENDERER_URL), JSON.stringify(manifest));
+            console.log('Enqueue response:', JSON.stringify(accepted));
+            const statusUrl = new URL('/status', process.env.RENDERER_URL);
+            statusUrl.searchParams.set('projectId', projectId); statusUrl.searchParams.set('jobId', jobId);
+            const deadline = Date.now() + 20 * 60 * 1000;
+            while (Date.now() < deadline) {
+              await new Promise(resolve => setTimeout(resolve, 15000));
+              const state = await request('GET', statusUrl);
+              console.log('Live render status:', JSON.stringify(state));
+              if (state.status === 'completed') {
+                if (state.qaPassed !== true || state.videoCodec !== 'h264' || state.audioCodec !== 'aac' ||
+                    Number(state.sceneCount) !== 2 || !state.objectKey || Number(state.sizeBytes) <= 1024)
+                  throw new Error('Render completed but required output QA metadata is missing or invalid.');
+                console.log('LIVE_CLOUDFLARE_SIGNED_R2_RENDER_PASS', JSON.stringify({ projectId, jobId,
+                  objectKey: state.objectKey, sizeBytes: state.sizeBytes, sceneCount: state.sceneCount,
+                  durationSec: state.durationSec, videoCodec: state.videoCodec, audioCodec: state.audioCodec,
+                  qaPassed: state.qaPassed, sourceMedia: ['image/png', 'audio/wav'] }));
+                break;
+              }
+              if (state.status === 'failed') throw new Error('Cloudflare queue render failed: ' + JSON.stringify(state));
             }
-            if (state.status === 'failed') throw new Error('Cloudflare queue render failed: ' + JSON.stringify(state));
+            if (Date.now() >= deadline) throw new Error('Timed out waiting for Cloudflare render completion.');
+          } finally {
+            await Promise.allSettled([
+              s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: imageKey })),
+              s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: audioKey }))
+            ]);
           }
-          throw new Error('Timed out waiting for Cloudflare queue/container render completion.');
           NODE
