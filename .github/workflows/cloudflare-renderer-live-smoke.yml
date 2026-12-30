@@ -79,7 +79,15 @@ jobs:
           const audioKey = `smoke-inputs/${jobId}/source.wav`;
 
           // A small real PNG and a 2.5-second PCM WAV are uploaded to the private R2 bucket.
-          const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII=', 'base64');
+          // Build a real 640x360 high-detail PNG so visual QA exercises the supplied R2 image, not the container's blank fallback.
+const zlib = require('node:zlib');
+const pngCrcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); return c >>> 0; });
+function pngCrc(buf) { let c = 0xffffffff; for (const b of buf) c = pngCrcTable[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+function pngChunk(type, data) { const name = Buffer.from(type); const out = Buffer.alloc(12 + data.length); out.writeUInt32BE(data.length, 0); name.copy(out, 4); data.copy(out, 8); out.writeUInt32BE(pngCrc(Buffer.concat([name, data])), 8 + data.length); return out; }
+const width = 640, height = 360, rows = [];
+for (let y = 0; y < height; y++) { const row = Buffer.alloc(1 + width * 3); for (let x = 0; x < width; x++) { const p = 1 + x * 3; const noise = ((x * 1103515245 + y * 12345) >>> 16) & 31; row[p] = Math.min(255, 18 + Math.round(90 * x / width) + noise); row[p + 1] = Math.min(255, 30 + Math.round(75 * y / height) + (noise * 2)); row[p + 2] = Math.min(255, 70 + Math.round(120 * (1 - x / width)) + noise); } rows.push(row); }
+const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 2;
+const png = Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), pngChunk('IHDR', ihdr), pngChunk('IDAT', zlib.deflateSync(Buffer.concat(rows))), pngChunk('IEND', Buffer.alloc(0))]);
           const sampleRate = 48000, seconds = 2.5, samples = Math.floor(sampleRate * seconds);
           const wav = Buffer.alloc(44 + samples * 2);
           wav.write('RIFF', 0); wav.writeUInt32LE(36 + samples * 2, 4); wav.write('WAVE', 8);
