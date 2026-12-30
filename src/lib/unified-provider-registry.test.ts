@@ -205,7 +205,7 @@ test('Failover exhaustion retains provider-specific image QA failure reasons', a
   );
 });
 
-test('Cloudflare image generation retries once after an empty response', async () => {
+test('Cloudflare image generation retries empty responses with fresh seeds', async () => {
   const envKeys = [
     'CF_WORKER_AI_API_KEY',
     'CLOUDFLARE_API_TOKEN',
@@ -216,14 +216,17 @@ test('Cloudflare image generation retries once after an empty response', async (
   const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
   let requestCount = 0;
+  const requestSeeds: number[] = [];
 
   process.env.CF_WORKER_AI_API_KEY = 'test-cloudflare-token';
   process.env.CLOUDFLARE_ACCOUNT_ID = 'test-cloudflare-account';
   delete process.env.CLOUDFLARE_API_TOKEN;
   delete process.env.LEONARDO_API_KEY;
   delete process.env.PEXELS_API_KEY;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (_input, init) => {
     requestCount += 1;
+    const body = JSON.parse(String(init?.body || '{}')) as { seed?: number };
+    if (typeof body.seed === 'number') requestSeeds.push(body.seed);
     return new Response(JSON.stringify({ result: { image: '' } }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
@@ -239,7 +242,8 @@ test('Cloudflare image generation retries once after an empty response', async (
       }),
       /Cloudflare returned an empty image response/
     );
-    assert.equal(requestCount, 2);
+    assert.equal(requestCount, 3);
+    assert.equal(new Set(requestSeeds).size, 3);
   } finally {
     globalThis.fetch = originalFetch;
     for (const [key, value] of previousEnv) {

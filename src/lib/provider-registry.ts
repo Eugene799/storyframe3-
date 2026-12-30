@@ -2587,11 +2587,16 @@ export async function generateVoiceoverNarration(params: {
 
   const naturalPass = rewriteAndValidateNarrationNaturalness(params.text);
   const grammarPass = detectAndFixNarrationRepetitionAndGrammar(naturalPass.text);
-  let criticText = finalizeNarrationForTts(grammarPass.text, 135);
+  const narrationWordCount = grammarPass.text.split(/\s+/).filter(Boolean).length;
+  const runFinalCritic = narrationWordCount <= 135;
+  let criticText = finalizeNarrationForTts(
+    grammarPass.text,
+    Math.max(135, narrationWordCount)
+  );
   let criticApplied = false;
 
   // Final LLM critic: repair grammar and remove padding without adding facts or changing meaning.
-  if (cfg.ollama.configured && cfg.ollama.apiKey && criticText) {
+  if (runFinalCritic && cfg.ollama.configured && cfg.ollama.apiKey && criticText) {
     try {
       const critic = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
         method: 'POST',
@@ -2621,7 +2626,7 @@ export async function generateVoiceoverNarration(params: {
       console.warn('[StoryFrame Script Critic] unavailable; deterministic cleanup retained:', error instanceof Error ? error.message : String(error));
     }
   }
-  if (!criticApplied && cfg.gemini.configured && cfg.gemini.apiKey && criticText) {
+  if (runFinalCritic && !criticApplied && cfg.gemini.configured && cfg.gemini.apiKey && criticText) {
     try {
       const critic = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.gemini.apiKey.trim())}`,

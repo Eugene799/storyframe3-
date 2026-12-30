@@ -262,7 +262,13 @@ test('background worker backfills legacy input and fails closed when no live vis
     .where(eq(schema.projects.id, queued.project.id));
 
   const { summary, logs } = await runWorkerForQueuedStages(pipeline.PIPELINE_STAGE_ORDER.length);
-  assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length, logs.join('\n'));
+  const assetGenerationIndex = pipeline.PIPELINE_STAGE_ORDER.indexOf('asset_generation');
+  assert.equal(summary.processedStages, assetGenerationIndex + 1, logs.join('\n'));
+  assert.equal(
+    logs.filter((line) => line.endsWith(' -> completed')).length,
+    assetGenerationIndex,
+    logs.join('\n')
+  );
   assert.ok(
     logs.some((line) => line.includes('No scene-relevant image provider succeeded')),
     logs.join('\n')
