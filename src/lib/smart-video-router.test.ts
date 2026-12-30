@@ -113,7 +113,8 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       new Set(plan.slots.map((s) => s.videoChoice)),
       new Set(['ffmpeg_motion'])
     );
-    assert.ok(plan.failoverImageEngines.includes('leonardo_ai'));
+    assert.deepEqual(plan.failoverImageEngines, []);
+    assert.equal(plan.failoverImageEngines.some((engine) => String(engine) === 'pexels_photo'), false);
     assert.equal(plan.failoverVideoEngines.includes('pexels_video'), false);
   });
 
@@ -142,8 +143,8 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       sceneCount: 12,
       budgetCapUsd: 0.75,
       qualityTier: 'standard',
-      routingMode: 'videogen_first',
-      mediaStrategy: 'stock_plus_ai',
+      routingMode: 'stock_and_ai_stretch',
+      mediaStrategy: 'stock_only',
       available: {
         videogen: true,
         everypixel: true,
@@ -158,7 +159,9 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
     assert.ok(plan.totalEstimatedProjectCostUsd <= 0.75);
     assert.equal(new Set(plan.slots.map((s) => s.videoChoice)).size, 1);
     assert.equal(new Set(plan.slots.map((s) => s.imageChoice)).size, 1);
-    assert.equal(plan.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(plan.lockedVideoEngine, 'pexels_video');
+    assert.equal(plan.lockedImageEngine, 'studio_vault');
+    assert.equal(Object.hasOwn(plan.imageProviderCounts, 'pexels_photo'), false);
   });
 
   it('locks videogen_first, everypixel_first, and stock_and_ai_stretch cleanly across all scenes', () => {
@@ -166,6 +169,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       sceneCount: 6,
       budgetCapUsd: 5.0,
       routingMode: 'videogen_first',
+      mediaStrategy: 'ai_only',
       available: {
         videogen: true,
         everypixel: true,
@@ -174,13 +178,15 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
         pexels: true,
       },
     });
-    assert.equal(vgPlan.lockedVideoEngine, 'videogen');
-    assert.equal(vgPlan.providerCounts.videogen, 6);
+    assert.equal(vgPlan.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(vgPlan.providerCounts.videogen, 0);
+    assert.equal(vgPlan.providerCounts.ffmpeg_motion, 6);
 
     const epPlan = planSmartMixedVideoScenes({
       sceneCount: 6,
       budgetCapUsd: 5.0,
       routingMode: 'everypixel_first',
+      mediaStrategy: 'ai_only',
       available: {
         videogen: true,
         everypixel: true,
@@ -189,8 +195,9 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
         pexels: true,
       },
     });
-    assert.equal(epPlan.lockedVideoEngine, 'everypixel_video');
-    assert.equal(epPlan.providerCounts.everypixel_video, 6);
+    assert.equal(epPlan.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(epPlan.providerCounts.everypixel_video, 0);
+    assert.equal(epPlan.providerCounts.ffmpeg_motion, 6);
 
     const stretchPlan = planSmartMixedVideoScenes({
       sceneCount: 8,
@@ -206,6 +213,10 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       },
     });
     assert.equal(stretchPlan.budgetStretchActivated, true);
+    assert.equal(stretchPlan.lockedImageEngine, 'cloudflare_workers_ai');
+    assert.equal(stretchPlan.imageProviderCounts.cloudflare_workers_ai, 8);
+    assert.equal(Object.hasOwn(stretchPlan.imageProviderCounts, 'pexels_photo'), false);
+    assert.equal(stretchPlan.providerCounts.pexels_video, 8);
     assert.equal(stretchPlan.providerCounts.videogen, 0);
     assert.equal(stretchPlan.providerCounts.everypixel_video, 0);
     assert.equal(stretchPlan.providerCounts.leonardo_motion, 0);
@@ -234,14 +245,15 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       },
     });
     assert.equal(leoPlan.lockedImageEngine, 'leonardo_ai');
-    assert.equal(leoPlan.lockedVideoEngine, 'leonardo_motion');
-    assert.equal(leoPlan.slots[0].enableLeonardoMotion, true);
-    assert.equal(leoPlan.providerCounts.leonardo_motion, 6);
+    assert.equal(leoPlan.lockedVideoEngine, 'ffmpeg_motion');
+    assert.equal(leoPlan.slots[0].enableLeonardoMotion, false);
+    assert.equal(leoPlan.providerCounts.ffmpeg_motion, 6);
 
     const fluxPlan = planSmartMixedVideoScenes({
       sceneCount: 6,
       budgetCapUsd: 2.0,
       routingMode: 'cloudflare_flux_first',
+      mediaStrategy: 'ai_only',
       available: {
         videogen: true,
         everypixel: true,
@@ -250,7 +262,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
         pexels: true,
       },
     });
-    assert.equal(fluxPlan.lockedVideoEngine, 'pexels_video');
+    assert.equal(fluxPlan.lockedVideoEngine, 'ffmpeg_motion');
     assert.equal(fluxPlan.lockedImageEngine, 'cloudflare_workers_ai');
     assert.equal(fluxPlan.providerCounts.videogen, 0);
 
@@ -275,6 +287,7 @@ describe('Smart Workflow Provider Rotation & Budget Allocation', () => {
       sceneCount: 6,
       budgetCapUsd: 3.5,
       routingMode: 'json2video_first',
+      mediaStrategy: 'ai_only',
       available: {
         videogen: true,
         everypixel: true,

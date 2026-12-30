@@ -30,11 +30,14 @@ import {
   type GlobalStyleBible,
   type StoryBible,
   type ShotType,
+  VALID_SHOT_TYPES,
   ANTI_COLLAGE_NEGATIVE_PROMPT,
   buildGlobalStyleBible,
   buildSingleShotVisualPrompt,
   calculateTargetWordRange,
+  classifyPromptGenreAndMediaStrategy,
   detectAndFixNarrationRepetitionAndGrammar,
+  finalizeNarrationForTts,
   detectVisualMetaphorRequirement,
   evaluateStockMetadataRelevance,
   extractCanonicalStoryBible,
@@ -56,6 +59,26 @@ import {
   unifiedProviderRegistry,
   ProviderInvocationError,
 } from './unified-provider-registry.ts';
+
+export function getSafeAiImageDimensions(aspectRatio: string): { width: number; height: number } {
+  if (aspectRatio === '9:16') return { width: 768, height: 1024 };
+  if (aspectRatio === '1:1') return { width: 768, height: 768 };
+  return { width: 1024, height: 576 };
+}
+
+function removeInventedCharacterSentences(text: string, sourcePrompt: string): string {
+  const allowedSource = sourcePrompt.toLowerCase();
+  const sentences = String(text || '').match(/[^.!?]+[.!?]*/g) || [String(text || '')];
+  const characterAction = /\b([A-Z][a-z]{2,14})(?:'s)?\s+(?:steps?|walks?|moves?|turns?|looks?|stands?|enters?|leads?|travels?|explores?|speaks?|says?|smiles?|reaches?|follows?|discovers?|pauses?|stares?|runs?|rides?|sails?|climbs?)\b/;
+  const narratorLabel = /\b(?:narrator|host|protagonist|explorer|traveler|traveller)\s+(?:named|called)\s+([A-Z][a-z]{2,14})\b/;
+  const kept = sentences.filter((sentence) => {
+    const match = sentence.match(characterAction) || sentence.match(narratorLabel);
+    if (!match?.[1] || allowedSource.includes(match[1].toLowerCase())) return true;
+    console.warn(`[StoryFrame Script] removed invented non-fiction character reference: ${match[1]}`);
+    return false;
+  });
+  return kept.join(' ').replace(/\s+/g, ' ').trim();
+}
 
 function parseRetryAfterMs(headerVal: string | null): number | undefined {
   if (!headerVal) return undefined;
@@ -272,7 +295,10 @@ export async function runOrchestrationReasoning(params: {
     const draftScenes: GeneratedStoryboardPayload['scenes'] = rawScenes.map((sc, idx) => {
       const sceneNum = Number(sc.sceneNumber || idx + 1);
       const rawSpoken = String(sc.narration ?? sc.narrationText ?? '').trim();
-      const preCheck = rewriteAndValidateNarrationNaturalness(rawSpoken, { isFictionMode });
+      const narrationCandidate = isFictionMode
+        ? rawSpoken
+        : removeInventedCharacterSentences(rawSpoken, `${params.prompt} ${params.title}`);
+      const preCheck = rewriteAndValidateNarrationNaturalness(narrationCandidate, { isFictionMode });
       if (!preCheck.valid) invalidCount += 1;
 
       const repaired = repairOrRegenerateSceneNarration({
@@ -304,7 +330,25 @@ export async function runOrchestrationReasoning(params: {
         Boolean(sc.requires_ai_visual || sc.requiresAiVisualMetaphor) ||
         detectVisualMetaphorRequirement(rawVisualPrompt, repaired.narration);
 
+      // Enforce at least one third environment/detail-only shots regardless of LLM compliance.
+      const isEnvironmentOnlyScene = idx % 3 === 0;
+      const requestedShotType = String(sc.shot_type || '').trim() as ShotType;
+      const shotType: ShotType = isEnvironmentOnlyScene
+        ? (idx % 2 === 0 ? 'establishing' : 'detail_insert')
+        : VALID_SHOT_TYPES.includes(requestedShotType)
+          ? requestedShotType
+          : 'subject_medium';
+      const entitiesInShot: string[] = isEnvironmentOnlyScene
+        ? []
+        : Array.isArray(sc.entities_in_shot)
+          ? sc.entities_in_shot.map((entity) => String(entity || '').trim()).filter(Boolean)
+          : isFictionMode
+            ? ['protagonist']
+            : [];
+
       const singleShotPrompt = buildSingleShotVisualPrompt({
+        shotType,
+        entitiesInShot,
         rawDescription: rawVisualPrompt,
         narration: repaired.narration,
         lighting: mustMatchLighting,
@@ -328,18 +372,16 @@ export async function runOrchestrationReasoning(params: {
         negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
         stock_query: stockQuery,
         must_match_lighting: mustMatchLighting,
-        visualDescription: String(sc.visualDescription || rawVisualPrompt),
+        shot_type: shotType,
+        entities_in_shot: entitiesInShot,
+        visualDescription: isEnvironmentOnlyScene ? singleShotPrompt : String(sc.visualDescription || rawVisualPrompt),
         imagePrompt: singleShotPrompt,
         videoPrompt: `${singleShotPrompt}. ${cameraMovement}`,
         cameraMovement,
         lightingNotes: mustMatchLighting,
         transitionType: String(sc.transitionType || 'Cross Dissolve'),
-        textOverlay: String(sc.textOverlay || '')
-          .split(/\s+/)
-          .filter(Boolean)
-          .slice(0, 4)
-          .join(' ')
-          .toUpperCase(),
+        // Keyword banners are disabled by default; bottom-safe burned subtitles remain authoritative.
+        textOverlay: '',
         requiresAiVisualMetaphor,
       };
     });
@@ -363,7 +405,7 @@ export async function runOrchestrationReasoning(params: {
       params.title;
     const cleanCta =
       sanitizeNarrationForTts(String(rawScript.callToAction || '')) ||
-      'Save this breakdown and follow for the next chapter.';
+      'Let the final insight settle, then carry it into what comes next.';
 
     const creativeBrief = (raw.creativeBrief || {}) as GeneratedStoryboardPayload['creativeBrief'];
     const storyboard = (raw.storyboard || {}) as GeneratedStoryboardPayload['storyboard'];
@@ -424,7 +466,7 @@ export async function runOrchestrationReasoning(params: {
             `Protagonist: ${storyBible.protagonist || 'Subject'}. Vehicle: ${storyBible.primary_vehicle}. Setting: ${storyBible.setting}. ${globalStyle.negative_rules}`,
           characterBible:
             Array.isArray(storyboard.characterBible) && storyboard.characterBible.length > 0
-              ? storyboard.characterBible
+              ? (storyBible.is_narrative_fiction || storyBible.is_stylized_fiction ? storyboard.characterBible : [])
               : derivedCharacterBible,
         },
         scenes: normalizedScenes,
@@ -458,15 +500,10 @@ export async function runOrchestrationReasoning(params: {
       'gentle lo-fi keys, light instrumental swell',
     ];
 
-    const isFictionMode = Boolean(
-      baseStoryBible.is_narrative_fiction || baseStoryBible.is_stylized_fiction
-    );
+    const isFictionMode = baseStoryBible.mode === 'narrative_fiction' || baseStoryBible.mode === 'stylized_animation';
+    const environmentActions = ['an unoccupied mountain landscape with wind moving through tall grass','weathered architecture and sunlight moving across empty stone surfaces','a close detail of leaves, water, and natural light with no people present','an empty coastal horizon with waves breaking against dark rock','quiet objects arranged naturally on a wooden work surface, no people'];
     const heroName = baseStoryBible.protagonistName || '';
-    const heroSubject =
-      heroName ||
-      (baseStoryBible.protagonistKeyNoun
-        ? `the ${baseStoryBible.protagonistKeyNoun}`
-        : 'the traveler');
+    const heroSubject = heroName || 'the protagonist';
     const heroPossessive = heroName ? `${heroName}'s` : 'their';
 
     const fictionActions = [
@@ -482,24 +519,24 @@ export async function runOrchestrationReasoning(params: {
       'standing firmly against the open expanse as the new chapter begins',
     ];
     const docActions = [
-      'starting steadily on the open route ahead',
-      'checking details calmly before accelerating forward',
-      'navigating around a gentle tree-lined bend',
-      'pausing near a quiet overlook in warm light',
-      'adjusting posture while keeping an even pace',
-      'moving smoothly along a calm unobstructed stretch',
-      'focusing ahead as the surrounding light shifts',
-      'gliding past open scenery with steady poise',
-      'approaching the sunlit ridge with confident control',
-      'finishing cleanly on a bright open horizon',
+      'an authentic wide view of the real-world setting connected to the topic',
+      'a close detail of relevant tools and materials in natural working light',
+      'people collaborating naturally in an everyday environment related to the subject',
+      'an unoccupied landscape that reflects the central theme',
+      'a close detail of meaningful objects, textures, and surrounding architecture',
+      'an editorial view of ordinary real-world activity connected to the subject',
+      'natural light moving across a familiar public space',
+      'a grounded view of the places and objects that shape everyday experience',
+      'a quiet wide shot that gives the subject room and context',
+      'a final environmental view with natural light and no staged hero figure',
     ];
     const sceneActions = isFictionMode ? fictionActions : docActions;
 
     const fictionNarrationTemplates = [
       `${heroName ? `${heroName} steps` : `${shortSubject} begins as ${heroSubject} steps`} into the open expanse before the horizon fades.`,
-      `Ahead in the thin haze, a faint marker flickers once against the dark ridge.`,
+      `Ahead, a faint marker flickers once against the dark ridge.`,
       `${heroName || 'The explorer'} checks the narrow track and follows the quiet signal forward.`,
-      `A steady blue pulse answers from a distant spire rising above the crater rim.`,
+      `A steady blue pulse answers from a distant spire above the crater rim.`,
       `Wind drags fine dust across the stone floor while the distant beacon holds steady.`,
       `Every step reveals another weathered landmark left behind by whoever crossed here first.`,
       `Near the ridge pass, the faint transmission sharpens into a clear, repeating pattern.`,
@@ -508,16 +545,16 @@ export async function runOrchestrationReasoning(params: {
       `${heroName || 'The traveler'} faces the open beacon ahead, finally ready to cross the ridge.`,
     ];
     const documentaryNarrationTemplates = [
-      `${shortSubject} starts when every distraction fades, and your real work begins.`,
-      `Most people chase busy habits all week, yet miss what steady execution truly demands.`,
-      `One focused hour without noise beats a long, scattered afternoon of half-finished effort.`,
-      `Clear the clutter in front of you before small distractions derail the evening.`,
-      `A steady working rhythm turns intimidating problems into small, clear steps you can finish.`,
-      `Nobody sees the quiet preparation, yet every worthwhile result depends on those calm hours.`,
-      `Once outside noise drops away, stubborn challenges start making honest, practical sense to you.`,
-      `Calm persistence always outlasts loud bursts of urgency whenever the real pressure arrives.`,
-      `Carry that simple standard into tomorrow, and let honest craft guide your next step.`,
-      `Real progress belongs to the builders who stay patient long after everyone else quits.`,
+      `${shortSubject} offers a useful lens on everyday choices and their effects.`,
+      'Its meaning becomes clearer when we look carefully beyond the familiar first impression.',
+      'Small details reveal how this idea shapes ordinary moments and larger personal decisions.',
+      'The surrounding context matters as much as the central question itself in practice.',
+      'Different experiences can help people understand the same lesson in new ways together.',
+      'A thoughtful pause makes room for perspective rather than quick assumptions or reactions.',
+      'The strongest insight often appears where evidence and lived experience meet clearly.',
+      'That perspective connects the subject to the world beyond this single important moment.',
+      'It leaves a practical question worth carrying into the next day with care.',
+      'Consider what this means, and decide which lesson deserves your attention.',
     ];
     const narrationTemplates = isFictionMode
       ? fictionNarrationTemplates
@@ -540,14 +577,16 @@ export async function runOrchestrationReasoning(params: {
           storyBible: baseStoryBible,
         });
 
-        const actionText = sceneActions[idx % sceneActions.length];
+        const isEnvironmentScene = idx % 3 === 0;
+        const actionText = isEnvironmentScene ? environmentActions[Math.floor(idx / 3) % environmentActions.length] : sceneActions[idx % sceneActions.length];
+        const shotType = isEnvironmentScene ? (idx % 2 === 0 ? 'establishing' : 'detail_insert') : 'subject_medium';
         const singleShot = buildSingleShotVisualPrompt({
-          shotFraming: angleCue,
-          subject: baseStoryBible.canonical_character_token
+          shotFraming: isEnvironmentScene ? 'Wide unoccupied establishing shot' : angleCue,
+          subject: (isEnvironmentScene || !isFictionMode) ? '' : (baseStoryBible.canonical_character_token
             ? baseStoryBible.canonical_character_token
             : baseStoryBible.protagonist
             ? `exactly ${baseStoryBible.protagonist}`
-            : cleanSubject,
+            : cleanSubject),
           action: actionText,
           setting: baseStoryBible.setting,
           lighting: lightCue,
@@ -555,6 +594,8 @@ export async function runOrchestrationReasoning(params: {
           narration: repaired.narration,
           storyBible: baseStoryBible,
           globalStyle: baseGlobalStyle,
+          shotType,
+          entitiesInShot: isEnvironmentScene ? [] : (baseStoryBible.entities || []).map((entity) => entity.name),
         });
         const stockQuery = extractCleanStockQuery(
           `${cleanSubject} ${actionText} ${baseStoryBible.setting}`,
@@ -573,16 +614,15 @@ export async function runOrchestrationReasoning(params: {
           negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
           stock_query: stockQuery,
           must_match_lighting: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
-          visualDescription: `${angleCue} showing ${baseStoryBible.canonical_character_token || baseStoryBible.protagonist || cleanSubject} ${actionText}`,
+          shot_type: shotType,
+          entities_in_shot: isEnvironmentScene ? [] : (baseStoryBible.entities || []).map((entity) => entity.name),
+          visualDescription: (isEnvironmentScene || !isFictionMode) ? actionText : `${angleCue} showing ${baseStoryBible.canonical_character_token || baseStoryBible.protagonist || cleanSubject} ${actionText}`,
           imagePrompt: singleShot,
           videoPrompt: `${singleShot}. ${cameras[idx % cameras.length]}`,
           cameraMovement: cameras[idx % cameras.length],
           lightingNotes: `${baseGlobalStyle.time_of_day}, ${lightCue}`,
           transitionType: transitions[idx % transitions.length],
-          textOverlay:
-            num === 1
-              ? cleanSubject.split(/\s+/).slice(0, 4).join(' ').toUpperCase()
-              : `STEP ${String(num).padStart(2, '0')}`,
+          textOverlay: '',
           requiresAiVisualMetaphor:
             baseStoryBible.is_stylized_fiction ||
             Boolean(baseStoryBible.is_narrative_fiction) ||
@@ -676,8 +716,8 @@ export async function runOrchestrationReasoning(params: {
                     '- storyboard: {styleGuide, continuityRules, characterBible: [{name, role, visualTraits}]}\n' +
                     '- scenes: [{sceneNumber, chapterTitle, title, narration, audio_cue, visual_prompt, stock_query, must_match_lighting, video_prompt, cameraMovement, transitionType, textOverlay, requires_ai_visual}]\n\n' +
                     'STRICT RULES FOR EVERY SCENE:\n' +
-                    '1) Lock canonical story_bible FIRST: exact protagonistName (introduced in Scene 1), verbatim outfit_lock / canonical_character_token (e.g. "Mara, lone female explorer in a weathered ochre-yellow spacesuit with black chest harness and a round matte-dark visor helmet"), exact primary_vehicle (or "none"), single setting, locked full-color color_grade_lock (NEVER black-and-white/monochrome), and ONE cohesive art style.\n' +
-                    '2) Every visual_prompt MUST be under 55 words describing ONE single continuous camera shot, injecting the verbatim outfit_lock/canonical_character_token whenever the hero appears. Close-ups MUST include "centered portrait, full helmet and face inside frame with generous headroom"; wide/medium shots MUST include "standing firmly on ground, full body visible, realistic human proportions". NEVER ask for "mirror reflection inside visor/glass" or extreme macro "gloved hand gripping rock" — use over-the-shoulder beacon views, wide shots facing distant landmarks, or medium shots checking a softly glowing wrist/chest light. Match literal color cues from narration (e.g. "blue pulse" -> "soft glowing cyan-blue light pulsing against dark rock"). NEVER include collage/grid/montage/storyboard/multiple/newspaper/posters/signs/billboard/quoted text or black-and-white.\n' +
+                    '1) Lock media_strategy and canonical style FIRST. Only narrative_fiction/stylized_animation may create a named protagonist; documentary_explainer/cinematic_essay MUST set protagonistName=null, protagonist=null, characterBible=[], and must never invent a narrator or fictional person. Preserve only real people explicitly named in the user prompt. Use one locked visual medium/style across all scenes.\n' +
+                    '2) Every visual_prompt MUST be under 55 words describing ONE single continuous camera shot. Avoid rigid full-figure staging boilerplate. Keep faces naturally framed with headroom. At least 30% of scenes must be environment_only/detail_insert shots with no people at all (landscapes, architecture, objects, light, nature). Match literal color cues from narration. NEVER include collage/grid/montage/storyboard/multiple/newspaper/posters/signs/billboard/quoted text or black-and-white.\n' +
                     '3) NEVER contradict primary_vehicle and NEVER repeat the same core action/verb across consecutive scenes.\n' +
                     '4) In fiction/story mode, NEVER inject generic productivity, hustle, or self-help quotes (e.g. "One deliberate hour of calm execution..."). Every single narration line must advance the story seamlessly, introducing the protagonist name in Scene 1. Ban awkward phrasing ("alone silhouette"), avoid repeating the same word/root in one line ("alone ... lone"), and limit recurring motifs ("heartbeat", "breath") to at most once per video.\n' +
                     '5) "narration" MUST read like natural spoken human storytelling — NEVER end any sentence with forced filler adverbs ("deeply", "silently", "brightly", "softly", "still", "above", "tonight") and include ZERO meta/camera/style words ("the camera", "pulls away", "morphs into", "warm amber", "navy", "final loop", "frame", "scene", "visual").\n' +
@@ -713,14 +753,19 @@ export async function runOrchestrationReasoning(params: {
               (sum, s) => sum + s.narration.split(/\s+/).filter(Boolean).length,
               0
             );
-            if (
-              attempt === 0 &&
-              (normalized.invalidCount > Math.ceil(normalized.payload.scenes.length * 0.25) ||
-                normalized.continuityRepairCount > 2 ||
-                totalWords > wordBudget.maxTotalWords + 8)
-            ) {
-              correctionHint = ` REJECTED PREVIOUS DRAFT: Keep total spoken narration strictly within ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords} words (got ${totalWords}), zero contradicting vehicles, zero duplicate consecutive actions, zero trailing filler adverbs, zero camera/palette meta words, and short single-shot visual_prompts without collage/text triggers.`;
-              continue;
+            const narrationOutOfBudget =
+              totalWords < wordBudget.minTotalWords || totalWords > wordBudget.maxTotalWords;
+            const draftNeedsRepair =
+              normalized.invalidCount > Math.ceil(normalized.payload.scenes.length * 0.25) ||
+              normalized.continuityRepairCount > 2 ||
+              narrationOutOfBudget;
+            if (draftNeedsRepair) {
+              if (attempt === 0) {
+                correctionHint = ` REJECTED PREVIOUS DRAFT: Keep total spoken narration strictly within ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords} words (got ${totalWords}), zero contradicting vehicles, zero duplicate consecutive actions, zero trailing filler adverbs, zero camera/palette meta words, and short single-shot visual_prompts without collage/text triggers.`;
+                continue;
+              }
+              console.warn(`[StoryFrame Script QA] rejected second draft; narrationWords=${totalWords} target=${wordBudget.minTotalWords}-${wordBudget.maxTotalWords}; using deterministic fallback.`);
+              return null;
             }
             return { payload: normalized.payload, modelUsed: modelId };
           }
@@ -801,7 +846,10 @@ async function safeProviderErrorDetail(res: Response): Promise<string> {
     .slice(0, 220);
 }
 
-export function evaluateVisionQaDescription(rawDescription: string): { passed: boolean; reason?: string } {
+export function evaluateVisionQaDescription(
+  rawDescription: string,
+  options: { requireStyle?: boolean } = {}
+): { passed: boolean; reason?: string } {
   const jsonMatch = rawDescription.match(/\{[\s\S]*\}/);
   if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict.' };
 
@@ -810,6 +858,7 @@ export function evaluateVisionQaDescription(rawDescription: string): { passed: b
     hasFloatingLogoOrText?: boolean;
     hasDuplicateHero?: boolean;
     isSceneRelevant?: boolean;
+    isStyleConsistent?: boolean;
     detectedSubjects?: string;
     reason?: string;
   };
@@ -819,6 +868,13 @@ export function evaluateVisionQaDescription(rawDescription: string): { passed: b
     return { passed: false, reason: 'Vision QA returned malformed JSON.' };
   }
 
+  const requiredFlags = ['isCollageOrGrid', 'hasFloatingLogoOrText', 'hasDuplicateHero', 'isSceneRelevant'];
+  if (!requiredFlags.every((key) => typeof verdict[key as keyof typeof verdict] === 'boolean')) {
+    return { passed: false, reason: 'Vision QA returned an incomplete safety verdict.' };
+  }
+  if (options.requireStyle && typeof verdict.isStyleConsistent !== 'boolean') {
+    return { passed: false, reason: 'Vision QA returned no locked-style verdict.' };
+  }
   if (verdict.isCollageOrGrid) return { passed: false, reason: 'Vision QA flagged multi-panel collage/grid.' };
   if (verdict.hasFloatingLogoOrText) return { passed: false, reason: 'Vision QA flagged floating logo, sticker overlay, or garbled text.' };
   if (verdict.hasDuplicateHero) return { passed: false, reason: 'Vision QA flagged duplicate hero characters in frame.' };
@@ -827,6 +883,9 @@ export function evaluateVisionQaDescription(rawDescription: string): { passed: b
       passed: false,
       reason: `Vision QA did not confirm scene relevance: ${String(verdict.reason || verdict.detectedSubjects || 'no positive scene match verdict').slice(0, 220)}`,
     };
+  }
+  if (options.requireStyle && verdict.isStyleConsistent !== true) {
+    return { passed: false, reason: 'Vision QA did not confirm consistency with the locked visual style.' };
   }
   return { passed: true };
 }
@@ -838,6 +897,7 @@ export function buildCloudflareVisionQaRequest(params: {
   protagonistHint?: string;
   expectedScenePrompt?: string;
   narrationText?: string;
+  expectedStyle?: string;
 }): {
   task: 'query';
   image: string;
@@ -848,7 +908,7 @@ export function buildCloudflareVisionQaRequest(params: {
   return {
     task: 'query',
     image: params.dataUri,
-    question: `Compare the image to this exact intended scene. SCENE PROMPT: "${(params.expectedScenePrompt || '').slice(0, 700)}". NARRATION: "${(params.narrationText || '').slice(0, 350)}". Reply ONLY valid JSON: {"isCollageOrGrid":boolean,"hasFloatingLogoOrText":boolean,"hasDuplicateHero":boolean,"isSceneRelevant":boolean,"detectedSubjects":"short list","reason":"short explanation"}. Set isSceneRelevant=false when the main visible subject/action does not clearly match the scene prompt and narration, including unrelated sports, football players, vehicles, professions, settings, or random stock imagery not requested. Do not reject merely for a different camera angle or reasonable visual metaphor. Also check for collage/grid, floating sticker/logo/garbled text, and duplicate ${params.protagonistHint || 'main hero'}.`,
+    question: `Compare the image to this exact intended scene. SCENE PROMPT: "${(params.expectedScenePrompt || '').slice(0, 700)}". NARRATION: "${(params.narrationText || '').slice(0, 350)}". LOCKED VISUAL STYLE: "${(params.expectedStyle || '').slice(0, 300)}". Reply ONLY valid JSON: {"isCollageOrGrid":boolean,"hasFloatingLogoOrText":boolean,"hasDuplicateHero":boolean,"isSceneRelevant":boolean,"isStyleConsistent":boolean,"detectedSubjects":"short list","reason":"short explanation"}. Set isSceneRelevant=false when the main visible subject/action does not clearly match the scene prompt and narration, including unrelated sports, football players, vehicles, professions, settings, or random stock imagery not requested. Set isStyleConsistent=false when the image visibly changes the locked medium or art direction; when no locked style is provided, set it true. Do not reject merely for a different camera angle or reasonable visual metaphor. Also check for collage/grid, floating sticker/logo/garbled text, and duplicate ${params.protagonistHint || 'main hero'}.`,
     reasoning: false,
     max_tokens: 192,
   };
@@ -865,6 +925,7 @@ export function extractCloudflareVisionQaAnswer(payload: unknown): string {
 async function checkImageWithVisionModel(params: {
   dataUri: string;
   protagonistHint?: string;
+  expectedStyle?: string;
   expectedScenePrompt?: string;
   narrationText?: string;
 }): Promise<{ passed: boolean; reason?: string }> {
@@ -879,9 +940,9 @@ async function checkImageWithVisionModel(params: {
   if (!params.dataUri.startsWith('data:image/')) {
     return { passed: false, reason: 'Vision QA received an unsupported image payload.' };
   }
-  const m = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(params.dataUri);
-  if (!m) return { passed: false, reason: 'Vision QA received a malformed image payload.' };
-
+  if (!/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+$/i.test(params.dataUri)) {
+    return { passed: false, reason: 'Vision QA received a malformed image payload.' };
+  }
   try {
     const accountId = cfg.cloudflare.accountId.trim();
     const apiToken = cfg.cloudflare.apiToken.trim();
@@ -903,7 +964,7 @@ async function checkImageWithVisionModel(params: {
     }
     const json = await res.json().catch(() => null);
     const rawDesc = extractCloudflareVisionQaAnswer(json);
-    const decision = evaluateVisionQaDescription(rawDesc);
+    const decision = evaluateVisionQaDescription(rawDesc, { requireStyle: Boolean(params.expectedStyle) });
     if (!decision.passed) {
       logImageProviderDiagnostic('vision_invalid_or_rejected_verdict', { reason: decision.reason });
     }
@@ -956,6 +1017,7 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       targetAspectRatio: params.targetAspectRatio,
       globalStyle: params.globalStyle,
     });
+    console.info(`[StoryFrame Visual QA] verdict=${decision.passed ? 'PASS' : 'REJECT'} source=${params.sourceUrl.startsWith('data:') ? 'data-uri' : new URL(params.sourceUrl).hostname} reasons=${decision.reasons.join('; ') || 'NONE'}`);
     if (!decision.passed) {
       return {
         passed: false,
@@ -964,13 +1026,15 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       };
     }
 
-    if (params.runVisionCheck && !targetFile.endsWith('.mp4')) {
+    if (params.runVisionCheck && !targetFile.toLowerCase().endsWith('.mp4')) {
       const imageBytes = await fs.readFile(targetFile);
-      const imageMime = targetFile.endsWith('.png') ? 'image/png'
-        : targetFile.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+      const lowerTargetFile = targetFile.toLowerCase();
+      const imageMime = lowerTargetFile.endsWith('.png') ? 'image/png'
+        : lowerTargetFile.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
       const vision = await checkImageWithVisionModel({
         dataUri: `data:${imageMime};base64,${imageBytes.toString('base64')}`,
         protagonistHint: params.storyBible?.protagonist,
+        expectedStyle: params.storyBible?.canonical_visual_style || params.globalStyle?.camera_style,
         expectedScenePrompt: params.expectedScenePrompt,
         narrationText: params.narrationText,
       });
@@ -1076,6 +1140,7 @@ async function tryLeonardoImageCandidate(params: {
   negativePrompt?: string;
   aspectRatio: string;
   excludeSet: Set<string>;
+  seed?: number;
 }): Promise<{ imageUrl: string | null; failureReason: string }> {
   const dims =
     params.aspectRatio === '9:16'
@@ -1098,7 +1163,9 @@ async function tryLeonardoImageCandidate(params: {
       width: dims.width,
       height: dims.height,
       num_images: 1,
-      alchemy: false,
+      alchemy: true,
+      modelId: 'de7d3faf-762f-48e0-b3b7-9d0ac3a3fcf3',
+      ...(params.seed ? { seed: params.seed } : {}),
     }),
   }).catch((error) => {
     logImageProviderDiagnostic('leonardo_create_network_error', { error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
@@ -1180,9 +1247,19 @@ export async function generateSceneImageAsset(params: {
 }): Promise<{ imageUrl: string; providerUsed: string; modelUsed: string; latencyMs: number; isFallback?: boolean; qaNotes?: string }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
+  const requestedMediaStrategy = params.storyBible?.media_strategy || params.mediaStrategy;
+  const resolvedMediaStrategy = requestedMediaStrategy === 'ai_only' || requestedMediaStrategy === 'stock_only'
+    ? requestedMediaStrategy
+    : requestedMediaStrategy === 'stock_plus_ai'
+    ? 'stock_plus_ai'
+    : classifyPromptGenreAndMediaStrategy({
+        prompt: params.prompt,
+        visualStyle: params.globalStyle?.camera_style,
+      }).media_strategy;
   const validRatio = ['1:1', '3:4', '4:3', '9:16', '16:9'].includes(params.aspectRatio)
     ? params.aspectRatio
     : '16:9';
+  const aiDims = getSafeAiImageDimensions(validRatio);
   const sceneIdx = Math.max(0, params.fallbackIndex ?? 0);
   const excludeSet = new Set((params.excludeUrls || []).filter(Boolean));
   const randomSeed =
@@ -1216,19 +1293,30 @@ export async function generateSceneImageAsset(params: {
     globalStyle: params.globalStyle,
   });
 
-  const isStylizedStory = Boolean(
-    params.forceAiGeneration ||
-      params.mediaStrategy === 'ai_only' ||
+  const isStylizedStory = resolvedMediaStrategy === 'ai_only' || (
+    resolvedMediaStrategy !== 'stock_only' && Boolean(
+      params.forceAiGeneration ||
       params.storyBible?.is_stylized_fiction ||
       params.globalStyle?.is_stylized_fiction
+    )
   );
   // Stylized stories only generate images, so stock and vault engines fall back to Cloudflare.
-  const preferredProvider =
-    isStylizedStory &&
-    params.preferredImageProvider !== 'cloudflare_workers_ai' &&
-    params.preferredImageProvider !== 'leonardo_ai'
+  const preferredProvider = isStylizedStory
+    ? params.preferredImageProvider === 'leonardo_ai'
+      ? 'leonardo_ai'
+      : params.preferredImageProvider === 'cloudflare_workers_ai'
       ? 'cloudflare_workers_ai'
-      : params.preferredImageProvider;
+      : cfg.cloudflare.workersAiConfigured
+      ? 'cloudflare_workers_ai'
+      : 'leonardo_ai'
+    : params.preferredImageProvider;
+  const excludedImageProviders = isStylizedStory
+    ? preferredProvider === 'leonardo_ai'
+      ? ['pexels_photo', 'cloudflare_workers_ai', 'studio_vault_fallback']
+      : ['pexels_photo', 'leonardo_ai', 'studio_vault_fallback']
+    : resolvedMediaStrategy === 'stock_only'
+      ? ['pexels_photo', 'cloudflare_workers_ai', 'leonardo_ai']
+      : ['pexels_photo'];
   const cleanQuery = buildVisualSearchQuery(params.stockQuery || params.prompt, params.globalStyle);
 
   const imageRun = await unifiedProviderRegistry.executeWithFailover<{
@@ -1243,8 +1331,7 @@ export async function generateSceneImageAsset(params: {
       aspectRatio: validRatio,
       preferFast: isStylizedStory ? false : params.preferFastStock,
       preferredProvider,
-      // Stock photography is disabled platform-wide; stock media is video-only.
-      excludeProviders: ['pexels_photo'],
+      excludeProviders: excludedImageProviders,
     },
     async (ctx) => {
       if (ctx.provider.id === 'cloudflare_workers_ai') {
@@ -1256,7 +1343,7 @@ export async function generateSceneImageAsset(params: {
         const primaryModel = ctx.modelId || cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
         let failureReason = 'Cloudflare returned no image.';
 
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 3; attempt++) {
           const promptForAttempt = attempt === 0 ? concisePrompt : simplifiedRetryPrompt;
           const cfRes = await fetch(
             `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${primaryModel}`,
@@ -1269,21 +1356,27 @@ export async function generateSceneImageAsset(params: {
               signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
               body: JSON.stringify({
                 prompt: promptForAttempt,
-                steps: 4,
+                steps: 8,
+                width: aiDims.width,
+                height: aiDims.height,
+                seed: randomSeed + attempt,
               }),
             }
-          );
+          ).catch(() => null);
 
-          if (!cfRes.ok) {
+          if (!cfRes?.ok && cfRes) {
             const detail = await safeProviderErrorDetail(cfRes);
             failureReason = `Cloudflare image request failed with HTTP ${cfRes.status}: ${detail}`;
             logImageProviderDiagnostic('cloudflare_http_error', { statusCode: cfRes.status, model: primaryModel, detail });
+          } else if (!cfRes) {
+            failureReason = 'Cloudflare image request failed without an HTTP response.';
+            logImageProviderDiagnostic('cloudflare_network_error', { model: primaryModel });
           }
-          if (cfRes.ok) {
+          if (cfRes?.ok) {
             const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
             let candidateUri: string | null = null;
             if (contentType.includes('application/json')) {
-              const cfData = await cfRes.json();
+              const cfData = await cfRes.json().catch(() => null);
               const b64Image = cfData?.result?.image;
               if (typeof b64Image === 'string' && b64Image.length > 64) {
                 candidateUri = `data:image/jpeg;base64,${b64Image}`;
@@ -1322,22 +1415,68 @@ export async function generateSceneImageAsset(params: {
                 .slice(0, 3)
                 .map((reason) => reason.replace(/\s+/g, ' ').slice(0, 180))
                 .join('; ')}`;
-              if (attempt === 0) continue;
+              if (attempt < 2) continue;
             } else {
               failureReason = `Cloudflare returned an empty image response (${contentType || 'unknown content type'}).`;
               logImageProviderDiagnostic('cloudflare_empty_image_response', { model: primaryModel, attempt: attempt + 1 });
-              if (attempt === 0) continue;
+              if (attempt < 2) continue;
             }
-          } else if (cfRes.status === 429 || cfRes.status >= 500) {
-            if (attempt === 0) {
-              await new Promise((r) => setTimeout(r, 850));
-              continue;
+          } else if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 850));
+            continue;
+          } else if (attempt === 2) {
+            // SDXL is a last-resort fallback only after FLUX has failed all fresh-seed attempts.
+            // It receives the same two fresh-seed retries as the primary AI image provider.
+            for (let fallbackAttempt = 0; fallbackAttempt < 3; fallbackAttempt++) {
+              const fallbackRes = await fetch(
+                `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/stabilityai/stable-diffusion-xl-base-1.0`,
+                {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
+                  signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
+                  body: JSON.stringify({
+                    prompt: promptForAttempt,
+                    negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
+                    num_steps: 24,
+                    guidance: 7.5,
+                    width: aiDims.width,
+                    height: aiDims.height,
+                    seed: randomSeed + 100 + fallbackAttempt,
+                  }),
+                }
+              ).catch(() => null);
+              if (!fallbackRes?.ok) continue;
+              const fallbackType = (fallbackRes.headers.get('content-type') || '').toLowerCase();
+              let fallbackUri: string | null = null;
+              if (fallbackType.includes('application/json')) {
+                const data = await fallbackRes.json().catch(() => null);
+                const image = data?.result?.image;
+                if (typeof image === 'string' && image.length > 64) fallbackUri = `data:image/jpeg;base64,${image}`;
+              } else if (fallbackType.includes('image/')) {
+                const bytes = await fallbackRes.arrayBuffer();
+                if (bytes.byteLength > 256) fallbackUri = `data:${fallbackType.split(';')[0]};base64,${Buffer.from(bytes).toString('base64')}`;
+              }
+              if (!fallbackUri) continue;
+              const qa = await runQaGateOnRemoteOrDataVisual({
+                sourceUrl: fallbackUri,
+                targetAspectRatio: validRatio,
+                globalStyle: params.globalStyle,
+                storyBible: params.storyBible,
+                expectedScenePrompt: params.prompt,
+                narrationText: params.stockQuery || params.prompt,
+                runVisionCheck: true,
+              });
+              if (qa.passed) {
+                console.info(`[StoryFrame Visual QA] verdict=PASS provider=cloudflare-sdxl attempt=${fallbackAttempt + 1}`);
+                return {
+                  imageUrl: fallbackUri,
+                  providerUsed: 'cloudflare_workers_ai',
+                  modelUsed: '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+                  qaNotes: 'Passed visual and vision QA on SDXL fallback after FLUX errors.',
+                };
+              }
+              console.warn(`[StoryFrame Visual QA] verdict=REJECT provider=cloudflare-sdxl attempt=${fallbackAttempt + 1} reasons=${qa.reasons.join('; ')}`);
             }
-            throw new ProviderInvocationError(`Cloudflare Workers AI HTTP ${cfRes.status}`, {
-              statusCode: cfRes.status,
-              retryAfterMs: parseRetryAfterMs(cfRes.headers.get('retry-after')),
-              retryable: true,
-            });
           }
           break;
         }
@@ -1374,11 +1513,12 @@ export async function generateSceneImageAsset(params: {
             negativePrompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
             aspectRatio: validRatio,
             excludeSet,
+            seed: randomSeed + leoAttempt,
           });
           const leoUrl = candidate.imageUrl;
           if (!leoUrl) {
             failureReason = candidate.failureReason;
-            break;
+            continue;
           }
           const qa = await runQaGateOnRemoteOrDataVisual({
             sourceUrl: leoUrl,
@@ -1827,6 +1967,7 @@ export async function generateSceneVideoClip(params: {
   convertImagesToVideos?: boolean;
   globalStyle?: GlobalStyleBible | null;
   storyBible?: StoryBible | null;
+  mediaStrategy?: StoryBible['media_strategy'];
   stockQuery?: string;
 }): Promise<{
   videoUrl: string | null;
@@ -1839,6 +1980,15 @@ export async function generateSceneVideoClip(params: {
 }> {
   const start = Date.now();
   const cfg = getServerEnvConfig();
+  const requestedMediaStrategy = params.storyBible?.media_strategy || params.mediaStrategy;
+  const resolvedMediaStrategy = requestedMediaStrategy === 'ai_only' || requestedMediaStrategy === 'stock_only'
+    ? requestedMediaStrategy
+    : requestedMediaStrategy === 'stock_plus_ai'
+    ? 'stock_plus_ai'
+    : classifyPromptGenreAndMediaStrategy({
+        prompt: params.prompt,
+        visualStyle: params.globalStyle?.camera_style,
+      }).media_strategy;
   const validAspect = params.aspectRatio === '9:16' ? '9:16' : params.aspectRatio === '1:1' ? '1:1' : '16:9';
   const clampedSec = Math.max(4, Math.min(10, Math.round(params.durationSec || 5)));
   const sceneIdx = Math.max(0, params.sceneIndex ?? 0);
@@ -1852,45 +2002,46 @@ export async function generateSceneVideoClip(params: {
   let pendingEverypixelTaskId: string | null = null;
   let pendingVideoGenRunId: string | null = null;
 
-  const isStylizedStory = Boolean(
-    params.forceAiGeneration ||
+  const isStylizedStory = resolvedMediaStrategy === 'ai_only' || params.storyBible?.media_strategy === 'ai_only' || (
+    params.storyBible?.media_strategy !== 'stock_only' && Boolean(
+      params.forceAiGeneration ||
       params.storyBible?.is_stylized_fiction ||
       params.globalStyle?.is_stylized_fiction
+    )
   );
 
   // Explicit FFmpeg motion slot (used by Smart Budget Router, stylized fiction, or visual metaphor scenes to animate bespoke AI keyframes cleanly)
-  if (
-    params.preferredVideoProvider === 'ffmpeg_motion' ||
-    (isStylizedStory && params.preferredVideoProvider === 'pexels_video')
-  ) {
+  if (isStylizedStory || params.preferredVideoProvider === 'ffmpeg_motion') {
+    // AI-only projects animate the already-locked still provider's keyframes with FFmpeg.
+    // Never invoke a second generative video provider that could introduce a new visual medium.
     return {
       videoUrl: null,
       providerUsed: 'ffmpeg_motion_compiler',
       modelUsed: 'h264-zoompan-motion',
       latencyMs: Date.now() - start,
-      note: 'Smart Rotation assigned stylized AI keyframe + FFmpeg Ken Burns camera motion.',
+      note: 'AI-only project locked to its single still-image provider plus FFmpeg Ken Burns motion.',
     };
   }
 
-  const shouldTryVideoGen =
-    params.enableVideoGen === true ||
-    params.forceAiGeneration === true ||
-    (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false);
-  const shouldTryLeonardoMotion =
-    params.enableLeonardoMotion === true ||
-    params.forceAiGeneration === true ||
-    (params.preferredVideoProvider === 'leonardo_motion' && params.enableLeonardoMotion !== false);
+  const stockOnlyVideo = resolvedMediaStrategy === 'stock_only' || params.storyBible?.media_strategy === 'stock_only';
+  const shouldTryVideoGen = !stockOnlyVideo && (
+    params.enableVideoGen === true || params.forceAiGeneration === true ||
+    (params.preferredVideoProvider === 'videogen' && params.enableVideoGen !== false)
+  );
+  const shouldTryLeonardoMotion = !stockOnlyVideo && (
+    params.enableLeonardoMotion === true || params.forceAiGeneration === true ||
+    (params.preferredVideoProvider === 'leonardo_motion' && params.enableLeonardoMotion !== false)
+  );
   const excludeVideoProviders: string[] = [];
   if (!shouldTryVideoGen) excludeVideoProviders.push('videogen');
   if (!shouldTryLeonardoMotion) excludeVideoProviders.push('leonardo_motion');
-  if (params.enableEverypixelVideo === false && !params.forceAiGeneration) {
+  if (stockOnlyVideo || (params.enableEverypixelVideo === false && !params.forceAiGeneration)) {
     excludeVideoProviders.push('everypixel_video');
   }
   if (isStylizedStory) {
-    // Do not fall back to live-action Pexels B-roll for stylized fiction or visual metaphors
+    // Do not fall back to live-action Pexels B-roll for AI-only projects.
     excludeVideoProviders.push('pexels_video');
   }
-
   const tryPexelsVideo = async (queryText: string) => {
     if (isStylizedStory || !cfg.pexels.configured || !cfg.pexels.apiKey) return null;
     try {
@@ -2175,7 +2326,7 @@ export async function generateSceneVideoClip(params: {
         const apiKey = cfg.leonardo.apiKey.trim();
         const dims =
           validAspect === '9:16'
-            ? { width: 576, height: 1024 }
+            ? { width: 768, height: 1024 }
             : validAspect === '1:1'
             ? { width: 768, height: 768 }
             : { width: 1024, height: 576 };
@@ -2194,7 +2345,8 @@ export async function generateSceneVideoClip(params: {
             width: dims.width,
             height: dims.height,
             num_images: 1,
-            alchemy: false,
+            alchemy: true,
+            modelId: 'de7d3faf-762f-48e0-b3b7-9d0ac3a3fcf3',
           }),
         });
         if (createRes.status === 429 || createRes.status >= 500) {
@@ -2435,7 +2587,79 @@ export async function generateVoiceoverNarration(params: {
 
   const naturalPass = rewriteAndValidateNarrationNaturalness(params.text);
   const grammarPass = detectAndFixNarrationRepetitionAndGrammar(naturalPass.text);
-  const sanitizedText = grammarPass.text;
+  const narrationWordCount = grammarPass.text.split(/\s+/).filter(Boolean).length;
+  const runFinalCritic = narrationWordCount <= 135;
+  let criticText = finalizeNarrationForTts(
+    grammarPass.text,
+    Math.max(135, narrationWordCount)
+  );
+  let criticApplied = false;
+
+  // Final LLM critic: repair grammar and remove padding without adding facts or changing meaning.
+  if (runFinalCritic && cfg.ollama.configured && cfg.ollama.apiKey && criticText) {
+    try {
+      const critic = await fetch(`${cfg.ollama.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.ollama.apiKey}` },
+        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({
+          model: cfg.ollama.defaultModel,
+          messages: [
+            { role: 'system', content: 'You are a strict spoken-script copy editor. Return only the corrected narration. Fix grammar, fragments, truncation, redundant phrases, and abrupt generic calls to action. Remove trailing filler words such as today, daily, steadily, and for all. Do not add facts, characters, names, or claims. Preserve meaning and keep the result concise.' },
+            { role: 'user', content: `Polish this spoken narration, maximum 135 words: ${criticText}` },
+          ],
+          temperature: 0.1,
+          max_tokens: 420,
+        }),
+      });
+      if (critic.ok) {
+        const data = await critic.json();
+        const candidate = String(data?.choices?.[0]?.message?.content || '').trim();
+        if (candidate) {
+        criticText = finalizeNarrationForTts(candidate, 135);
+        criticApplied = true;
+      }
+      } else {
+        console.warn(`[StoryFrame Script Critic] HTTP ${critic.status}; deterministic cleanup retained.`);
+      }
+    } catch (error) {
+      console.warn('[StoryFrame Script Critic] unavailable; deterministic cleanup retained:', error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (runFinalCritic && !criticApplied && cfg.gemini.configured && cfg.gemini.apiKey && criticText) {
+    try {
+      const critic = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.gemini.apiKey.trim())}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            contents: [{ parts: [
+              { text: 'You are a strict spoken-script copy editor. Return only corrected narration. Fix grammar, fragments, truncation, redundancy, and abrupt generic calls to action. Remove trailing filler such as today, daily, steadily, and for all. Do not add facts, characters, names, or claims. Preserve meaning and keep the result concise. Maximum 135 words.' },
+              { text: criticText },
+            ] }],
+            generationConfig: { temperature: 0.1, maxOutputTokens: 420 },
+          }),
+        }
+      );
+      if (critic.ok) {
+        const data = await critic.json();
+        const candidate = String(data?.candidates?.[0]?.content?.parts?.map((part: { text?: string }) => part.text || '').join(' ') || '').trim();
+        if (candidate) {
+          criticText = finalizeNarrationForTts(candidate, 135);
+          criticApplied = true;
+          console.info('[StoryFrame Script Critic] Gemini Flash correction applied.');
+        }
+      } else {
+        console.warn(`[StoryFrame Script Critic] Gemini HTTP ${critic.status}; deterministic cleanup retained.`);
+      }
+    } catch (error) {
+      console.warn('[StoryFrame Script Critic] Gemini unavailable; deterministic cleanup retained:', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  const sanitizedText = criticText;
   if (!sanitizedText || naturalPass.wordCount === 0) {
     throw new Error(
       'TTS input rejected: narration contained only stage/music/SFX cues or empty text after sanitization.'

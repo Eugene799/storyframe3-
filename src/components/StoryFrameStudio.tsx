@@ -96,6 +96,7 @@ import {
   buildYouTubeReconnectBanner,
   countBlockedYouTubeJobs,
 } from '@/src/lib/publishing-requeue.ts';
+import { classifyPromptGenreAndMediaStrategy } from '@/src/lib/script-sanitizer-and-bible.ts';
 import {
   planSmartMixedVideoScenes,
   VIDEO_ROUTING_MODE_OPTIONS,
@@ -1655,8 +1656,17 @@ export default function StoryFrameStudio() {
     return providers.some((p) => p.id === id && p.configured);
   };
 
+  const previewMediaStrategy = classifyPromptGenreAndMediaStrategy({
+    prompt: createPrompt,
+    title: createTitle,
+    visualStyle: createStyle,
+  }).media_strategy;
   const smartMixPreview = planSmartMixedVideoScenes({
     sceneCount: estimatedSceneCount,
+    mediaStrategy: previewMediaStrategy,
+    prompt: createPrompt,
+    title: createTitle,
+    visualStyle: createStyle,
     budgetCapUsd: createBudgetCapUsd,
     qualityTier: createQuality,
     routingMode: createVideoRouting,
@@ -2972,9 +2982,10 @@ export default function StoryFrameStudio() {
                   Studio Keyframe & Reference Image Generator
                 </h1>
                 <p className="text-xs text-slate-400 mt-1">
-                  Synthesize character concepts, storyboard frames, and thumbnails for free via
-                  Cloudflare Workers AI (FLUX.1-schnell), with Leonardo AI fallback,
-                  stored directly in the R2 Asset Library. Stock video is used for motion footage.
+                  Generate character concepts, storyboard frames, and thumbnails with
+                  Cloudflare Workers AI (FLUX.1-schnell), with Leonardo AI as a fallback.
+                  QA-approved keyframes are saved to the R2 Asset Library; stock photography
+                  is not used.
                 </p>
               </div>
 
