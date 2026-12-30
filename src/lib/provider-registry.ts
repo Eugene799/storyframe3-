@@ -869,7 +869,6 @@ async function checkImageWithVisionModel(params: {
   try {
     const accountId = cfg.cloudflare.accountId.trim();
     const apiToken = cfg.cloudflare.apiToken.trim();
-    const imgBytes = Array.from(Buffer.from(m[1].replace(/\s+/g, ''), 'base64'));
     const res = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_VISION_QA_MODEL_ID}`,
       {
