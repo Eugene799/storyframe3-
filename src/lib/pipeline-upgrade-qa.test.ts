@@ -1412,13 +1412,11 @@ test('Cloudflare vision QA uses the supported Moondream query schema', () => {
   });
 
   assert.equal(CLOUDFLARE_VISION_QA_MODEL_ID, '@cf/moondream/moondream3.1-9B-A2B');
-  assert.deepEqual(request, {
-    task: 'query',
-    image: dataUri,
-    question: assert.match(request.question, /A lighthouse keeper stands on a stormy cliff/),
-    reasoning: false,
-    max_tokens: 192,
-  });
+  assert.equal(request.task, 'query');
+  assert.equal(request.image, dataUri);
+  assert.equal(request.reasoning, false);
+  assert.equal(request.max_tokens, 192);
+  assert.match(request.question, /A lighthouse keeper stands on a stormy cliff/);
   assert.match(request.question, /The keeper watches the storm/);
   assert.match(request.question, /duplicate the lighthouse keeper/);
   assert.equal(
