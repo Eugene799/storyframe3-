@@ -323,11 +323,30 @@ export function getProviderAuditReport(): ProviderStatus[] {
       name: 'ElevenLabs Neural Voice Studio',
       category: 'voice',
       configured: cfg.elevenlabs.configured,
-      status: cfg.elevenlabs.configured ? 'ACTIVE' : 'FALLBACK_READY',
+      status: cfg.elevenlabs.configured ? 'ACTIVE' : cfg.deepgram.configured ? 'FALLBACK_READY' : 'BLOCKED',
       envKeys: ['ELEVENLABS_API_KEY'],
       capabilities: ['Multilingual Narration', 'Character Voices', 'Per-Scene Timing Alignment'],
-      activeModelOrEndpoint: cfg.elevenlabs.configured ? 'eleven_multilingual_v2' : 'StoryFrame 24kHz DSP Fallback',
-      blockerReason: cfg.elevenlabs.configured ? undefined : 'ELEVENLABS_API_KEY not set; using StoryFrame 24kHz harmonic WAV fallback.',
+      activeModelOrEndpoint: cfg.elevenlabs.configured
+        ? 'eleven_multilingual_v2'
+        : cfg.deepgram.configured
+          ? 'Deepgram Aura-2 failover'
+          : 'No speech provider configured',
+      blockerReason: cfg.elevenlabs.configured
+        ? undefined
+        : cfg.deepgram.configured
+          ? 'ELEVENLABS_API_KEY not set; Deepgram Aura-2 is configured as spoken-audio failover.'
+          : 'ELEVENLABS_API_KEY and DEEPGRAM_API_KEY are both required for real spoken narration.',
+    },
+    {
+      id: 'deepgram_tts',
+      name: 'Deepgram Aura-2 Text-to-Speech',
+      category: 'voice',
+      configured: cfg.deepgram.configured,
+      status: cfg.deepgram.configured ? 'ACTIVE' : 'BLOCKED',
+      envKeys: ['DEEPGRAM_API_KEY'],
+      capabilities: ['Spoken Narration', 'English Aura-2 Voices', 'Automatic ElevenLabs Failover'],
+      activeModelOrEndpoint: cfg.deepgram.configured ? 'Aura-2 /v1/speak' : 'DEEPGRAM_API_KEY not configured',
+      blockerReason: cfg.deepgram.configured ? undefined : 'DEEPGRAM_API_KEY is required for Deepgram text-to-speech.',
     },
     {
       id: 'deepgram',

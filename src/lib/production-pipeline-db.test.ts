@@ -232,6 +232,17 @@ test('background worker drains a queued pipeline to completion', async () => {
   assert.equal(state.project.status, 'completed');
   assert.equal(state.project.progress, 100);
   assert.equal(state.failedStage, null);
+  const completedBrief = state.project.creativeBriefJson as {
+    globalStyle?: unknown;
+    sceneAudioCues?: Array<{ sceneNumber: number; audioCue: string }>;
+  };
+  assert.ok(completedBrief.globalStyle);
+  assert.ok(Array.isArray(completedBrief.sceneAudioCues));
+  assert.ok(
+    completedBrief.sceneAudioCues.every(
+      (cue) => Number.isInteger(cue.sceneNumber) && typeof cue.audioCue === 'string'
+    )
+  );
   assert.deepEqual(
     state.stages.map((stage) => stage.stage),
     [...pipeline.PIPELINE_STAGE_ORDER]
@@ -239,7 +250,7 @@ test('background worker drains a queued pipeline to completion', async () => {
   assert.ok(state.stages.every((stage) => stage.status === 'completed'));
 });
 
-test('background worker completes a legacy project with no saved pipeline input and backfills it', async () => {
+test('background worker backfills legacy input and fails closed when no live visual provider is configured', async () => {
   const queued = await pipeline.queueProductionPipeline(
     baseInput({ title: 'Legacy Project Without Pipeline Input' })
   );
@@ -251,15 +262,23 @@ test('background worker completes a legacy project with no saved pipeline input 
     .where(eq(schema.projects.id, queued.project.id));
 
   const { summary, logs } = await runWorkerForQueuedStages(pipeline.PIPELINE_STAGE_ORDER.length);
-  assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length, logs.join('\n'));
+  assert.equal(summary.processedStages, 5, logs.join('\n'));
+  assert.ok(
+    logs.some((line) => line.includes('No scene-relevant image provider succeeded')),
+    logs.join('\n')
+  );
 
   const state = await pipeline.getProductionPipelineState({
     projectId: queued.project.id,
     userUid: TEST_UID,
   });
-  assert.equal(state.project.status, 'completed');
-  assert.equal(state.failedStage, null);
-  assert.ok(state.stages.every((stage) => stage.status === 'completed'));
+  assert.equal(state.project.status, 'failed');
+  assert.equal(state.failedStage, 'asset_generation');
+  assert.ok(
+    state.stages.some(
+      (stage) => stage.stage === 'asset_generation' && stage.status === 'failed'
+    )
+  );
 
   const [projectRow] = await db
     .select()
@@ -282,6 +301,8 @@ test('background worker completes a legacy project with no saved pipeline input 
     qualityTier: 'fast_preview',
     targetPlatform: 'YouTube',
     voiceName: 'Kore',
+    visualPacing: 'MEDIUM',
+    sceneMotionMode: 'hybrid_hero',
     generateLiveAssets: true,
   });
 });
@@ -936,7 +957,7 @@ test('stage failure marks job and project failed, refunds queued credits once, a
     .update(schema.scenes)
     .set({
       imageUrl: '/assets/images/scene_fixed.jpg',
-      captionCuesJson: [{ index: 1, text: 'Fixed caption', startSec: 0, endSec: 1 }],
+      captionCuesJson: [{ index: 1, text: firstScene.narrationText, startSec: 0, endSec: 1 }],
     })
     .where(eq(schema.scenes.id, firstScene.id));
   const retriedSuccess = await pipeline.retryProductionStage({
@@ -1133,7 +1154,7 @@ test('quality gate fails quality_assurance and blocks rendering and publishing u
     .update(schema.scenes)
     .set({
       imageUrl: '/assets/images/scene_fixed.jpg',
-      captionCuesJson: [{ index: 1, text: 'Fixed caption', startSec: 0, endSec: 1 }],
+      captionCuesJson: [{ index: 1, text: firstScene.narrationText, startSec: 0, endSec: 1 }],
     })
     .where(eq(schema.scenes.id, firstScene.id));
 

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -557,6 +558,99 @@ export class CloudflareR2StorageAdapter {
       publicUrl: uploadedToR2 ? signed.publicUrl : null,
       storageProvider: uploadedToR2 ? 'cloudflare_r2' : 'local_signed',
       sizeBytes: bufferBody.byteLength,
+      etag,
+    };
+  }
+
+  public async putFileObject(params: {
+    objectKey: string;
+    filePath: string;
+    sizeBytes: number;
+    contentType?: string;
+    metadata?: Record<string, string>;
+    expiresInSec?: number;
+  }): Promise<R2PutObjectResult> {
+    const objectKey = normalizeAndValidateObjectKey(params.objectKey, {
+      allowStripLeadingSlash: true,
+    });
+    const contentType = params.contentType || inferMimeTypeFromKey(objectKey);
+    const fileStat = await fs.stat(params.filePath);
+    if (!fileStat.isFile() || !Number.isSafeInteger(params.sizeBytes) ||
+        params.sizeBytes <= 0 || fileStat.size !== params.sizeBytes) {
+      throw new R2StorageError('Temporary media file size did not match the verified download size.', 'R2_FILE_SIZE_MISMATCH', 400);
+    }
+
+    const bucketName = this.getBucketName();
+    const isProductionVideo = process.env.NODE_ENV === 'production' && contentType.startsWith('video/');
+    const r2 = this.getOrCreateS3Client();
+    let uploadedToR2 = false;
+    let etag: string | undefined;
+
+    if (r2) {
+      const body = createReadStream(params.filePath);
+      try {
+        const result = (await r2.client.send(new PutObjectCommand({
+          Bucket: bucketName,
+          Key: objectKey,
+          Body: body,
+          ContentLength: fileStat.size,
+          ContentType: contentType,
+          ...(params.metadata ? { Metadata: params.metadata } : {}),
+        }))) as { ETag?: string } | undefined;
+        uploadedToR2 = true;
+        etag = result?.ETag;
+      } catch (error) {
+        body.destroy();
+        if (isProductionVideo) {
+          throw new R2StorageError(
+            `Cloudflare R2 file upload failed: ${error instanceof Error ? error.message : String(error)}`,
+            'R2_PUT_FAILED',
+            502
+          );
+        }
+        console.warn('Cloudflare R2 file upload warning (falling back to confined local vault):', error);
+      }
+    } else if (isProductionVideo) {
+      throw new R2StorageError(
+        'Durable video storage is unavailable: configure Cloudflare R2 before rendering.',
+        'R2_VIDEO_STORAGE_REQUIRED',
+        503
+      );
+    }
+
+    if (!uploadedToR2) {
+      const targetPath = resolveConfinedVaultPath(objectKey, this.vaultRoot);
+      await fs.mkdir(path.dirname(targetPath), { recursive: true });
+      await fs.copyFile(params.filePath, targetPath);
+    }
+
+    if (isProductionVideo) {
+      const verified = await this.headObject(objectKey);
+      if (!verified.exists || verified.source !== 'cloudflare_r2' || verified.sizeBytes !== fileStat.size) {
+        throw new R2StorageError(
+          'Cloudflare R2 video file upload could not be verified after storage.',
+          'R2_VIDEO_UPLOAD_VERIFY_FAILED',
+          502
+        );
+      }
+    }
+
+    const signed = await this.generateSignedUrl({
+      objectKey,
+      operation: 'get',
+      contentType,
+      expiresInSec: params.expiresInSec ?? (contentType.startsWith('video/') ? R2_MAX_SIGNED_TTL_SEC : undefined),
+      forceLocalSigned: !uploadedToR2,
+    });
+
+    return {
+      uploadedToR2,
+      bucketName,
+      objectKey,
+      signedUrl: signed.signedUrl,
+      publicUrl: uploadedToR2 ? signed.publicUrl : null,
+      storageProvider: uploadedToR2 ? 'cloudflare_r2' : 'local_signed',
+      sizeBytes: fileStat.size,
       etag,
     };
   }

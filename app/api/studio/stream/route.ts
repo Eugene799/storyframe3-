@@ -3,13 +3,13 @@ import { and, eq, inArray, lte } from 'drizzle-orm';
 import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
-import { profiles, renderJobs, publishingJobs } from '@/src/db/schema.ts';
+import { assets, profiles, renderJobs, publishingJobs } from '@/src/db/schema.ts';
 import { getStudioBootstrapData } from '@/src/lib/studio-repository.ts';
 import { getProviderAuditReport } from '@/src/lib/env-config.ts';
 import { pollJson2VideoRenderStatus } from '@/src/lib/invideo-upgrade-suite.ts';
 import { pollVideoGenWorkflowRun } from '@/src/lib/provider-registry.ts';
 import { dispatchDueScheduledPublishingJobs } from '@/src/lib/auto-publisher.ts';
-import { uploadMediaBufferToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
+import { downloadAndStoreExternalVideoToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
 import { computeStudioStateFingerprint } from '@/src/lib/studio-realtime.ts';
 
 export const dynamic = 'force-dynamic';
@@ -17,6 +17,60 @@ export const runtime = 'nodejs';
 
 const STREAM_POLL_INTERVAL_MS = 4000;
 const STREAM_MAX_DURATION_MS = 55_000;
+
+async function finalizeBackgroundRenderJob(params: {
+  job: typeof renderJobs.$inferSelect;
+  userUid: string;
+  objectKey: string;
+  signedUrl: string;
+  sizeBytes: number;
+  provider: 'videogen' | 'json2video';
+  promptUsed: string;
+}): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [completed] = await tx
+      .update(renderJobs)
+      .set({
+        status: 'completed',
+        progress: 100,
+        outputUrl: params.signedUrl,
+        r2ObjectKey: params.objectKey,
+        fileSizeBytes: params.sizeBytes,
+        videoCodec: params.provider === 'videogen' ? 'h264/aac (videogen)' : 'h264/aac (json2video)',
+        updatedAt: new Date(),
+      })
+      .where(and(
+        eq(renderJobs.id, params.job.id),
+        inArray(renderJobs.status, ['queued', 'processing', 'rendering'])
+      ))
+      .returning({ id: renderJobs.id });
+    if (!completed) return;
+
+    const [existingAsset] = await tx
+      .select({ id: assets.id })
+      .from(assets)
+      .where(and(eq(assets.userUid, params.userUid), eq(assets.objectKey, params.objectKey)))
+      .limit(1);
+    if (!existingAsset) {
+      await tx.insert(assets).values({
+        userUid: params.userUid,
+        projectId: params.job.projectId,
+        title: params.provider === 'videogen' ? 'VideoGen Background Render' : 'JSON2Video Background Render',
+        assetType: 'video',
+        storageProvider: 'cloudflare_r2',
+        objectKey: params.objectKey,
+        mediaUrl: params.signedUrl,
+        mimeType: 'video/mp4',
+        aspectRatio: params.job.aspectRatio || '16:9',
+        durationSec: params.job.durationSec,
+        sizeBytes: params.sizeBytes,
+        promptUsed: params.promptUsed,
+        providerName: params.provider,
+      });
+    }
+  });
+}
+
 
 async function syncPendingRealtimeJobsForUser(userUid: string): Promise<void> {
   // 1. Poll any in-flight JSON2Video cloud render jobs and ingest completed MP4 into R2
@@ -42,86 +96,103 @@ async function syncPendingRealtimeJobsForUser(userUid: string): Promise<void> {
     try {
       if (job.externalRenderId.startsWith('vg_run_')) {
         const vgStatus = await pollVideoGenWorkflowRun(job.externalRenderId);
-        if (vgStatus.status === 'succeeded' && vgStatus.downloadUrl) {
-          const safeCheck = validateSafeExternalUrl(vgStatus.downloadUrl);
-          if (safeCheck.valid) {
-            const dlRes = await fetch(vgStatus.downloadUrl, { signal: AbortSignal.timeout(15000) });
-            if (dlRes.ok) {
-              const arrBuf = await dlRes.arrayBuffer();
-              if (arrBuf.byteLength > 1024) {
-                const cloudKey = `renders/${userUid}/project_${job.projectId}_videogen_${job.id}.mp4`;
-                const uploaded = await uploadMediaBufferToR2({
-                  objectKey: cloudKey,
-                  body: Buffer.from(arrBuf),
-                  contentType: 'video/mp4',
-                });
-                await db
-                  .update(renderJobs)
-                  .set({
-                    status: 'completed',
-                    progress: 100,
-                    outputUrl: uploaded.signedUrl,
-                    r2ObjectKey: cloudKey,
-                    fileSizeBytes: arrBuf.byteLength,
-                    videoCodec: 'h264/aac (videogen)',
-                    updatedAt: new Date(),
-                  })
-                  .where(eq(renderJobs.id, job.id));
-              }
-            }
+        if (vgStatus.status === 'succeeded') {
+          if (!vgStatus.downloadUrl) {
+            await db.update(renderJobs)
+              .set({ status: 'failed', errorInfo: 'VideoGen completed without a downloadable MP4.', updatedAt: new Date() })
+              .where(and(eq(renderJobs.id, job.id), inArray(renderJobs.status, ['queued', 'processing', 'rendering'])));
+            continue;
           }
+          const safeCheck = validateSafeExternalUrl(vgStatus.downloadUrl);
+          if (!safeCheck.valid) {
+            await db.update(renderJobs)
+              .set({ status: 'failed', errorInfo: 'VideoGen download URL failed external URL safety validation.', updatedAt: new Date() })
+              .where(and(eq(renderJobs.id, job.id), inArray(renderJobs.status, ['queued', 'processing', 'rendering'])));
+            continue;
+          }
+          const cloudKey = `renders/${userUid}/project_${job.projectId}_videogen_${job.id}.mp4`;
+          const uploaded = await downloadAndStoreExternalVideoToR2({
+            sourceUrl: vgStatus.downloadUrl,
+            objectKey: cloudKey,
+          });
+          if (!uploaded.uploadedToR2 || uploaded.storageProvider !== 'cloudflare_r2') {
+            throw new Error('VideoGen background MP4 was not durably persisted and verified in Cloudflare R2.');
+          }
+          await finalizeBackgroundRenderJob({
+            job,
+            userUid,
+            objectKey: cloudKey,
+            signedUrl: uploaded.signedUrl,
+            sizeBytes: uploaded.sizeBytes,
+            provider: 'videogen',
+            promptUsed: `VideoGen workflow ${job.externalRenderId}`,
+          });
         } else if (vgStatus.status === 'failed') {
-          await db
-            .update(renderJobs)
-            .set({
-              status: 'failed',
-              updatedAt: new Date(),
-            })
-            .where(eq(renderJobs.id, job.id));
+          await db.update(renderJobs)
+            .set({ status: 'failed', errorInfo: vgStatus.error || 'VideoGen workflow failed.', updatedAt: new Date() })
+            .where(and(eq(renderJobs.id, job.id), inArray(renderJobs.status, ['queued', 'processing', 'rendering'])));
         }
         continue;
       }
 
       const cloudStatus = await pollJson2VideoRenderStatus(job.externalRenderId);
-      if (cloudStatus.status === 'done' && cloudStatus.videoUrl) {
-        const safeCheck = validateSafeExternalUrl(cloudStatus.videoUrl);
-        if (safeCheck.valid) {
-          const dlRes = await fetch(cloudStatus.videoUrl, { signal: AbortSignal.timeout(12000) });
-          if (dlRes.ok) {
-            const arrBuf = await dlRes.arrayBuffer();
-            if (arrBuf.byteLength > 1024) {
-              const cloudKey = `renders/${userUid}/project_${job.projectId}_json2video_${job.id}.mp4`;
-              const uploaded = await uploadMediaBufferToR2({
-                objectKey: cloudKey,
-                body: Buffer.from(arrBuf),
-                contentType: 'video/mp4',
-              });
-              await db
-                .update(renderJobs)
-                .set({
-                  status: 'completed',
-                  progress: 100,
-                  outputUrl: uploaded.signedUrl,
-                  r2ObjectKey: cloudKey,
-                  fileSizeBytes: arrBuf.byteLength,
-                  videoCodec: 'h264/aac (json2video)',
-                  updatedAt: new Date(),
-                })
-                .where(eq(renderJobs.id, job.id));
-            }
-          }
+      if (cloudStatus.status === 'done') {
+        if (!cloudStatus.videoUrl) {
+          await db.update(renderJobs)
+            .set({ status: 'failed', errorInfo: 'JSON2Video completed without a downloadable MP4.', updatedAt: new Date() })
+            .where(and(eq(renderJobs.id, job.id), inArray(renderJobs.status, ['queued', 'processing', 'rendering'])));
+          continue;
         }
+        const safeCheck = validateSafeExternalUrl(cloudStatus.videoUrl);
+        if (!safeCheck.valid) {
+          await db.update(renderJobs)
+            .set({ status: 'failed', errorInfo: 'JSON2Video download URL failed external URL safety validation.', updatedAt: new Date() })
+            .where(and(eq(renderJobs.id, job.id), inArray(renderJobs.status, ['queued', 'processing', 'rendering'])));
+          continue;
+        }
+        const cloudKey = `renders/${userUid}/project_${job.projectId}_json2video_${job.id}.mp4`;
+        const uploaded = await downloadAndStoreExternalVideoToR2({
+          sourceUrl: cloudStatus.videoUrl,
+          objectKey: cloudKey,
+          timeoutMs: 12000,
+        });
+        if (!uploaded.uploadedToR2 || uploaded.storageProvider !== 'cloudflare_r2') {
+          throw new Error('JSON2Video background MP4 was not durably persisted and verified in Cloudflare R2.');
+        }
+        await finalizeBackgroundRenderJob({
+          job,
+          userUid,
+          objectKey: cloudKey,
+          signedUrl: uploaded.signedUrl,
+          sizeBytes: uploaded.sizeBytes,
+          provider: 'json2video',
+          promptUsed: `JSON2Video render ${job.externalRenderId}`,
+        });
       } else if (cloudStatus.status === 'error') {
-        await db
-          .update(renderJobs)
-          .set({
-            status: 'failed',
-            updatedAt: new Date(),
-          })
-          .where(eq(renderJobs.id, job.id));
+        await db.update(renderJobs)
+          .set({ status: 'failed', errorInfo: 'JSON2Video render failed.', updatedAt: new Date() })
+          .where(and(eq(renderJobs.id, job.id), inArray(renderJobs.status, ['queued', 'processing', 'rendering'])));
       }
-    } catch {
-      // Non-fatal: retry on next stream cycle
+    } catch (error) {
+      // Preserve retryability, but surface a safe diagnostic instead of silently
+      // leaving a background render pending with no explanation.
+      const rawMessage = error instanceof Error ? error.message : String(error ?? 'Unknown error');
+      const safeMessage = rawMessage
+        .replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted URL]')
+        .replace(/(?:Bearer|Token)\s+[^\s,;]+/gi, '[redacted credential]')
+        .slice(0, 500);
+      await db.update(renderJobs)
+        .set({
+          errorInfo: `Background render sync will retry: ${safeMessage}`,
+          updatedAt: new Date(),
+        })
+        .where(and(
+          eq(renderJobs.id, job.id),
+          inArray(renderJobs.status, ['queued', 'processing', 'rendering'])
+        ))
+        .catch(() => {
+          // Preserve the original non-fatal behavior if the diagnostic update fails.
+        });
     }
   }
 

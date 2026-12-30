@@ -91,7 +91,7 @@ async function seedPublishableProject() {
     durationSec: 6,
     imageUrl: '/assets/images/scene_publish_flow.jpg',
     captionCuesJson: [
-      { index: 1, text: 'Schedule each platform in order.', startSec: 0, endSec: 3 },
+      { index: 1, text: 'The worker posts each platform at its scheduled time.', startSec: 0, endSec: 3 },
     ],
   });
 

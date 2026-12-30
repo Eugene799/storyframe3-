@@ -1,11 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   AUTOPILOT_STAGE_DEFINITIONS,
   analyzePromptReadiness,
   buildAutopilotProductionSpec,
   deriveAutopilotTitle,
 } from './autopilot-engine.ts';
+
+test('Autopilot uses the checkpointed production pipeline instead of the legacy engine', () => {
+  const routeSource = readFileSync(
+    fileURLToPath(new URL('../../app/api/studio/autopilot/route.ts', import.meta.url)),
+    'utf8'
+  );
+  const servicesSource = readFileSync(
+    fileURLToPath(new URL('./autopilot-route-services.ts', import.meta.url)),
+    'utf8'
+  );
+  assert.match(routeSource, /from ['"]@\/src\/lib\/autopilot-route-services\.ts['"]/);
+  assert.match(servicesSource, /from ['"]\.\/production-pipeline\.ts['"]/);
+  assert.doesNotMatch(`${routeSource}\n${servicesSource}`, /multi-agent-engine/);
+});
 
 test('AUTOPILOT_STAGE_DEFINITIONS covers all 6 zero-intervention stages in strict order', () => {
   assert.equal(AUTOPILOT_STAGE_DEFINITIONS.length, 6);

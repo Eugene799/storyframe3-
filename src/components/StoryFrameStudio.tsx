@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { signInWithPopup, signOut, onIdTokenChanged } from 'firebase/auth';
@@ -201,23 +201,25 @@ function readStudioTabFromUrl(): StudioTab {
 
 export default function StoryFrameStudio() {
   const [activeTab, setActiveTab] = useState<StudioTab>(readStudioTabFromUrl);
-  const handlingBrowserNavigation = useRef(false);
   useEffect(() => {
-    const syncFromBrowserHistory = () => {
-      handlingBrowserNavigation.current = true;
-      setActiveTab(readStudioTabFromUrl());
-    };
+    const syncFromBrowserHistory = () => setActiveTab(readStudioTabFromUrl());
     window.addEventListener('popstate', syncFromBrowserHistory);
     return () => window.removeEventListener('popstate', syncFromBrowserHistory);
   }, []);
 
   useEffect(() => {
-    if (handlingBrowserNavigation.current) {
-      handlingBrowserNavigation.current = false;
+    const url = new URL(window.location.href);
+    const urlTab = url.searchParams.get('tab');
+    const normalizedUrlTab = STUDIO_TABS.includes(urlTab as StudioTab)
+      ? (urlTab as StudioTab)
+      : 'dashboard';
+    if (normalizedUrlTab === activeTab) {
+      if (urlTab !== activeTab && urlTab !== null) {
+        url.searchParams.set('tab', activeTab);
+        window.history.replaceState({ studioTab: activeTab }, '', url);
+      }
       return;
     }
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('tab') === activeTab) return;
     url.searchParams.set('tab', activeTab);
     window.history.pushState({ studioTab: activeTab }, '', url);
   }, [activeTab]);
@@ -455,6 +457,7 @@ export default function StoryFrameStudio() {
   } | null>(null);
   const [isLoadingQualityGate, setIsLoadingQualityGate] = useState(false);
   const [qualityGateLoadError, setQualityGateLoadError] = useState<string | null>(null);
+  const [qualityGateRefreshVersion, setQualityGateRefreshVersion] = useState(0);
   const [repairingCaptionSceneId, setRepairingCaptionSceneId] = useState<number | null>(null);
 
   // Image Generator Form State
@@ -936,7 +939,7 @@ export default function StoryFrameStudio() {
     return () => {
       cancelled = true;
     };
-  }, [qualityGateProjectId, activeProjectGateSignature, idToken]);
+  }, [qualityGateProjectId, activeProjectGateSignature, qualityGateRefreshVersion, idToken]);
   const activeProjectGenerationJobs = generationJobs
     .filter((job) => job.projectId === activeProject?.id)
     .sort((a, b) => a.id - b.id);
@@ -1486,6 +1489,7 @@ export default function StoryFrameStudio() {
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.creditsRefunded) await fetchStudioWorkspace(idToken);
         setActionBanner({ type: 'error', message: data.error || 'Voice generation failed' });
       } else {
         setLatestGeneratedAudioUrl(data.audioDataUrl);
@@ -3558,7 +3562,7 @@ export default function StoryFrameStudio() {
                 project={activeProject}
                 scenes={activeProjectScenes}
                 onUpdateScene={async (sceneId, updates) => {
-                  await fetch('/api/scenes', {
+                  const res = await fetch('/api/scenes', {
                     method: 'PATCH',
                     headers: {
                       'Content-Type': 'application/json',
@@ -3570,7 +3574,12 @@ export default function StoryFrameStudio() {
                       ...updates,
                     }),
                   });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) {
+                    throw new Error(data.error || `Scene update failed (${res.status}).`);
+                  }
                   await fetchStudioWorkspace(idToken);
+                  setQualityGateRefreshVersion((version) => version + 1);
                 }}
                 onSplitScene={async (sceneId) => {
                   await fetch('/api/scenes', {
@@ -4025,11 +4034,13 @@ export default function StoryFrameStudio() {
                                         sceneId: scene.id,
                                         narrationText: scene.narrationText,
                                         durationSec: scene.durationSec,
+                                        trimEndSec: scene.trimEndSec ?? scene.durationSec,
                                       }),
                                     });
                                     const data = await res.json().catch(() => ({}));
                                     if (!res.ok) throw new Error(data.error || 'Caption repair failed.');
                                     await fetchStudioWorkspace(idToken);
+                                    setQualityGateRefreshVersion((version) => version + 1);
                                     setActionBanner({
                                       type: 'success',
                                       message: `Rebuilt captions for Scene #${scene.sceneNumber} from its saved narration.`,

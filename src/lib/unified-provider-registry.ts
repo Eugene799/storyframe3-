@@ -504,6 +504,36 @@ export const UNIFIED_PROVIDER_SPECS: UnifiedProviderSpec[] = [
     isConfigured: (cfg) => Boolean(cfg.elevenlabs.configured && cfg.elevenlabs.apiKey),
   },
   {
+    id: 'deepgram_tts',
+    name: 'Deepgram Aura-2 Text-to-Speech',
+    capability: 'voice',
+    priority: 20,
+    isFallbackProvider: false,
+    envKeys: ['DEEPGRAM_API_KEY'],
+    models: [
+      { id: 'aura-2-thalia-en', label: 'Aura-2 Thalia (English)', isDefault: true, maxPromptChars: 10000 },
+      { id: 'aura-2-orion-en', label: 'Aura-2 Orion (English)', maxPromptChars: 10000 },
+    ],
+    supportedAspectRatios: DEFAULT_ASPECTS,
+    maxDurationSec: 300,
+    maxInputChars: 10000,
+    estimatedCostPerUnitUsd: 0.008,
+    qualityRank: 92,
+    latencyTier: 'fast',
+    qualityLabel: 'Neural text-to-speech',
+    tradeoffNote: 'Deepgram Aura-2 spoken narration as automatic failover when ElevenLabs is unavailable.',
+    limits: {
+      rpmLimit: 60,
+      dailyLimit: 4000,
+      maxConcurrency: 4,
+      timeoutMs: 25000,
+      cooldownOn429Ms: 12000,
+      circuitFailureThreshold: 3,
+      circuitCooldownMs: 30000,
+    },
+    isConfigured: (cfg) => Boolean(cfg.deepgram.configured && cfg.deepgram.apiKey),
+  },
+  {
     id: 'storyframe_dsp_fallback',
     name: 'StoryFrame 24kHz DSP Voice Synthesizer',
     capability: 'voice',
@@ -1228,9 +1258,11 @@ export class UnifiedProviderRegistry {
           isFallback: candidate.spec.isFallbackProvider,
         });
 
-        if (isProvErr && !err.retryable) {
-          throw err;
-        }
+        // A provider-specific 4xx is a terminal failure for that provider, not
+        // for the capability. Continue to the next configured provider so a bad
+        // Deepgram request, for example, cannot prevent the local voice fallback.
+        // Retryable errors are also allowed to fall through after this attempt;
+        // the next candidate is an independent provider, not a retry of this one.
       }
     }
 

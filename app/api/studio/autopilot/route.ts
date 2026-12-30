@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/src/db/index.ts';
 import {
   assets,
@@ -13,7 +13,10 @@ import {
   toApiErrorResponse,
   verifyBearerToken,
 } from '@/src/lib/firebase-admin.ts';
-import { ensureDirectorProfileAndSeed } from '@/src/lib/studio-repository.ts';
+import {
+  ensureDirectorProfileAndSeed,
+  refreshStoredSceneVideoClipUrls,
+} from '@/src/lib/studio-repository.ts';
 import { enforceRateLimit, withUserConcurrencyLock } from '@/src/lib/rate-limit.ts';
 import {
   checkAndDeductCredits,
@@ -24,10 +27,8 @@ import {
   type AutopilotOverrides,
   type AutopilotStageId,
 } from '@/src/lib/autopilot-engine.ts';
-import { executeMultiAgentProductionPipeline } from '@/src/lib/multi-agent-engine.ts';
-import { compileRealMp4MasterFromScenes } from '@/src/lib/media-compiler.ts';
-import { uploadMediaBufferToR2, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
-import { executeAutoPublishPipeline } from '@/src/lib/auto-publisher.ts';
+import { autopilotRouteServices } from '@/src/lib/autopilot-route-services.ts';
+import { validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
 import { ALL_VIRAL_PLATFORMS, cuesToSrt } from '@/src/lib/viral-metadata.ts';
 import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
 import { linkDiscoverIdeaToProject } from '@/src/lib/discover-repository.ts';
@@ -272,7 +273,7 @@ export async function POST(req: NextRequest) {
           detail: `Synthesizing ${spec.sceneCount} scenes (keyframes, motion video mix, and 24kHz narration)...`,
         });
 
-        const pipelineResult = await executeMultiAgentProductionPipeline({
+        const pipelineResult = await autopilotRouteServices.runProductionPipeline({
           userUid: decodedUid,
           title: spec.title,
           prompt: spec.prompt,
@@ -340,15 +341,20 @@ export async function POST(req: NextRequest) {
           .select()
           .from(scenes)
           .where(eq(scenes.projectId, createdProjectId));
-        const sortedScenes = [...projectScenes].sort(
+        const renewedProjectScenes = await refreshStoredSceneVideoClipUrls(
+          decodedUid,
+          projectScenes
+        );
+        const sortedScenes = [...renewedProjectScenes].sort(
           (a, b) => a.sceneNumber - b.sceneNumber
         );
 
         const cueByScene = new Map<number, string>(
-          (pipelineResult.sceneAudioCues || []).map((c) => [c.sceneNumber, c.audioCue])
+          pipelineResult.sceneAudioCues.map((cue) => [cue.sceneNumber, cue.audioCue])
         );
 
-        const compiled = await compileRealMp4MasterFromScenes({
+        const compiled = await autopilotRouteServices.compileMaster({
+          outputMode: 'file',
           scenes: sortedScenes.map((s) => ({
             sceneNumber: s.sceneNumber,
             title: s.title,
@@ -391,39 +397,71 @@ export async function POST(req: NextRequest) {
         });
 
         const r2ObjectKey = `projects/${createdProjectId}/exports/autopilot_${Date.now()}.mp4`;
-        const r2Upload = await uploadMediaBufferToR2({
-          objectKey: r2ObjectKey,
-          body: compiled.mp4Buffer,
-          contentType: 'video/mp4',
-        }).catch((uploadError: unknown) => {
-          logStage4Failure({
-            kind: 'upload',
-            error: uploadError,
-            userUid: decodedUid,
-            projectId: createdProjectId,
-            sceneCount: sortedScenes.length,
-          });
-          throw uploadError;
-        });
+        const r2Upload = await (async () => {
+          try {
+            return await autopilotRouteServices.uploadMaster({
+              objectKey: r2ObjectKey,
+              filePath: compiled.mp4FilePath,
+              sizeBytes: compiled.fileSizeBytes,
+              contentType: 'video/mp4',
+            }).catch((uploadError: unknown) => {
+              logStage4Failure({
+                kind: 'upload',
+                error: uploadError,
+                userUid: decodedUid,
+                projectId: createdProjectId,
+                sceneCount: sortedScenes.length,
+              });
+              throw uploadError;
+            });
+          } finally {
+            await compiled.cleanup();
+          }
+        })();
 
-        const [renderJob] = await db
-          .insert(renderJobs)
-          .values({
-            userUid: decodedUid,
-            projectId: createdProjectId,
-            renderProvider: 'ffmpeg_h264_master_compiler',
-            resolution: `${compiled.width}x${compiled.height}`,
-            aspectRatio: spec.aspectRatio,
-            format: 'mp4',
-            status: 'completed',
-            progress: 100,
-            outputUrl: r2Upload.signedUrl,
-            r2ObjectKey,
-            durationSec: compiled.durationSec,
-            fileSizeBytes: compiled.fileSizeBytes,
-            videoCodec: `${compiled.videoCodec}/${compiled.audioCodec}`,
-          })
-          .returning();
+        const [scheduledRenderJob] = await db
+          .select()
+          .from(renderJobs)
+          .where(
+            and(
+              eq(renderJobs.projectId, createdProjectId),
+              eq(renderJobs.userUid, decodedUid)
+            )
+          )
+          .orderBy(desc(renderJobs.id))
+          .limit(1);
+        const renderJobValues = {
+          renderProvider: 'ffmpeg_h264_master_compiler',
+          resolution: `${compiled.width}x${compiled.height}`,
+          aspectRatio: spec.aspectRatio,
+          format: 'mp4',
+          status: 'completed' as const,
+          progress: 100,
+          outputUrl: r2Upload.signedUrl,
+          r2ObjectKey,
+          durationSec: compiled.durationSec,
+          fileSizeBytes: compiled.fileSizeBytes,
+          videoCodec: `${compiled.videoCodec}/${compiled.audioCodec}`,
+        };
+        const [renderJob] = scheduledRenderJob
+          ? await db
+              .update(renderJobs)
+              .set(renderJobValues)
+              .where(
+                and(
+                  eq(renderJobs.id, scheduledRenderJob.id),
+                  eq(renderJobs.userUid, decodedUid)
+                )
+              )
+              .returning()
+          : await db
+              .insert(renderJobs)
+              .values({
+                userUid: decodedUid,
+                projectId: createdProjectId,
+                ...renderJobValues,
+              })
+              .returning();
 
         await db.insert(assets).values({
           userUid: decodedUid,
@@ -480,7 +518,7 @@ export async function POST(req: NextRequest) {
           detail: 'Synthesizing 8-pattern curiosity titles, platform descriptions, and .SRT subtitles...',
         });
 
-        const autoPub = await executeAutoPublishPipeline({
+        const autoPub = await autopilotRouteServices.publish({
           projectId: createdProjectId,
           userUid: decodedUid,
           videoUrl: r2Upload.signedUrl,
