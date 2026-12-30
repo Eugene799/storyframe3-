@@ -1,64 +1,60 @@
-# StoryFrame Cloudflare FFmpeg renderer proof of concept
+# StoryFrame Cloudflare FFmpeg renderer
 
-This is a deployed, isolated master-render proof of concept. It is **not connected to the production render route** and does not change StoryFrame credits, project records, or production Render routing.
+The Cloudflare master renderer is deployed and has passed a live two-scene Queue -> Durable Object -> Container -> FFmpeg -> R2 smoke test. The StoryFrame Render API now contains an authenticated, server-side, **disabled-by-default** dispatch/finalization path. Production requests continue to use the existing Render compiler unless the explicit server feature flag and all storage/auth prerequisites are configured.
 
-## What is implemented
+## Renderer architecture
 
-- Timestamped HMAC signatures protect the Worker enqueue and status endpoints. The signature covers method, path/query, timestamp, and the SHA-256 digest of the exact request body.
+- Timestamped HMAC signatures protect Worker enqueue and status endpoints. Signatures cover method, path/query, timestamp, and SHA-256 of the exact request body.
 - A Cloudflare Queue dispatches render jobs to a single-concurrency consumer; failed deliveries retry and then reach a dead-letter queue.
 - A Durable Object starts an on-demand Linux Container with FFmpeg and FFprobe.
-- The original one-clip manifest remains supported for backward compatibility.
-- Versioned `schemaVersion: 1` master manifests are validated at enqueue and again inside the container. Validation binds supplied media to this account's HTTPS `story-frames` R2 bucket and enforces scene, duration, output-profile, and manifest-size limits.
-- The Render application's multi-scene compiler and supporting scene-planning, style-bible, production-preset, and visual-QA modules are vendored into the isolated container build.
-- A pure adapter maps the versioned manifest into the existing compiler's input contract.
+- The original one-clip manifest remains supported.
+- Versioned `schemaVersion: 1` master manifests are validated at enqueue and again inside the container. Supplied media must be short-lived HTTPS URLs for this account's `story-frames` R2 bucket.
+- The Render multi-scene compiler and its scene-planning, style-bible, production-preset, and visual-QA modules are vendored into the container.
 - Master renders compile scenes, camera movement, narration timing, captions, overlays, transitions, synthesized music beds, and post-render QA.
-- Master outputs are stored at `master-renders/{projectId}/{jobId}/master.mp4`; R2 status records include output size, ETag, codec, scene count, duration, and QA status.
-- The container image build runs a real two-scene FFmpeg integration test and requires post-render QA to pass.
+- Master output is stored at `master-renders/{projectId}/{jobId}/master.mp4`; status includes output size, ETag, codec, scene count, duration, and QA status.
 
 ## Deployment and live smoke-test result
 
-The feature-branch deployment workflow completed successfully on 2026-12-29. The deployed Worker version was `f08d92f3-d823-4133-89de-b9f38a74774a`.
+The feature-branch deployment completed successfully on 2026-12-29. Deployed Worker version: `f08d92f3-d823-4133-89de-b9f38a74774a`.
 
-The live queue smoke test also completed successfully. It enqueued a two-scene manifest, rendered through the live Queue -> Durable Object -> Container -> FFmpeg path, and stored the MP4 in the `story-frames` R2 bucket. The status endpoint reported:
+The live smoke test enqueued and completed a two-scene render in `story-frames`:
 
 - Status: `completed`
-- Video/audio codecs: H.264 / AAC
+- Codecs: H.264 / AAC
 - Scene count: 2
 - Duration: 4.788 seconds
 - Output size: 128,012 bytes
 - Compiler QA: passed
 
-This smoke fixture used the container's generated fallback visual and synthetic music bed. It proves the live queue/container/render/R2 output path, but it does **not** yet prove downloading signed source media from R2 or visual/audio parity with a Render-produced project.
+The smoke fixture used a generated fallback visual and synthetic music bed. It proves the live queue/container/render/R2 output path, but not yet signed source-media download or visual/audio parity against a Render-produced project.
 
-## Enqueue and inspect a master-render job
+## StoryFrame API integration (implemented, disabled by default)
 
-A versioned master manifest includes:
+The existing authenticated `POST /api/render` route can submit a versioned master manifest to Cloudflare. The API:
 
-- `schemaVersion: 1`, safe `projectId` and `jobId`, and short-lived `createdAt` / `expiresAt` timestamps.
-- Output settings for H.264 High Level 4.1 at 30fps, yuv420p, AAC 48kHz stereo, and canonical `master-renders/{projectId}/{jobId}` key prefix.
-- Required global style fields and compiler preferences.
-- One to 150 ordered scenes, with a total duration no greater than 900 seconds and no scene longer than 120 seconds.
-- Optional narration text, caption cues, overlays, camera movement, transitions, voice pace/energy, trims, and media URLs.
+1. Deducts the normal master-render credit cost once and records a renderer request ID in the credit ledger metadata.
+2. Builds the manifest from the project timeline and signs fresh source URLs for objects already stored in `story-frames`. If any source is external or not in that R2 bucket, it safely continues through the existing Render compiler.
+3. Creates a queued `render_jobs` row and submits the manifest with the dedicated HMAC signature.
+4. Returns HTTP 202 with the render job ID. The existing authenticated `GET /api/render?jobId=...` status endpoint polls Cloudflare.
+5. On completion, validates object key, QA status, codecs, scene count, duration, and byte count; verifies the R2 object through a signed range request; then atomically finalizes the render job, project, and asset record.
+6. On terminal queue failure, atomically marks the job failed and refunds the original credit deduction once.
 
-Every supplied media URL must use this account's HTTPS R2 endpoint and the `story-frames` bucket. The source URL must remain readable while the render is running; use a suitably short-lived signed URL.
+The server-side feature flag is `CLOUDFLARE_MASTER_RENDER_ENABLED=true`. The path also requires `CLOUDFLARE_RENDERER_HMAC_SECRET`, `CLOUDFLARE_ACCOUNT_ID` (or `R2_ACCOUNT_ID`), and `CLOUDFLARE_R2_BUCKET_NAME=story-frames`. The renderer URL can be overridden with `CLOUDFLARE_RENDERER_URL`; otherwise it uses the deployed Worker URL. **Do not enable the flag in production yet.** The integration must first pass CI, signed-R2-source tests, Render-vs-Cloudflare parity, and reliability checks. No client-supplied renderer selector exists.
 
-Submit JSON to `POST /enqueue` with the `x-storyframe-timestamp` and `x-storyframe-signature` headers generated by `buildCloudflareRendererAuthHeaders` in `src/lib/cloudflare-renderer-auth.ts`. Sign the exact request body and URL. Sign `GET /status?projectId=...&jobId=...` with an empty body to read R2-backed state.
+## Remaining release gates
 
-- `pending` — accepted by the queue.
-- `running` — a consumer is processing the job.
-- `completed` — the MP4 is in R2 and status includes its object key, ETag, size, codec, scene count, duration, and QA result.
-- `failed` — the message exhausted retries and reached the dead-letter consumer.
+- Complete full CI/typecheck for the new dispatch and finalization path.
+- Exercise real signed R2 image/video/audio source URLs and compare output against Render-produced references.
+- Verify duplicate enqueue/delivery, queue retry/DLQ, worker/container restart, timeout, expired source URLs, partial R2 upload/recovery, and finalization retry.
+- Test credit reservation/refund and concurrent status polling against a real test project.
+- Benchmark maximum-duration/maximum-scene projects, cold starts, memory/disk, and render cost.
+- Keep Render as production path and rollback option until all gates pass.
 
-## Guardrails and remaining release work
+## Manifest contract
 
-- Master manifest cap: 1 MiB; maximum 150 scenes, 120 seconds per scene, 900 seconds total.
-- Media URL validation is account- and bucket-specific; container fetches do not follow redirects.
-- Input and output files are capped at 512 MiB.
-- Queue batch size and consumer concurrency remain one for the current single-renderer POC.
-- The Worker does not yet create or finalize StoryFrame production render records, project state, or credit-ledger entries.
-- Production integration still needs authenticated Render dispatch, durable job idempotency/finalization, status polling or callback handling, failure/retry recovery, signed-R2-source tests, Render-vs-Cloudflare parity tests, long-form benchmarks, and a controlled canary.
-- Render remains the production path and rollback option until those gates pass.
-
-## Next milestone
-
-Implement the disabled-by-default Render-to-Cloudflare dispatch/finalization integration and test it with internal projects. Do not enable production routing until the integration, parity, reliability, and cost gates pass.
+- `schemaVersion: 1`; safe project/job IDs; short-lived creation/expiry timestamps.
+- H.264 High Level 4.1, 30fps, yuv420p, AAC 48kHz stereo.
+- 1–150 ordered scenes; no scene longer than 120 seconds; total no longer than 900 seconds.
+- Required global style fields and allowlisted compiler preferences.
+- Optional narration, caption cues, overlays, camera movement, transitions, voice pace/energy, trims, and R2 media URLs.
+- Maximum manifest size 1 MiB; input/output files capped at 512 MiB.
