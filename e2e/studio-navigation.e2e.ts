@@ -83,6 +83,7 @@ test('grouped sub-tabs update the URL and browser Back/Forward restores the sele
     .toHaveAttribute('aria-pressed', 'true');
 });
 
+
 test('video, image, narration, and caption QA are independent top-level tabs', async ({ page }) => {
   await signIn(page);
 
