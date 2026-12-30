@@ -62,7 +62,7 @@ export interface StoryBible {
   media_strategy: MediaStrategy;
   entities: EntityBibleEntry[];
   protagonist: string;
-  protagonistName?: string;
+  protagonistName?: string | null;
   protagonistKeyNoun: string;
   outfit_lock?: string;
   canonical_character_token?: string;
@@ -170,6 +170,9 @@ const BANNED_TRAILING_FILLER_ADVERBS = new Set([
   'still',
   'above',
   'tonight',
+  'today',
+  'daily',
+  'steadily',
 ]);
 
 const TRAILING_ADVERB_UNSAFE_PREDECESSORS = new Set([
@@ -241,7 +244,7 @@ const STOCK_STOP_WORDS = new Set([
 ]);
 
 export const ANTI_COLLAGE_NEGATIVE_PROMPT =
-  'collage, grid, split screen, tiled panels, moodboard, poster mosaic, sticker overlay, floating logo, duplicate characters, extra character, multiple views, text, signage, letters, words, watermark, newspaper, billboard, banners, blurry, deformed, cropped face, floating torso, missing legs, amputated, duplicate person, deformed hands, fused fingers, extra limbs, black and white, monochrome, unrelated text';
+  'stacked bodies, two people stacked vertically, floating person, double head, headless, claymation, low-poly 3D, Sims, plastic skin, blurry, out of focus, deformed hands, collage, grid, text, unrelated text, watermark, split screen, tiled panels, duplicate characters, duplicate person, extra limbs, cropped face, floating torso, missing legs, amputated, fused fingers, black and white, monochrome, style drift';
 
 // Generic medium/genre classification patterns (zero hardcoded character or story specifics)
 const STYLIZED_ANIMATION_MEDIUM_REGEX =
@@ -252,9 +255,6 @@ const NARRATIVE_FICTION_GENRE_REGEX =
 
 const DOCUMENTARY_EXPLAINER_GENRE_REGEX =
   /\b(how\s+(?:does|do|did|to|it|they)|why\s+(?:does|do|did|is|are)|explained|explainer|documentary|science\s+of|history\s+of|engineering|architecture|technology|biology|physics|chemistry|economics|finance|anatomy|geology|marine|wildlife|nature|renewable|energy|turbine|bridge|concrete|infrastructure|tutorial|breakdown|step[\s-]?by[\s-]?step|facts?\s+about|deep\s+dive|case\s+study|mini[\s-]?doc|behind\s+the\s+scenes)\b/i;
-
-const EXPLICIT_STOCK_ONLY_REGEX =
-  /\b(stock\s+only|real\s+footage\s+only|b[\s-]?roll\s+only|archival\s+footage\s+only|pexels\s+only|no\s+ai\s+images)\b/i;
 
 const COMMON_NON_NAME_CAPS = new Set([
   'The', 'In', 'On', 'At', 'An', 'As', 'By', 'To', 'For', 'Of', 'And', 'But', 'Or', 'How', 'Why',
@@ -306,32 +306,30 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   llmMediaStrategy?: string | null;
 }): GenreAndMediaStrategy {
   const combined = `${params.prompt || ''} ${params.title || ''} ${params.visualStyle || ''}`.trim();
-  const validModes: PlannerGenreMode[] = [
-    'narrative_fiction',
-    'stylized_animation',
-    'documentary_explainer',
-    'cinematic_essay',
-  ];
-  const validStrategies: MediaStrategy[] = ['ai_only', 'stock_plus_ai', 'stock_only'];
-
-  const isStylizedAnim = STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined);
-  const isNarrativeFiction = NARRATIVE_FICTION_GENRE_REGEX.test(combined);
-  const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(combined);
-  const wantsStockOnly = EXPLICIT_STOCK_ONLY_REGEX.test(combined);
+  // Negated "fictional protagonist/character" clauses describe what to avoid, not a fiction genre.
+  const classificationText = combined.replace(
+    /\b(?:do not|don't|never|no)\s+(?:(?:invent|include|use|create|add)\s+)?(?:a\s+)?fictional\s+(?:protagonist|character|narrator|person)\b/gi,
+    ' '
+  );
+  const genreText = `${params.prompt || ''} ${params.title || ''}`;
+  const isStylizedAnim = STYLIZED_ANIMATION_MEDIUM_REGEX.test(genreText);
+  const isNarrativeFiction = NARRATIVE_FICTION_GENRE_REGEX.test(classificationText);
+  const isDocExplainer = DOCUMENTARY_EXPLAINER_GENRE_REGEX.test(classificationText);
+  const hasExplicitDocumentaryIntent = /\b(documentary|explainer|history of|science of|case study|deep dive|mini[\s-]?doc)\b/i.test(classificationText);
+  const hasExplicitFictionIntent = /\b(science[\s-]?fiction|sci[\s-]?fi|fiction(?:al)?|fantasy|novel|short story|tale of|time travel|parallel world)\b/i.test(classificationText);
+  const hasExplicitNonFictionIntent = /\b(devotional|motivation(?:al)?|lifestyle|business|news|essay|real[\s-]?world|non[\s-]?fiction|biography|memoir|sermon|reflection)\b/i.test(classificationText);
 
   let mode: PlannerGenreMode;
-  const normalizedLlmMode = String(params.llmMode || '').trim().toLowerCase() as PlannerGenreMode;
-
-  if (validModes.includes(normalizedLlmMode)) {
-    mode = normalizedLlmMode;
-    // Safety override: explicit stylized animation keywords in user prompt cannot be downgraded to documentary stock
-    if (isStylizedAnim && (mode === 'documentary_explainer' || mode === 'cinematic_essay')) {
-      mode = 'stylized_animation';
-    }
+  if (hasExplicitDocumentaryIntent && isDocExplainer) {
+    mode = 'documentary_explainer';
+  } else if (hasExplicitNonFictionIntent && !hasExplicitFictionIntent) {
+    mode = 'cinematic_essay';
   } else if (isStylizedAnim) {
     mode = 'stylized_animation';
-  } else if (isNarrativeFiction && !isDocExplainer) {
+  } else if (hasExplicitFictionIntent) {
     mode = 'narrative_fiction';
+  } else if (hasExplicitNonFictionIntent) {
+    mode = 'cinematic_essay';
   } else if (isDocExplainer) {
     mode = 'documentary_explainer';
   } else if (isNarrativeFiction) {
@@ -341,18 +339,11 @@ export function classifyPromptGenreAndMediaStrategy(params: {
   }
 
   let mediaStrategy: MediaStrategy;
-  const normalizedLlmStrategy = String(params.llmMediaStrategy || '')
-    .trim()
-    .toLowerCase() as MediaStrategy;
-
   if (mode === 'stylized_animation' || mode === 'narrative_fiction') {
     // Hard platform invariant: fiction/animation/sci-fi/fantasy NEVER mix stock footage
     mediaStrategy = 'ai_only';
-  } else if (wantsStockOnly) {
-    mediaStrategy = 'stock_only';
-  } else if (validStrategies.includes(normalizedLlmStrategy)) {
-    mediaStrategy = normalizedLlmStrategy;
   } else {
+    // Stock video can complement a locked photographic still style; stock photos are disabled.
     mediaStrategy = 'stock_plus_ai';
   }
 
@@ -498,7 +489,7 @@ export function enforceShotPlanDiversity<
 
   // Step 2: Ensure >= 20-30% pure environment/object shots (establishing or detail_insert with entities_in_shot: [])
   const minPureEnvShots =
-    normalized.length >= 3 ? Math.max(1, Math.ceil(normalized.length * 0.25)) : 0;
+    normalized.length >= 3 ? Math.max(1, Math.ceil(normalized.length * 0.30)) : 0;
 
   const isPureEnvOrDetail = (s: { shot_type: ShotType; entities_in_shot: string[] }) =>
     (s.shot_type === 'establishing' || s.shot_type === 'detail_insert') &&
@@ -680,6 +671,33 @@ export function sanitizeNarrationForTts(rawText: string): string {
     .trim();
 
   return cleaned;
+}
+
+/**
+ * Final deterministic speech pass used after the script critic and immediately before TTS.
+ * Repairs known truncations, removes padding, and enforces a caller-supplied word ceiling.
+ */
+export function finalizeNarrationForTts(rawText: string, maxWords = 135): string {
+  let text = sanitizeNarrationForTts(rawText)
+    .replace(/\bin their daily\b/gi, 'in daily life')
+    .replace(/\bin the daily\b/gi, 'in daily life')
+    .replace(/\bin their everyday\b/gi, 'in everyday life')
+    .replace(/\bin order to\b/gi, 'to')
+    .replace(/\b(today|daily|steadily|for all)\s*[.!?]*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  text = text.replace(/[,;:—–-]+$/g, '').trim();
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length > maxWords) {
+    const clipped = words.slice(0, Math.max(1, maxWords)).join(' ');
+    const lastSentenceEnd = Math.max(clipped.lastIndexOf('.'), clipped.lastIndexOf('!'), clipped.lastIndexOf('?'));
+    text = lastSentenceEnd > clipped.length * 0.55
+      ? clipped.slice(0, lastSentenceEnd + 1)
+      : `${clipped.replace(/[,:;—–-]+$/, '')}.`;
+  } else if (text && !/[.!?]$/.test(text)) {
+    text = `${text}.`;
+  }
+  return text;
 }
 
 /**
@@ -1143,50 +1161,35 @@ export function resolveCohesiveStoryVisualStyle(params: {
 } {
   const combined = `${params.prompt} ${params.title || ''} ${params.visualStyle || ''}`;
   const lower = combined.toLowerCase();
-  const isStylized =
-    params.mode === 'stylized_animation' || STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined);
+  const isNonFictionMode = params.mode === 'documentary_explainer' || params.mode === 'cinematic_essay';
+  const isStylized = !isNonFictionMode && (
+    params.mode === 'stylized_animation' || STYLIZED_ANIMATION_MEDIUM_REGEX.test(combined)
+  );
 
   if (!isStylized) {
-    const cleanStyle = stripCollageAndTextTriggers(params.visualStyle || '')
-      .split(/\s+/)
-      .slice(0, 8)
-      .join(' ');
     return {
       is_stylized_fiction: false,
       canonical_visual_style:
-        cleanStyle || 'cinematic 35mm film still, natural depth of field',
+        'cinematic 35mm live-action film photography, natural skin texture, realistic light and color, documentary-grade lensing',
       medium_noun: 'photograph',
     };
   }
 
-  if (/\b(watercolor|gouache|storybook|2d|sketch|pencil|illustrated|illustration|picture book|hand[\s-]?drawn|anime|cel[\s-]?shaded)\b/i.test(lower)) {
-    const cleanStyle = stripCollageAndTextTriggers(params.visualStyle || '')
-      .split(/\s+/)
-      .slice(0, 8)
-      .join(' ');
+  if (/\b(3d|pixar|cgi|computer[\s-]?generated)\b/i.test(lower)) {
     return {
       is_stylized_fiction: true,
       canonical_visual_style:
-        cleanStyle ||
-        'cinematic storybook illustration, cohesive palette, soft atmospheric lighting',
-      medium_noun: 'illustration',
-    };
-  }
-
-  if (/\b(claymation|stop[\s-]?motion|paper[\s-]?cut|papercraft)\b/i.test(lower)) {
-    return {
-      is_stylized_fiction: true,
-      canonical_visual_style:
-        'tactile handcrafted miniature stop-motion film still, soft studio lighting, shallow depth of field',
+        'stylized 3D animated film still, consistent character design, cohesive materials, soft cinematic lighting',
       medium_noun: '3D animated film still',
     };
   }
 
+  // One stable 2D medium is the default for cartoons, watercolor, anime, and other stylized animation.
   return {
     is_stylized_fiction: true,
     canonical_visual_style:
-      'stylized 3D animated film still, soft cinematic lighting, clean depth of field',
-    medium_noun: '3D animated film still',
+      '2D hand-drawn illustration, consistent ink linework, cohesive color palette, soft atmospheric lighting',
+    medium_noun: 'illustration',
   };
 }
 
@@ -1260,6 +1263,12 @@ export function extractCanonicalStoryBible(params: {
 
   const combined = `${params.prompt} ${params.title || ''}`.replace(/\s+/g, ' ').trim();
   const isNarrativeFiction = classification.mode === 'narrative_fiction';
+  const genericLeadMatch = combined.match(
+    /\b(?:about|featuring|following|follows|starring)\s+(?:a|an|one|the)\s+([a-z0-9\-\s]{3,85}?)(?=\s+(?:driving|riding|flying|crossing|walking|searching|sailing|exploring|traveling|travelling|wandering|running|trying|who|that|down|through|across|toward|towards|into)\b|[.;!?]|$)/i
+  );
+  const genericLeadSubject = genericLeadMatch?.[1]
+    ? stripCollageAndTextTriggers(genericLeadMatch[1]).trim()
+    : '';
 
   // 1. Generic entities array (each visual_lock <= 12 words)
   const entities: EntityBibleEntry[] = [];
@@ -1268,6 +1277,7 @@ export function extractCanonicalStoryBible(params: {
     llm.entities.forEach((rawEnt, idx) => {
       if (!rawEnt || typeof rawEnt !== 'object') return;
       const name = stripCollageAndTextTriggers(String(rawEnt.name || '')).trim();
+      if (!classification.isFictionMode && name && !combined.toLowerCase().includes(name.toLowerCase())) return;
       const visual_lock = normalizeEntityVisualLock(String(rawEnt.visual_lock || ''), 12);
       if (!name || !visual_lock) return;
       const id = slugifyEntityId(String(rawEnt.id || name), idx);
@@ -1279,39 +1289,55 @@ export function extractCanonicalStoryBible(params: {
 
   // 2. Protagonist / lead subject extraction purely from prompt or LLM output (NO hardcoded defaults)
   const rawLlmProtagonist = stripCollageAndTextTriggers(String(llm.protagonist || '').trim());
-  const rawLlmOutfit = normalizeEntityVisualLock(String(llm.outfit_lock || ''), 12);
-  const protagonistName =
-    String(llm.protagonistName || '').trim() ||
-    extractProtagonistNameFromText(rawLlmProtagonist) ||
-    extractProtagonistNameFromText(combined);
+  const rawLlmOutfit = classification.isFictionMode
+    ? normalizeEntityVisualLock(String(llm.outfit_lock || ''), 12)
+    : '';
+  const protagonistName = classification.isFictionMode
+    ? String(llm.protagonistName || '').trim() ||
+      extractProtagonistNameFromText(rawLlmProtagonist) ||
+      extractProtagonistNameFromText(combined) || 'Ari'
+    : null;
 
-  let protagonist = rawLlmProtagonist;
-  let protagonistKeyNoun = String(llm.protagonistKeyNoun || '').trim().toLowerCase();
+  let protagonist = classification.isFictionMode ? rawLlmProtagonist : '';
+  if (
+    classification.isFictionMode &&
+    genericLeadSubject &&
+    !protagonist.toLowerCase().includes(genericLeadSubject.toLowerCase())
+  ) {
+    protagonist = [protagonistName, genericLeadSubject].filter(Boolean).join(', ');
+  }
+  let protagonistKeyNoun = classification.isFictionMode
+    ? String(llm.protagonistKeyNoun || '').trim().toLowerCase()
+    : '';
 
   if (!protagonist && entities.length > 0 && classification.isFictionMode) {
     protagonist = `${entities[0].name}, ${entities[0].visual_lock}`;
   }
 
-  const outfitLock =
-    rawLlmOutfit ||
-    extractOutfitLockFromText(rawLlmProtagonist) ||
-    extractOutfitLockFromText(combined);
+  const outfitLock = classification.isFictionMode
+    ? rawLlmOutfit || extractOutfitLockFromText(rawLlmProtagonist) || extractOutfitLockFromText(combined)
+    : '';
+  const leadEntity = protagonistName
+    ? entities.find((entity) => entity.name.toLowerCase() === protagonistName.toLowerCase())
+    : undefined;
+  if (
+    leadEntity &&
+    genericLeadSubject &&
+    !leadEntity.visual_lock.toLowerCase().includes(genericLeadSubject.toLowerCase())
+  ) {
+    leadEntity.visual_lock = normalizeEntityVisualLock(
+      `${leadEntity.name}, ${genericLeadSubject}`,
+      12
+    );
+  }
 
   if (!protagonist && protagonistName) {
     protagonist = outfitLock ? `${protagonistName} in ${outfitLock}` : protagonistName;
   }
 
   // Generic unnamed lead-entity extractor for prompts like "story about one/a <subject> wearing/in <trait>"
-  if (!protagonist && classification.isFictionMode) {
-    const subjectClauseMatch = combined.match(
-      /\b(?:about|featuring|following|follows|starring)\s+(?:a|an|one|the)\s+([a-z0-9\-\s]{3,85}?)(?=\s+(?:driving|riding|flying|crossing|walking|searching|sailing|exploring|traveling|travelling|wandering|running|trying|who|that|down|through|across|toward|towards|into)\b|[.;!?]|$)/i
-    );
-    if (subjectClauseMatch?.[1]) {
-      const cleanedSubject = stripCollageAndTextTriggers(subjectClauseMatch[1]).trim();
-      if (cleanedSubject.length >= 3) {
-        protagonist = cleanedSubject;
-      }
-    }
+  if (!protagonist && classification.isFictionMode && genericLeadSubject.length >= 3) {
+    protagonist = genericLeadSubject;
   }
 
   if (protagonist && !protagonistKeyNoun) {
@@ -1336,10 +1362,16 @@ export function extractCanonicalStoryBible(params: {
     }
   }
 
-  let canonicalCharacterToken = normalizeEntityVisualLock(
-    String(llm.canonical_character_token || '').trim(),
-    12
-  );
+  let canonicalCharacterToken = classification.isFictionMode
+    ? normalizeEntityVisualLock(String(llm.canonical_character_token || '').trim(), 12)
+    : '';
+  if (
+    leadEntity &&
+    genericLeadSubject &&
+    !canonicalCharacterToken.toLowerCase().includes(genericLeadSubject.toLowerCase())
+  ) {
+    canonicalCharacterToken = leadEntity.visual_lock;
+  }
   if (!canonicalCharacterToken && entities.length > 0) {
     canonicalCharacterToken = entities[0].visual_lock;
   } else if (!canonicalCharacterToken && protagonist) {
@@ -1401,11 +1433,7 @@ export function extractCanonicalStoryBible(params: {
       .join(' ') ||
     'grounded natural environment';
 
-  const canonicalStyle =
-    classification.mode === 'stylized_animation'
-      ? styleResolved.canonical_visual_style
-      : stripCollageAndTextTriggers(String(llm.canonical_visual_style || '').trim()) ||
-        styleResolved.canonical_visual_style;
+  const canonicalStyle = styleResolved.canonical_visual_style;
 
   const colorGradeLock =
     stripCollageAndTextTriggers(String(llm.color_grade_lock || '').trim()) ||
@@ -1418,7 +1446,7 @@ export function extractCanonicalStoryBible(params: {
     media_strategy: classification.media_strategy,
     entities,
     protagonist,
-    protagonistName: protagonistName || undefined,
+    protagonistName,
     protagonistKeyNoun,
     outfit_lock: outfitLock || undefined,
     canonical_character_token: canonicalCharacterToken || undefined,
@@ -1549,6 +1577,15 @@ export function syncNarrationColorCuesToVisualPrompt(
  * - Only injects `visual_lock` for entities listed in `entitiesInShot`.
  * - Pure `establishing` and `detail_insert` shots with `entitiesInShot: []` have ZERO forced hero injection.
  */
+function stripUncontrolledArtMediumTerms(raw: string): string {
+  return String(raw || '')
+    .replace(/\b(?:photorealistic|photoreal|live[\s-]?action|film[\s-]?photography|35mm|2d|3d|cgi|computer[\s-]?generated|cartoon(?:ish)?|anime|manga|illustrat(?:ed|ion)|hand[\s-]?drawn|watercolor|gouache|oil[\s-]?paint(?:ing)?|painterly|claymation|stop[\s-]?motion|low[\s-]?poly|sims|plastic[\s-]?skin)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;])/g, '$1')
+    .replace(/[,;\s]+/g, ' ')
+    .trim();
+}
+
 export function buildSingleShotVisualPrompt(params: {
   shotType?: ShotType;
   shotFraming?: string;
@@ -1622,7 +1659,7 @@ export function buildSingleShotVisualPrompt(params: {
   const rawActionSource = rewriteAiBreakerVisualPhrases(
     params.action || params.rawDescription || ''
   ).text;
-  let actionPart = stripCollageAndTextTriggers(rawActionSource)
+  let actionPart = stripUncontrolledArtMediumTerms(stripCollageAndTextTriggers(rawActionSource))
     .replace(
       /^(?:wide\s+atmospheric\s+establishing|centered\s+close[\s-]?up\s+portrait|medium\s+eye[\s-]?level|focused\s+tactile\s+detail\s+insert|dynamic\s+wide\s+action|medium|wide|close[\s-]?up|low[\s-]?angle|high[\s-]?angle|over[\s-]?the[\s-]?shoulder)\s+(?:wide\s+)?(?:shot|view|angle|framing|portrait)\s*(?:of\s+)?/i,
       ''
@@ -1633,10 +1670,14 @@ export function buildSingleShotVisualPrompt(params: {
     actionPart = syncNarrationColorCuesToVisualPrompt(params.narration, actionPart);
   }
 
+  const isEnvironmentOnlyShot =
+    (shotType === 'establishing' || shotType === 'detail_insert') &&
+    Array.isArray(params.entitiesInShot) &&
+    params.entitiesInShot.length === 0;
   const settingPart = (
-    stripCollageAndTextTriggers(params.setting || '') ||
-    bible?.setting ||
-    stripCollageAndTextTriggers(params.globalStyle?.setting_world || '') ||
+    stripUncontrolledArtMediumTerms(stripCollageAndTextTriggers(params.setting || '')) ||
+    stripUncontrolledArtMediumTerms(bible?.setting || '') ||
+    stripUncontrolledArtMediumTerms(stripCollageAndTextTriggers(params.globalStyle?.setting_world || '')) ||
     ''
   )
     .split(/\s+/)
@@ -1654,9 +1695,17 @@ export function buildSingleShotVisualPrompt(params: {
     actionPart = `${actionPart}, set in ${settingPart}`;
   }
 
+  if (isEnvironmentOnlyShot) {
+    const humanFigureTerms = /\b(?:person|people|man|woman|child|children|worker|workers|crowd|human|figure|figures|silhouette|portrait|face|faces|body|bodies|character|characters)\b/i;
+    if (humanFigureTerms.test(actionPart)) {
+      actionPart = settingPart || 'unoccupied landscape, architecture, natural light, and environmental details';
+    }
+    actionPart = `${actionPart}, no people, no human figures, no silhouettes`;
+  }
+
   // 2. Lighting / color mood
   const lightingPart = (
-    stripCollageAndTextTriggers(params.lighting || '') ||
+    stripUncontrolledArtMediumTerms(stripCollageAndTextTriggers(params.lighting || '')) ||
     bible?.color_grade_lock ||
     (params.globalStyle?.is_dark_night_mood
       ? 'low-key moody practical lighting'
@@ -2180,10 +2229,6 @@ export function buildGlobalStyleBible(params: {
     stripCollageAndTextTriggers(sanitizeNarrationForTts(params.prompt)).slice(0, 100) ||
     `${params.visualStyle} cohesive world`;
 
-  const defaultCameraStyle = styleLock.is_stylized_fiction
-    ? styleLock.canonical_visual_style
-    : `clean 35mm ${params.aspectRatio === '9:16' ? 'vertical' : 'cinematic'} lens, shallow depth of field`;
-
   const defaultNegativeRules = isDarkNightMood
     ? `${ANTI_COLLAGE_NEGATIVE_PROMPT}, harsh fluorescent office lighting, watermarks`
     : `${ANTI_COLLAGE_NEGATIVE_PROMPT}, washed-out overexposure, watermarks`;
@@ -2201,9 +2246,8 @@ export function buildGlobalStyleBible(params: {
     time_of_day: timeOfDay,
     palette: (llm.palette || '').trim() || defaultPalette,
     setting_world: (llm.setting_world || '').trim() || defaultSettingWorld,
-    camera_style: styleLock.is_stylized_fiction
-      ? styleLock.canonical_visual_style
-      : (llm.camera_style || '').trim() || defaultCameraStyle,
+    // The canonical style is immutable across scenes; LLM-proposed per-project style drift is ignored.
+    camera_style: styleLock.canonical_visual_style,
     negative_rules: (llm.negative_rules || '').trim() || defaultNegativeRules,
     is_dark_night_mood: resolvedDark,
     is_stylized_fiction: styleLock.is_stylized_fiction,
@@ -2365,19 +2409,41 @@ export function calculateTargetWordRange(
 } {
   const safeDur = Math.max(15, targetDurationSec);
   const safeScenes = Math.max(1, sceneCount);
-  const netPaddingSec = safeScenes * 0.35 - Math.max(0, safeScenes - 1) * 0.25;
+  // Projects above eight scenes use hard cuts (no overlap), so account for every scene pause.
+  const netPaddingSec = safeScenes > 8
+    ? safeScenes * 0.35
+    : safeScenes * 0.35 - Math.max(0, safeScenes - 1) * 0.25;
+
+  if (safeDur <= 60) {
+    const scale = safeDur / 60;
+    const maxDeliverySec = Math.min(58.5, safeDur * 0.975);
+    const maxSpeechSec = Math.max(1, maxDeliverySec - netPaddingSec);
+    const minTotalWords = Math.round(115 * scale);
+    const maxTotalWords = Math.max(
+      minTotalWords,
+      Math.min(Math.round(135 * scale), Math.floor(maxSpeechSec * 2.34))
+    );
+    const targetTotalWords = Math.round((minTotalWords + maxTotalWords) / 2);
+    return {
+      targetTotalWords,
+      minTotalWords,
+      maxTotalWords,
+      wordsPerScene: Math.max(6, Math.round(targetTotalWords / safeScenes)),
+      minDurationSec: Number((safeDur * 0.87).toFixed(1)),
+      maxDurationSec: Math.min(59, Number((safeDur * 0.99).toFixed(1))),
+    };
+  }
+
   const activeSpeechSec = Math.max(8, safeDur * 0.96 - netPaddingSec);
   const targetTotalWords = Math.max(24, Math.round(activeSpeechSec * 2.38));
   const minTotalWords = Math.max(20, Math.round(targetTotalWords * 0.92));
   const maxTotalWords = Math.round(targetTotalWords * 1.05);
-  const wordsPerScene = Math.max(6, Math.round(targetTotalWords / safeScenes));
-
   return {
     targetTotalWords,
     minTotalWords,
     maxTotalWords,
-    wordsPerScene,
+    wordsPerScene: Math.max(6, Math.round(targetTotalWords / safeScenes)),
     minDurationSec: Number((safeDur * 0.9).toFixed(1)),
-    maxDurationSec: safeDur <= 60 ? safeDur : Number((safeDur * 1.05).toFixed(1)),
+    maxDurationSec: Number((safeDur * 1.05).toFixed(1)),
   };
 }

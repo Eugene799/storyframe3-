@@ -104,6 +104,7 @@ export interface CompileRealMp4MasterParams {
   resolution?: string;
   fps?: number;
   maxDurationPerSceneSec?: number;
+  targetDurationSec?: number;
   globalStyle?: GlobalStyleBible | null;
   enableMusicBed?: boolean;
   burnSubtitles?: boolean;
@@ -234,11 +235,11 @@ export function buildCameraMotionFilter(params: {
   const lower = (params.cameraMovement || '').toLowerCase();
   const idx = Math.max(0, params.sceneIndex ?? 0);
 
-  // Supersample the source image mildly (1.25x, long side capped at 1600) before zoompan
-  // to limit subpixel jitter during slow pans and zooms without a heavy 2x working frame.
+  // Render source stills at 2x with Lanczos before zoompan, then downsample to delivery size.
+  // This materially improves detail retention and reduces shimmer during visible camera motion.
   const longSide = Math.max(params.width, params.height);
   const shortSide = Math.min(params.width, params.height);
-  const supersample = Math.max(1, Math.min(1.25, 1600 / longSide));
+  const supersample = 2;
   const workLong = Math.round(longSide * supersample);
   const workShort = Math.round(shortSide * supersample);
   const workW = params.width >= params.height ? workLong : workShort;
@@ -664,15 +665,10 @@ function assTime(sec: number): string {
 export function buildHookOverlayEvents(
   _width: number,
   _height: number,
-  segments: TimelineSubtitleSegment[]
+  _segments: TimelineSubtitleSegment[]
 ): string[] {
-  return segments.flatMap((seg) => {
-    const text = (seg.textOverlay || '').replace(/[{}\\\r\n]+/g, ' ').trim().toUpperCase();
-    // "BEAT 07" is a placeholder label, not viewer-facing copy.
-    if (!text || /^BEAT \d+$/.test(text)) return [];
-    const end = seg.sceneStartSec + Math.min(2.5, seg.sceneDurationSec - 0.1);
-    return [`Dialogue: 1,${assTime(seg.sceneStartSec)},${assTime(end)},Hook,,0,0,0,,{\\fad(80,120)}${text}`];
-  });
+  // Editorial keyword banners are disabled by default. Keep only bottom-safe subtitles.
+  return [];
 }
 
 function escapeFFmpegFilterPath(filePath: string): string {
@@ -1160,7 +1156,7 @@ export async function compileRealMp4MasterFromScenes(
     let timelineCursor = 0;
     for (let i = 0; i < segmentSpecs.length; i++) {
       const seg = segmentSpecs[i];
-      const sceneStartSec = i === 0 ? 0 : Math.max(0, timelineCursor - crossfadeSec);
+      const sceneStartSec = i === 0 ? 0 : useHardCuts ? timelineCursor : Math.max(0, timelineCursor - crossfadeSec);
       timelineSegments.push({
         sceneStartSec,
         voiceDelaySec: seg.voiceDelaySec,
@@ -1173,6 +1169,16 @@ export async function compileRealMp4MasterFromScenes(
       timelineCursor = sceneStartSec + seg.dur;
     }
     const masterDurationSec = Number(Math.max(1, timelineCursor).toFixed(3));
+    const targetDurationSec = Number(params.targetDurationSec) > 0 ? Number(params.targetDurationSec) : null;
+    const minimumOutputDurationSec = targetDurationSec
+      ? Number((targetDurationSec * (targetDurationSec <= 60 ? 0.87 : 0.9)).toFixed(3))
+      : 0;
+    const maximumOutputDurationSec = targetDurationSec
+      ? targetDurationSec <= 60
+        ? Math.min(58.5, Number((targetDurationSec * 0.975).toFixed(3)))
+        : Number((targetDurationSec * 1.05).toFixed(3))
+      : Number((masterDurationSec + 0.5).toFixed(3));
+    const minimumRuntimePaddingSec = Math.max(0, Number((minimumOutputDurationSec - masterDurationSec).toFixed(3)));
 
     // 4. Optional Burned-In Subtitles (.ass) synced to sanitized spoken timestamps
     const shouldBurnSubtitles = params.burnSubtitles !== false;
@@ -1206,7 +1212,7 @@ export async function compileRealMp4MasterFromScenes(
     if (enableMusicBed) {
       await synthesizeAmbientMusicBedWav({
         destPath: musicBedPath,
-        durationSec: masterDurationSec + 0.5,
+        durationSec: Math.max(masterDurationSec + 0.5, minimumOutputDurationSec),
         audioCueSummary: segmentSpecs.map((s) => s.audioCue).filter(Boolean).join(' '),
         isDarkMood,
         audioBedPreset,
@@ -1269,7 +1275,7 @@ export async function compileRealMp4MasterFromScenes(
         ? `,ass='${escapeFFmpegFilterPath(assPath)}'`
         : '';
     filterParts.push(
-      `${currentVLabel}fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28${assClause},scale=out_range=tv,format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
+      `${currentVLabel}fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28,tpad=stop_mode=clone:stop_duration=${minimumRuntimePaddingSec},trim=duration=${maximumOutputDurationSec}${assClause},scale=out_range=tv,format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
     );
 
     if (enableMusicBed) {
@@ -1281,11 +1287,11 @@ export async function compileRealMp4MasterFromScenes(
         `[bg_quiet][vo_sc]sidechaincompress=threshold=0.015:ratio=5:attack=30:release=350[bg_ducked]`
       );
       filterParts.push(
-        `[vo_mix][bg_ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94,aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
+        `[vo_mix][bg_ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},aresample=async=1:first_pts=0,atrim=0:${maximumOutputDurationSec},asetpts=PTS-STARTPTS[a_final]`
       );
     } else {
       filterParts.push(
-        `${currentALabel}alimiter=limit=0.94,aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
+        `${currentALabel}alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},atrim=0:${maximumOutputDurationSec},aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
       );
     }
 
@@ -1320,6 +1326,8 @@ export async function compileRealMp4MasterFromScenes(
         preset,
         '-threads',
         '1',
+        '-t',
+        String(maximumOutputDurationSec),
         '-use_editlist',
         '0',
         '-movflags',
@@ -1367,7 +1375,14 @@ export async function compileRealMp4MasterFromScenes(
     }
 
     console.info(`[StoryFrame MP4] master encode complete; starting QA: ${masterPath}`);
-    const qaReport = await runPostRenderQaCheck(masterPath, masterDurationSec * 0.85);
+    const expectedMinimumDurationSec = minimumOutputDurationSec || masterDurationSec * 0.85;
+    const qaReport = await runPostRenderQaCheck(masterPath, Math.min(maximumOutputDurationSec, expectedMinimumDurationSec));
+    if (qaReport.exactDurationSec > maximumOutputDurationSec + 0.05) {
+      throw new Error(`Compiled runtime exceeded production duration cap (${maximumOutputDurationSec}s): ${qaReport.exactDurationSec}s.`);
+    }
+    if (minimumOutputDurationSec > 0 && qaReport.exactDurationSec + 0.05 < minimumOutputDurationSec) {
+      throw new Error(`Compiled runtime fell below production minimum (${minimumOutputDurationSec}s): ${qaReport.exactDurationSec}s.`);
+    }
 
     const fileStat = await fs.stat(masterPath);
     if (fileStat.size < 1024) {

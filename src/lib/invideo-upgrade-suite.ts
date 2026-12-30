@@ -971,6 +971,7 @@ export async function dispatchCloudMp4MasterRender(params: {
     aspectRatio: params.aspectRatio,
     resolution: params.resolution || '720p',
     fps: 30,
+    targetDurationSec: params.durationSec,
   });
 
   // 2. Optionally also submit to JSON2Video Cloud Render Farm with real public media elements
@@ -986,10 +987,7 @@ export async function dispatchCloudMp4MasterRender(params: {
           } else if (s.imageUrl && s.imageUrl.startsWith('https://')) {
             elements.push({ type: 'image', src: s.imageUrl, resize: 'cover' });
           }
-          elements.push({
-            type: 'text',
-            text: `${brand.watermarkText} · ${s.textOverlay || s.title}`,
-          });
+          // Keep the auxiliary cloud render free of giant scene/title banners; FFmpeg-burned subtitles remain authoritative.
           return {
             duration: s.durationSec,
             elements,

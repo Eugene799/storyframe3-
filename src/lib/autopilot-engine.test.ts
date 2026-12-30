@@ -127,6 +127,6 @@ test('analyzePromptReadiness accurately flags missing visual or goal cues withou
   );
   assert.equal(
     stylizedSpec.visualStyle,
-    'stylized 3D animated film still, soft cinematic lighting, clean depth of field'
+    'stylized 3D animated film still, consistent character design, cohesive materials, soft cinematic lighting'
   );
 });

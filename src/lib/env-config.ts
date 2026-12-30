@@ -119,6 +119,10 @@ export function getServerEnvConfig() {
       apiKey: process.env.LEONARDO_API_KEY,
       configured: isRealSecret(process.env.LEONARDO_API_KEY),
     },
+    gemini: {
+      apiKey: process.env.GEMINI_API_KEY,
+      configured: isRealSecret(process.env.GEMINI_API_KEY),
+    },
     everypixel: {
       apiKey: process.env.EVERYPIXEL_API_KEY,
       clientId: process.env.EVERYPIXEL_CLIENT_ID || process.env.EVERPIXEL_CLIENT_ID,

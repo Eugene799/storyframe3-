@@ -8,6 +8,7 @@ import path from 'node:path';
 
 import {
   sanitizeNarrationForTts,
+  finalizeNarrationForTts,
   stripTrailingPaddingAdverbs,
   validateCompleteNarrationSentence,
   rewriteAndValidateNarrationNaturalness,
@@ -19,6 +20,7 @@ import {
   extractCleanStockQuery,
   evaluateStockMetadataRelevance,
   calculateTargetWordRange,
+  classifyPromptGenreAndMediaStrategy,
   ANTI_COLLAGE_NEGATIVE_PROMPT,
   resolveCohesiveStoryVisualStyle,
   extractCanonicalStoryBible,
@@ -40,6 +42,7 @@ import {
   runOrchestrationReasoning,
   generateVoiceoverNarration,
   alignAudioWithDeepgramNova2,
+  getSafeAiImageDimensions,
   evaluateVisionQaDescription,
   buildCloudflareVisionQaRequest,
   extractCloudflareVisionQaAnswer,
@@ -49,6 +52,7 @@ import {
   compileRealMp4MasterFromScenes,
   buildAssSubtitlesDocument,
   buildCameraMotionFilter,
+  buildHookOverlayEvents,
   runPostRenderQaCheck,
 } from './media-compiler.ts';
 import {
@@ -72,6 +76,7 @@ import {
   buildZipArchive,
   burnThumbnailCoverJpg,
 } from './zip-and-thumbnail-kit.ts';
+import { planSmartMixedVideoScenes } from './smart-video-router.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -133,6 +138,14 @@ test('1. Pre-TTS sanitizer strips stage directions, music cues, and repairs frag
   }
 });
 
+test('1a. Final narration critic cleanup repairs fragments and removes trailing filler', () => {
+  assert.equal(finalizeNarrationForTts('The lesson stays with them in their daily.'), 'The lesson stays with them in daily life.');
+  assert.equal(finalizeNarrationForTts('Good habits grow through small actions today.'), 'Good habits grow through small actions.');
+  const clipped = finalizeNarrationForTts(Array.from({ length: 150 }, (_, i) => `word${i}`).join(' '), 135);
+  assert.ok(clipped.split(/\s+/).length <= 135);
+  assert.ok(/[.!?]$/.test(clipped));
+});
+
 test('1b. generateVoiceoverNarration rejects cue-only input and strips audio_cue tokens from TTS input', async () => {
   const prevKey = process.env.ELEVENLABS_API_KEY;
   delete process.env.ELEVENLABS_API_KEY; // Force fast offline WAV synthesis for deterministic test
@@ -160,6 +173,17 @@ test('1b. generateVoiceoverNarration rejects cue-only input and strips audio_cue
   } finally {
     if (prevKey !== undefined) process.env.ELEVENLABS_API_KEY = prevKey;
   }
+});
+
+test('Keyword overlays remain disabled while subtitle rendering remains available', () => {
+  assert.deepEqual(buildHookOverlayEvents(720, 1280, [{
+    sceneStartSec: 0,
+    voiceDelaySec: 0,
+    voiceDurationSec: 4,
+    sceneDurationSec: 5,
+    narrationText: 'A clean subtitle line remains burned in at the bottom.',
+    textOverlay: 'AWAKENED',
+  }]), []);
 });
 
 test('1c. Deepgram Aura-2 provides spoken narration as ElevenLabs failover and chunks long scripts safely', async () => {
@@ -226,19 +250,20 @@ test('2 & 3. Orchestration enforces Global Visual Bible, complete sentences, zer
 
   const wordBudget = calculateTargetWordRange(60, 10);
   assert.ok(
-    wordBudget.minTotalWords >= 120 && wordBudget.maxTotalWords <= 145,
-    `Expected ~125-140 word budget, got ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords}`
+    wordBudget.minTotalWords === 115 && wordBudget.maxTotalWords >= 115 && wordBudget.maxTotalWords <= 135,
+    `Expected strict 115-135 word budget adjusted for cut padding, got ${wordBudget.minTotalWords}-${wordBudget.maxTotalWords}`
   );
-  assert.equal(wordBudget.minDurationSec, 54);
-  assert.equal(wordBudget.maxDurationSec, 60);
+  assert.equal(wordBudget.minDurationSec, 52.2);
+  assert.equal(wordBudget.maxDurationSec, 59);
+  assert.ok(calculateTargetWordRange(300, 50).maxTotalWords > 135, 'Long-form scripts must retain duration-scaled word budgets.');
 
   const totalSpokenWords = scenes.reduce(
     (sum, s) => sum + s.narration.split(/\s+/).filter(Boolean).length,
     0
   );
   assert.ok(
-    totalSpokenWords >= 120 && totalSpokenWords <= 140,
-    `Expected 9-scene 60s narration words within ~125-140 budget, got ${totalSpokenWords}`
+    totalSpokenWords >= 115 && totalSpokenWords <= 135,
+    `Expected 9-scene 60s narration words within 115-135 budget, got ${totalSpokenWords}`
   );
 
   // Also check exact 10-scene 60s orchestration stays within 125-140 spoken words
@@ -258,8 +283,8 @@ test('2 & 3. Orchestration enforces Global Visual Bible, complete sentences, zer
     0
   );
   assert.ok(
-    tenSceneWords >= 125 && tenSceneWords <= 142,
-    `Expected 10-scene 60s narration words within 125-140 range, got ${tenSceneWords}`
+    tenSceneWords >= 115 && tenSceneWords <= 135,
+    `Expected 10-scene 60s narration words within 115-135 range, got ${tenSceneWords}`
   );
 
   for (const scene of scenes) {
@@ -654,6 +679,7 @@ test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps
       aspectRatio: '9:16',
       resolution: '720p',
       fps: 30,
+      targetDurationSec: 60,
       globalStyle,
       enableMusicBed: true,
       burnSubtitles: true,
@@ -699,10 +725,13 @@ test('5 & 6. End-to-End 60s 9:16 Dry-Run MP4 passes FFprobe (High profile, 30fps
 
     const qa = compiled.qaReport;
     assert.equal(qa.passed, true, `Post-render QA flagged: ${qa.flags.join('; ')}`);
+    const measuredFormatDurationSec = Number(probed.format.duration);
+    console.info(`[Duration QA Test] qa=${qa.exactDurationSec}s format=${measuredFormatDurationSec}s`);
     assert.ok(
-      qa.exactDurationSec >= 54 && qa.exactDurationSec <= 60.2,
-      `Expected tightened 60s window (54-60s), got ${qa.exactDurationSec}s`
+      qa.exactDurationSec >= 52 && qa.exactDurationSec <= 59.2,
+      `Expected a 52-59s hard-capped delivery, got QA=${qa.exactDurationSec}s / format=${measuredFormatDurationSec}s`
     );
+    assert.ok(measuredFormatDurationSec <= 59.2, `FFprobe format duration exceeded 59s: ${measuredFormatDurationSec}s`);
     assert.ok(qa.audioBitrateKbps >= 80 && qa.audioBitrateKbps <= 200);
     assert.equal(qa.clippedAudio, false);
     assert.equal(qa.nearStaticScenesCount, 0);
@@ -730,7 +759,7 @@ test('7. v4 Story Bible locks character, vehicle, cohesive stylized art directio
   assert.equal(styleCheck.is_stylized_fiction, true);
   assert.equal(
     styleCheck.canonical_visual_style,
-    'stylized 3D animated film still, soft cinematic lighting, clean depth of field'
+    'stylized 3D animated film still, consistent character design, cohesive materials, soft cinematic lighting'
   );
 
   const orchestration = await runOrchestrationReasoning({
@@ -746,6 +775,13 @@ test('7. v4 Story Bible locks character, vehicle, cohesive stylized art directio
   });
 
   const { story_bible, global_style, scenes } = orchestration.payload;
+  const styleDriftProbe = buildSingleShotVisualPrompt({
+    rawDescription: 'A watercolor claymation photorealistic rabbit beside a glossy oil painting landscape.',
+    storyBible: story_bible,
+    globalStyle: global_style,
+  });
+  assert.equal(/watercolor|claymation|photorealistic|oil painting/i.test(styleDriftProbe), false, styleDriftProbe);
+  assert.ok(styleDriftProbe.includes('stylized 3D animated film still'));
   assert.equal(story_bible.is_stylized_fiction, true);
   assert.equal(story_bible.mode, 'stylized_animation');
   assert.equal(story_bible.media_strategy, 'ai_only');
@@ -1099,7 +1135,7 @@ test('8. Sci-fi fiction coherence, Scene 1 protagonist name, verbatim outfit/ana
     colorGradeFilter: 'eq=contrast=1.05',
     hasTransitions: true,
   });
-  assert.ok(kb0.includes('scale=900:1600'), `Expected 1.25x upscale in Ken Burns filter: ${kb0}`);
+  assert.ok(kb0.includes('scale=1440:2560:force_original_aspect_ratio=increase:flags=lanczos'), `Expected 2x Lanczos supersampling in Ken Burns filter: ${kb0}`);
   assert.ok(kb0.includes('s=720x1280:fps=30'), `Expected zoompan at output size 720x1280 and 30fps: ${kb0}`);
   assert.equal(kb0.includes('scale=720:1280:flags=lanczos'), false, `Expected no extra downscale pass: ${kb0}`);
   assert.ok(kb0.includes("z='1.00+0.12*"), `Scene 0 should zoom in 1.00->1.12: ${kb0}`);
@@ -1405,6 +1441,129 @@ test('10. Character Cast Cards, Next Episode chaining, Channel Presets, Retentio
 
 
 
+test('E2E A. Devotional essay uses stock video with AI stills and no invented lead or top keyword banners', async () => {
+  const devotionalClassification = classifyPromptGenreAndMediaStrategy({
+    title: 'A Devotional Reflection on Patience',
+    prompt: 'Create a grounded real-world devotional essay about patience, prayer, and finding steadiness during ordinary daily life. Use authentic live-action nature, community, and everyday-life footage; do not invent a fictional protagonist.',
+    visualStyle: 'cinematic live-action film photography',
+  });
+  assert.equal(devotionalClassification.mode, 'cinematic_essay');
+  assert.equal(devotionalClassification.media_strategy, 'stock_plus_ai');
+  const result = await runOrchestrationReasoning({
+    title: 'A Devotional Reflection on Patience',
+    prompt: 'Create a grounded real-world devotional essay about patience, prayer, and finding steadiness during ordinary daily life. Use authentic live-action nature, community, and everyday-life footage; do not invent a fictional protagonist.',
+    formatType: 'short_form',
+    targetDurationSec: 60,
+    aspectRatio: '9:16',
+    visualStyle: 'cinematic live-action film photography',
+    targetPlatform: 'YouTube Shorts',
+    sceneCountToGenerate: 9,
+    skipLiveApis: true,
+  });
+  const bible = result.payload.story_bible;
+  const scenes = result.payload.scenes;
+  assert.equal(bible.media_strategy, 'stock_plus_ai');
+  assert.equal(bible.mode, 'cinematic_essay');
+  assert.equal(bible.protagonistName, null);
+  assert.equal(bible.protagonist, '');
+  assert.equal(bible.is_stylized_fiction, false);
+  assert.ok(scenes.filter((scene) => scene.shot_type === 'establishing' || scene.shot_type === 'detail_insert').length >= 3);
+  assert.ok(scenes.every((scene) => !scene.textOverlay), 'No forehead-covering keyword overlays should be generated.');
+  assert.ok(scenes.every((scene) => !scene.entities_in_shot?.length || scene.entities_in_shot.every((name) => bible.entities.some((entity) => entity.name === name))));
+  const routing = planSmartMixedVideoScenes({
+    sceneCount: scenes.length,
+    prompt: 'Create a grounded real-world devotional essay about patience, prayer, and ordinary daily life; do not invent a fictional protagonist.',
+    title: 'A Devotional Reflection on Patience',
+    visualStyle: 'cinematic live-action film photography',
+    available: { cloudflareAi: true, leonardo: true, pexels: true, videogen: true, everypixel: true },
+  });
+  assert.equal(routing.mediaStrategy, 'stock_plus_ai');
+  assert.equal(routing.lockedImageEngine, 'cloudflare_workers_ai');
+  assert.equal(routing.failoverImageEngines.length, 0);
+  assert.equal(Object.hasOwn(routing.imageProviderCounts, 'pexels_photo'), false);
+  assert.equal(routing.imageProviderCounts.cloudflare_workers_ai, scenes.length);
+});
+
+
+
+
+test('E2E B. Narrative fiction stays AI-only with one locked style, safe portrait dimensions, and no stock fallbacks', async () => {
+  const prompt = 'Create a 60-second science-fiction story about a stranded pilot discovering a signal beneath the ice on Europa.';
+  const classification = classifyPromptGenreAndMediaStrategy({
+    title: 'Signal Beneath Europa',
+    prompt,
+    visualStyle: 'cinematic 3D animated film',
+  });
+  assert.equal(classification.mode, 'narrative_fiction');
+  assert.equal(classification.media_strategy, 'ai_only');
+
+  const result = await runOrchestrationReasoning({
+    title: 'Signal Beneath Europa',
+    prompt,
+    formatType: 'short_form',
+    targetDurationSec: 60,
+    aspectRatio: '9:16',
+    visualStyle: 'cinematic 3D animated film',
+    targetPlatform: 'YouTube Shorts',
+    sceneCountToGenerate: 10,
+    skipLiveApis: true,
+  });
+  const bible = result.payload.story_bible;
+  const scenes = result.payload.scenes;
+  assert.equal(bible.media_strategy, 'ai_only');
+  assert.ok(bible.protagonistName, 'Fiction requires a named lead.');
+  assert.equal(bible.is_stylized_fiction, true);
+  assert.match(bible.canonical_visual_style, /3D animated film still/);
+  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 768, height: 1024 });
+  assert.ok(scenes.every((scene) => scene.visual_prompt.includes('3D animated film still')));
+  assert.ok(scenes.every((scene) => !/full body visible/i.test(scene.visual_prompt)));
+  assert.ok(scenes.every((scene) => !scene.textOverlay));
+
+  const routing = planSmartMixedVideoScenes({
+    sceneCount: scenes.length,
+    mediaStrategy: bible.media_strategy,
+    prompt,
+    title: 'Signal Beneath Europa',
+    visualStyle: 'cinematic 3D animated film',
+    available: { cloudflareAi: true, leonardo: true, pexels: true, videogen: true, everypixel: true },
+  });
+  assert.equal(routing.lockedImageEngine, 'cloudflare_workers_ai');
+  assert.equal(routing.lockedVideoEngine, 'ffmpeg_motion');
+  assert.equal(routing.failoverImageEngines.length, 0);
+  assert.equal(routing.failoverVideoEngines.length, 0);
+  assert.equal(routing.imageProviderCounts.cloudflare_workers_ai, scenes.length);
+  assert.equal(Object.hasOwn(routing.imageProviderCounts, 'pexels_photo'), false);
+  assert.equal(routing.providerCounts.ffmpeg_motion, scenes.length);
+  assert.ok(calculateTargetWordRange(60, scenes.length).maxTotalWords <= 135);
+  assert.ok(ANTI_COLLAGE_NEGATIVE_PROMPT.includes('stacked bodies'));
+  assert.ok(ANTI_COLLAGE_NEGATIVE_PROMPT.includes('double head'));
+});
+
+
+
+test('AI image QA safety: portrait generation dimensions and vision verdicts fail closed', () => {
+  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 768, height: 1024 });
+  assert.equal(getSafeAiImageDimensions('9:16').height, 1024);
+  const sceneAndStyleMatch =
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true,"isStyleConsistent":true}';
+  assert.equal(evaluateVisionQaDescription('not json').passed, false);
+  assert.equal(evaluateVisionQaDescription(sceneAndStyleMatch, { requireStyle: true }).passed, true);
+  assert.equal(
+    evaluateVisionQaDescription(
+      '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true}',
+      { requireStyle: true }
+    ).passed,
+    false
+  );
+  assert.equal(
+    evaluateVisionQaDescription(
+      '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true,"isStyleConsistent":false}',
+      { requireStyle: true }
+    ).passed,
+    false
+  );
+});
+
 test('Cloudflare vision QA uses the supported Moondream query schema', () => {
   const dataUri = 'data:image/png;base64,aGVsbG8=';
   const request = buildCloudflareVisionQaRequest({
@@ -1412,6 +1571,7 @@ test('Cloudflare vision QA uses the supported Moondream query schema', () => {
     protagonistHint: 'the lighthouse keeper',
     expectedScenePrompt: 'A lighthouse keeper stands on a stormy cliff.',
     narrationText: 'The keeper watches the storm.',
+    expectedStyle: 'cinematic 35mm film photography',
   });
 
   assert.equal(CLOUDFLARE_VISION_QA_MODEL_ID, '@cf/moondream/moondream3.1-9B-A2B');
@@ -1422,6 +1582,7 @@ test('Cloudflare vision QA uses the supported Moondream query schema', () => {
   assert.match(request.question, /A lighthouse keeper stands on a stormy cliff/);
   assert.match(request.question, /The keeper watches the storm/);
   assert.match(request.question, /duplicate the lighthouse keeper/);
+  assert.match(request.question, /cinematic 35mm film photography/);
   assert.equal(
     extractCloudflareVisionQaAnswer({ result: { answer: '  {"isSceneRelevant":true}  ' } }),
     '{"isSceneRelevant":true}'
@@ -1431,7 +1592,7 @@ test('Cloudflare vision QA uses the supported Moondream query schema', () => {
 
 test('Vision QA fails closed unless the model explicitly confirms scene relevance', () => {
   const accepted = evaluateVisionQaDescription(
-    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true,"detectedSubjects":"a climber on a ridge"}'
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true,"isStyleConsistent":true,"detectedSubjects":"a climber on a ridge"}'
   );
   assert.equal(accepted.passed, true);
 
@@ -1439,6 +1600,7 @@ test('Vision QA fails closed unless the model explicitly confirms scene relevanc
     '',
     'not json',
     '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false}',
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"isSceneRelevant":true}',
     '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":false,"reason":"unrelated football match"}',
     '{"isCollageOrGrid":true,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true}',
     '{"isCollageOrGrid":false,"hasFloatingLogoOrText":true,"hasDuplicateHero":false,"isSceneRelevant":true}',

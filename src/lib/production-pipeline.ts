@@ -822,6 +822,9 @@ async function resolveSmartMixPlan(params: {
     qualityTier: params.input.qualityTier,
     routingMode,
     mediaStrategy: params.mediaStrategy,
+    prompt: params.input.prompt,
+    title: params.input.title,
+    visualStyle: params.input.visualStyle,
     available: {
       videogen: cfg.videogen.configured,
       everypixel: cfg.everypixel.configured,

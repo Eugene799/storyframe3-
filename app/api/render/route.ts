@@ -305,6 +305,7 @@ export async function POST(req: NextRequest) {
                 creativeBriefJson: projects.creativeBriefJson,
                 timelineStateJson: projects.timelineStateJson,
                 aspectRatio: projects.aspectRatio,
+                targetDurationSec: projects.targetDurationSec,
               })
               .from(projects)
               .where(eq(projects.id, projectId))
@@ -486,6 +487,7 @@ export async function POST(req: NextRequest) {
               aspectRatio: targetAspect,
               resolution: String(body.resolution || '720p'),
               fps: 30,
+              targetDurationSec: Number(body.targetDurationSec || projectRow?.targetDurationSec || 60),
               globalStyle: brief.globalStyle || null,
               enableMusicBed: body.enableMusicBed !== false,
               burnSubtitles: body.burnSubtitles !== false,

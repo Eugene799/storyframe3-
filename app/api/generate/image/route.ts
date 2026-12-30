@@ -12,10 +12,11 @@ import {
 } from '@/src/lib/credit-ledger.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { generateSceneImageAsset } from '@/src/lib/provider-registry.ts';
+import { classifyPromptGenreAndMediaStrategy, type StoryBible, type GlobalStyleBible } from '@/src/lib/script-sanitizer-and-bible.ts';
 import { persistSceneImageToR2 } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
-import { assets, providerUsage } from '@/src/db/schema.ts';
-import { and, desc, eq } from 'drizzle-orm';
+import { assets, projects, providerUsage } from '@/src/db/schema.ts';
+import { and, asc, desc, eq } from 'drizzle-orm';
 
 export async function POST(req: NextRequest) {
   try {
@@ -48,6 +49,46 @@ export async function POST(req: NextRequest) {
       throw new ForbiddenError('You do not have permission to attach assets to this project.');
     }
 
+    const [parentProject] = projectId
+      ? await db
+          .select({
+            title: projects.title,
+            description: projects.description,
+            visualStyle: projects.visualStyle,
+            creativeBriefJson: projects.creativeBriefJson,
+          })
+          .from(projects)
+          .where(eq(projects.id, projectId))
+          .limit(1)
+      : [undefined];
+    const [firstProjectImage] = projectId
+      ? await db
+          .select({ providerName: assets.providerName })
+          .from(assets)
+          .where(and(eq(assets.projectId, projectId), eq(assets.assetType, 'image')))
+          .orderBy(asc(assets.createdAt))
+          .limit(1)
+      : [undefined];
+    const classifiedMediaStrategy = classifyPromptGenreAndMediaStrategy({
+      prompt: parentProject?.description || prompt,
+      title: parentProject?.title || title,
+      visualStyle: parentProject?.visualStyle,
+    }).media_strategy;
+    const savedBrief = parentProject?.creativeBriefJson as Record<string, unknown> | null | undefined;
+    const storyBible = savedBrief?.storyBible as StoryBible | undefined;
+    const mediaStrategy = storyBible?.media_strategy === 'ai_only' || storyBible?.media_strategy === 'stock_only' || storyBible?.media_strategy === 'stock_plus_ai'
+      ? storyBible.media_strategy
+      : classifiedMediaStrategy;
+    const globalStyle = savedBrief?.globalStyle as GlobalStyleBible | undefined;
+    const preferredImageProvider =
+      mediaStrategy === 'stock_only'
+        ? 'studio_vault'
+        : firstProjectImage?.providerName === 'leonardo_ai'
+          ? 'leonardo_ai'
+          : firstProjectImage?.providerName === 'cloudflare_workers_ai'
+            ? 'cloudflare_workers_ai'
+            : undefined;
+
     const ledger = await checkAndDeductCredits({
       userUid: decoded.uid,
       creditsRequired: estimateOperationCreditCost({ operation: 'generate_image' }),
@@ -68,6 +109,11 @@ export async function POST(req: NextRequest) {
       const result = await generateSceneImageAsset({
         prompt,
         aspectRatio,
+        mediaStrategy,
+        preferredImageProvider,
+        storyBible,
+        globalStyle,
+        forceAiGeneration: mediaStrategy === 'ai_only',
         fallbackIndex: Math.floor(Math.random() * 24),
         seed: Math.floor(Math.random() * 2147483640) + 1,
         excludeUrls: recentImages.map((r) => r.mediaUrl).filter(Boolean),
