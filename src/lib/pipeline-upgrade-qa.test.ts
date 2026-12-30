@@ -40,7 +40,10 @@ import {
   runOrchestrationReasoning,
   generateVoiceoverNarration,
   alignAudioWithDeepgramNova2,
-  evaluateVisionQaDescription,\n  buildCloudflareVisionQaRequest,\n  extractCloudflareVisionQaAnswer,\n  CLOUDFLARE_VISION_QA_MODEL_ID,
+  evaluateVisionQaDescription,
+  buildCloudflareVisionQaRequest,
+  extractCloudflareVisionQaAnswer,
+  CLOUDFLARE_VISION_QA_MODEL_ID,
 } from './provider-registry.ts';
 import {
   compileRealMp4MasterFromScenes,
