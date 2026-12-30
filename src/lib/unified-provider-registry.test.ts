@@ -190,3 +190,29 @@ test('UnifiedProviderRegistry snapshot reports capabilities, limits, and failove
   assert.ok(snap.failoverChains.storage.orderedIds.includes('local_signed_vault'));
   assert.ok(snap.providers.every((p) => p.limits.rpmLimit > 0 && p.limits.maxConcurrency > 0));
 });
+
+
+test('UnifiedProviderRegistry continues to the local voice fallback after a non-retryable provider 4xx', async () => {
+  const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
+    envConfigFn: buildConfiguredEnvMock,
+  });
+
+  const run = await registry.executeWithFailover(
+    { capability: 'voice' },
+    async (ctx) => {
+      if (ctx.provider.id === 'elevenlabs' || ctx.provider.id === 'deepgram_tts') {
+        throw new ProviderInvocationError(`${ctx.provider.id} rejected request`, {
+          statusCode: 400,
+          retryable: false,
+        });
+      }
+      return { ok: true, provider: ctx.provider.id };
+    }
+  );
+
+  assert.equal(run.providerUsed, 'storyframe_dsp_fallback');
+  assert.equal(run.result.provider, 'storyframe_dsp_fallback');
+  assert.equal(run.attempts.length, 3);
+  assert.equal(run.attempts[1].statusCode, 400);
+  assert.equal(run.fallbackUsed, true);
+});
