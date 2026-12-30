@@ -1258,9 +1258,11 @@ export class UnifiedProviderRegistry {
           isFallback: candidate.spec.isFallbackProvider,
         });
 
-        if (isProvErr && !err.retryable) {
-          throw err;
-        }
+        // A provider-specific 4xx is a terminal failure for that provider, not
+        // for the capability. Continue to the next configured provider so a bad
+        // Deepgram request, for example, cannot prevent the local voice fallback.
+        // Retryable errors are also allowed to fall through after this attempt;
+        // the next candidate is an independent provider, not a retry of this one.
       }
     }
 
