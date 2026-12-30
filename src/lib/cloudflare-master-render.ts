@@ -59,6 +59,28 @@ export function isCloudflareMasterRenderEnabled(): boolean {
   return rendererConfig() !== null;
 }
 
+function cameraPreset(value: unknown): string {
+  const allowed = new Set([
+    'Auto Alternate', 'Slow Dolly In', 'Slow Dolly Out', 'Pan Left to Right',
+    'Pan Right to Left', 'Tilt Up', 'Tilt Down', 'Static Hold',
+    'Orbital Tracking Shot', 'Crane Ascending', 'Macro Rack Focus',
+  ]);
+  const raw = String(value || '').trim();
+  if (allowed.has(raw)) return raw;
+  const normalized = raw.toLowerCase();
+  if (normalized.includes('dolly out')) return 'Slow Dolly Out';
+  if (normalized.includes('dolly')) return 'Slow Dolly In';
+  if (normalized.includes('pan left')) return 'Pan Left to Right';
+  if (normalized.includes('pan right')) return 'Pan Right to Left';
+  if (normalized.includes('tilt up')) return 'Tilt Up';
+  if (normalized.includes('tilt down')) return 'Tilt Down';
+  if (normalized.includes('static') || normalized.includes('hold')) return 'Static Hold';
+  if (normalized.includes('orbit')) return 'Orbital Tracking Shot';
+  if (normalized.includes('crane')) return 'Crane Ascending';
+  if (normalized.includes('macro') || normalized.includes('rack focus')) return 'Macro Rack Focus';
+  return 'Auto Alternate';
+}
+
 function transitionPreset(value: unknown): string {
   const normalized = String(value || '').trim().toLowerCase();
   if (normalized.includes('dissolve') || normalized.includes('cross')) return 'dissolve';
@@ -216,7 +238,7 @@ export async function enqueueCloudflareMasterRender(input: {
       narrationText: String(scene.narrationText || ''),
       audioCue: cueMap.get(Number(scene.sceneNumber)) || '',
       ...(captionCues?.length ? { captionCues } : {}),
-      cameraMovement: String(scene.cameraMovement || 'Auto Alternate'),
+      cameraMovement: cameraPreset(scene.cameraMovement),
       transitionType: transitionPreset(scene.transitionType),
       textOverlay: String(scene.textOverlay || ''),
       ...(Number.isFinite(audioControl.voicePace)
@@ -385,7 +407,11 @@ async function refundFailedCloudflareJob(
 export async function syncCloudflareMasterRender(
   job: typeof renderJobs.$inferSelect
 ) {
-  if (!job.externalRenderId?.startsWith(EXTERNAL_ID_PREFIX)) return job;
+  if (
+    !job.externalRenderId?.startsWith(EXTERNAL_ID_PREFIX) ||
+    job.status === 'completed' ||
+    job.status === 'failed'
+  ) return job;
   const requestId = job.externalRenderId.slice(EXTERNAL_ID_PREFIX.length);
   const status = await getCloudflareStatus(String(job.projectId), requestId);
   if (!status) return job;
@@ -446,12 +472,19 @@ export async function syncCloudflareMasterRender(
     contentType: 'video/mp4',
     expiresInSec: 3600,
   });
-  const head = await fetch(signed.signedUrl, {
-    method: 'HEAD',
+  const verification = await fetch(signed.signedUrl, {
+    method: 'GET',
+    headers: { Range: 'bytes=0-0' },
     signal: AbortSignal.timeout(10_000),
   });
-  const verifiedSize = Number(head.headers.get('content-length') || 0);
-  if (!head.ok || verifiedSize !== Number(status.sizeBytes)) {
+  const contentRange = verification.headers.get('content-range') || '';
+  const verifiedSize = Number(contentRange.split('/').at(-1));
+  await verification.body?.cancel();
+  if (
+    verification.status !== 206 ||
+    !Number.isSafeInteger(verifiedSize) ||
+    verifiedSize !== Number(status.sizeBytes)
+  ) {
     throw new Error('Cloudflare R2 master output could not be verified by the StoryFrame storage client.');
   }
 
@@ -461,7 +494,7 @@ export async function syncCloudflareMasterRender(
       .from(renderJobs)
       .where(eq(renderJobs.id, job.id))
       .for('update');
-    if (!locked || locked.status === 'completed') return;
+    if (!locked || locked.status === 'completed' || locked.status === 'failed') return;
 
     await tx.insert(assets).values({
       userUid: job.userUid,
