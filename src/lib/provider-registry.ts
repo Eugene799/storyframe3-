@@ -815,6 +815,37 @@ export function evaluateVisionQaDescription(rawDescription: string): { passed: b
   return { passed: true };
 }
 
+export const CLOUDFLARE_VISION_QA_MODEL_ID = '@cf/moondream/moondream3.1-9B-A2B';
+
+export function buildCloudflareVisionQaRequest(params: {
+  dataUri: string;
+  protagonistHint?: string;
+  expectedScenePrompt?: string;
+  narrationText?: string;
+}): {
+  task: 'query';
+  image: string;
+  question: string;
+  reasoning: false;
+  max_tokens: number;
+} {
+  return {
+    task: 'query',
+    image: params.dataUri,
+    question: `Compare the image to this exact intended scene. SCENE PROMPT: "${(params.expectedScenePrompt || '').slice(0, 700)}". NARRATION: "${(params.narrationText || '').slice(0, 350)}". Reply ONLY valid JSON: {"isCollageOrGrid":boolean,"hasFloatingLogoOrText":boolean,"hasDuplicateHero":boolean,"isSceneRelevant":boolean,"detectedSubjects":"short list","reason":"short explanation"}. Set isSceneRelevant=false when the main visible subject/action does not clearly match the scene prompt and narration, including unrelated sports, football players, vehicles, professions, settings, or random stock imagery not requested. Do not reject merely for a different camera angle or reasonable visual metaphor. Also check for collage/grid, floating sticker/logo/garbled text, and duplicate ${params.protagonistHint || 'main hero'}.`,
+    reasoning: false,
+    max_tokens: 192,
+  };
+}
+
+export function extractCloudflareVisionQaAnswer(payload: unknown): string {
+  if (!payload || typeof payload !== 'object') return '';
+  const result = (payload as {
+    result?: { answer?: unknown; description?: unknown; response?: unknown };
+  }).result;
+  return String(result?.answer ?? result?.description ?? result?.response ?? '').trim();
+}
+
 async function checkImageWithVisionModel(params: {
   dataUri: string;
   protagonistHint?: string;
@@ -840,7 +871,7 @@ async function checkImageWithVisionModel(params: {
     const apiToken = cfg.cloudflare.apiToken.trim();
     const imgBytes = Array.from(Buffer.from(m[1].replace(/\s+/g, ''), 'base64'));
     const res = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/llava-hf/llava-1.5-7b-hf`,
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_VISION_QA_MODEL_ID}`,
       {
         method: 'POST',
         headers: {
@@ -848,11 +879,7 @@ async function checkImageWithVisionModel(params: {
           'Content-Type': 'application/json',
         },
         signal: AbortSignal.timeout(4500),
-        body: JSON.stringify({
-          image: imgBytes,
-          prompt: `Compare the image to this exact intended scene. SCENE PROMPT: "${(params.expectedScenePrompt || '').slice(0, 700)}". NARRATION: "${(params.narrationText || '').slice(0, 350)}". Reply ONLY valid JSON: {"isCollageOrGrid":boolean,"hasFloatingLogoOrText":boolean,"hasDuplicateHero":boolean,"isSceneRelevant":boolean,"detectedSubjects":"short list","reason":"short explanation"}. Set isSceneRelevant=false when the main visible subject/action does not clearly match the scene prompt and narration, including unrelated sports, football players, vehicles, professions, settings, or random stock imagery not requested. Do not reject merely for a different camera angle or reasonable visual metaphor. Also check for collage/grid, floating sticker/logo/garbled text, and duplicate ${params.protagonistHint || 'main hero'}.`,
-          max_tokens: 90,
-        }),
+        body: JSON.stringify(buildCloudflareVisionQaRequest(params)),
       }
     );
     if (!res.ok) {
@@ -860,7 +887,7 @@ async function checkImageWithVisionModel(params: {
       return { passed: false, reason: `Vision QA request failed with HTTP ${res.status}.` };
     }
     const json = await res.json().catch(() => null);
-    const rawDesc = String(json?.result?.description || json?.result?.response || '').trim();
+    const rawDesc = extractCloudflareVisionQaAnswer(json);
     const decision = evaluateVisionQaDescription(rawDesc);
     if (!decision.passed) {
       logImageProviderDiagnostic('vision_invalid_or_rejected_verdict', { reason: decision.reason });
