@@ -353,7 +353,7 @@ export async function POST(req: NextRequest) {
                 userUid: decoded.uid,
                 projectId,
                 renderProvider: 'cloudflare_h264_master_compiler',
-                externalRenderId: `cloudflare_master_v1_${rendererRequestId}`,
+                externalRenderId: `cloudflare_master_v1_${rendererRequestId}_${sortedScenes.length}`,
                 resolution: String(body.resolution || '720p'),
                 aspectRatio: targetAspect,
                 format: 'mp4',
@@ -403,7 +403,15 @@ export async function POST(req: NextRequest) {
                       progress: 95,
                       updatedAt: new Date(),
                     })
-                    .where(eq(projects.id, projectId));
+                    .where(eq(projects.id, projectId))
+                    .catch((error) => {
+                      // Finalization will also set project status; dispatch acceptance must
+                      // not be converted into a credit-refunded failure by this write.
+                      console.error(
+                        '[render] Cloudflare job accepted; project status update deferred:',
+                        error instanceof Error ? error.message : String(error)
+                      );
+                    });
 
                   return NextResponse.json({
                     renderJob: queuedJob,
