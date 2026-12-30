@@ -58,12 +58,10 @@ jobs:
           node --input-type=module <<'NODE'
           import { createHash, createHmac } from 'node:crypto';
           import { writeFile } from 'node:fs/promises';
-          import { S3Client, PutObjectCommand, DeleteObjectCommand } from process.env.RUNNER_TEMP
-            ? await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/client-s3/dist-es/index.js')
-            : await import('@aws-sdk/client-s3');
-          import { getSignedUrl } from process.env.RUNNER_TEMP
-            ? await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/s3-request-presigner/dist-es/index.js')
-            : await import('@aws-sdk/s3-request-presigner');
+          const sdk = await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/client-s3/dist-es/index.js');
+          const presigner = await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/s3-request-presigner/dist-es/index.js');
+          const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = sdk;
+          const { getSignedUrl } = presigner;
 
           const required = ['RENDERER_HMAC_SECRET', 'CLOUDFLARE_ACCOUNT_ID',
             'CLOUDFLARE_R2_ACCESS_KEY_ID', 'CLOUDFLARE_R2_SECRET_ACCESS_KEY'];
@@ -94,8 +92,8 @@ jobs:
 
           await s3.send(new PutObjectCommand({ Bucket: bucket, Key: imageKey, Body: png, ContentType: 'image/png' }));
           await s3.send(new PutObjectCommand({ Bucket: bucket, Key: audioKey, Body: wav, ContentType: 'audio/wav' }));
-          const imageUrl = await getSignedUrl(s3, new (await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/client-s3/dist-es/index.js')).GetObjectCommand({ Bucket: bucket, Key: imageKey }), { expiresIn: 1800 });
-          const audioUrl = await getSignedUrl(s3, new (await import(process.env.RUNNER_TEMP + '/r2-smoke/node_modules/@aws-sdk/client-s3/dist-es/index.js')).GetObjectCommand({ Bucket: bucket, Key: audioKey }), { expiresIn: 1800 });
+          const imageUrl = await getSignedUrl(s3, new GetObjectCommand({ Bucket: bucket, Key: imageKey }), { expiresIn: 1800 });
+          const audioUrl = await getSignedUrl(s3, new GetObjectCommand({ Bucket: bucket, Key: audioKey }), { expiresIn: 1800 });
           for (const [label, url] of [['image', imageUrl], ['audio', audioUrl]]) {
             const response = await fetch(url);
             if (!response.ok) throw new Error(`Signed R2 ${label} GET failed with HTTP ${response.status}`);
