@@ -40,6 +40,10 @@ import {
   runOrchestrationReasoning,
   generateVoiceoverNarration,
   alignAudioWithDeepgramNova2,
+  evaluateVisionQaDescription,
+  buildCloudflareVisionQaRequest,
+  extractCloudflareVisionQaAnswer,
+  CLOUDFLARE_VISION_QA_MODEL_ID,
 } from './provider-registry.ts';
 import {
   compileRealMp4MasterFromScenes,
@@ -150,10 +154,54 @@ test('1b. generateVoiceoverNarration rejects cue-only input and strips audio_cue
       voice.sanitizedText,
       'Deep focus happens when only your desk lamp stays lit.'
     );
+    assert.equal(voice.isSyntheticFallback, true, 'Offline tone output must never masquerade as spoken narration.');
     const measured = await measureAudioDataUriDurationSec(voice.audioDataUrl, 3);
     assert.ok(measured >= 1.5, `Expected valid WAV audio duration >= 1.5s, got ${measured}`);
   } finally {
     if (prevKey !== undefined) process.env.ELEVENLABS_API_KEY = prevKey;
+  }
+});
+
+test('1c. Deepgram Aura-2 provides spoken narration as ElevenLabs failover and chunks long scripts safely', async () => {
+  const previousElevenLabsKey = process.env.ELEVENLABS_API_KEY;
+  const previousDeepgramKey = process.env.DEEPGRAM_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.ELEVENLABS_API_KEY = '';
+  process.env.DEEPGRAM_API_KEY = 'test-deepgram-key';
+  const requests: Array<{ url: string; text: string }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const payload = JSON.parse(String(init?.body || '{}')) as { text?: string };
+    requests.push({ url, text: payload.text || '' });
+    return new Response(new Uint8Array([0xff, 0xfb, 0x90, 0x64, ...new Array(256).fill(0)]), {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const longScript = Array.from(
+      { length: 30 },
+      (_, index) => `The narrator explains how careful planning turns challenge ${index + 1} into a clear path forward.`
+    ).join(' ');
+    const voice = await generateVoiceoverNarration({
+      text: longScript,
+      voiceName: 'Kore',
+    });
+
+    assert.equal(voice.providerUsed, 'deepgram_tts');
+    assert.equal(voice.modelUsed, 'aura-2-thalia-en');
+    assert.ok(voice.audioDataUrl.startsWith('data:audio/mpeg;base64,'));
+    assert.ok(requests.length > 1, 'Long scripts should be split into multiple Deepgram requests.');
+    assert.ok(requests.every((request) => request.url.includes('/v1/speak?')));
+    assert.ok(requests.every((request) => request.text.length <= 2000));
+    assert.ok(requests.every((request) => request.text.length > 0));
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousElevenLabsKey === undefined) delete process.env.ELEVENLABS_API_KEY;
+    else process.env.ELEVENLABS_API_KEY = previousElevenLabsKey;
+    if (previousDeepgramKey === undefined) delete process.env.DEEPGRAM_API_KEY;
+    else process.env.DEEPGRAM_API_KEY = previousDeepgramKey;
   }
 });
 
@@ -1355,3 +1403,47 @@ test('10. Character Cast Cards, Next Episode chaining, Channel Presets, Retentio
 });
 
 
+
+
+test('Cloudflare vision QA uses the supported Moondream query schema', () => {
+  const dataUri = 'data:image/png;base64,aGVsbG8=';
+  const request = buildCloudflareVisionQaRequest({
+    dataUri,
+    protagonistHint: 'the lighthouse keeper',
+    expectedScenePrompt: 'A lighthouse keeper stands on a stormy cliff.',
+    narrationText: 'The keeper watches the storm.',
+  });
+
+  assert.equal(CLOUDFLARE_VISION_QA_MODEL_ID, '@cf/moondream/moondream3.1-9B-A2B');
+  assert.equal(request.task, 'query');
+  assert.equal(request.image, dataUri);
+  assert.equal(request.reasoning, false);
+  assert.equal(request.max_tokens, 192);
+  assert.match(request.question, /A lighthouse keeper stands on a stormy cliff/);
+  assert.match(request.question, /The keeper watches the storm/);
+  assert.match(request.question, /duplicate the lighthouse keeper/);
+  assert.equal(
+    extractCloudflareVisionQaAnswer({ result: { answer: '  {"isSceneRelevant":true}  ' } }),
+    '{"isSceneRelevant":true}'
+  );
+  assert.equal(extractCloudflareVisionQaAnswer({ result: { response: 'fallback answer' } }), 'fallback answer');
+});
+
+test('Vision QA fails closed unless the model explicitly confirms scene relevance', () => {
+  const accepted = evaluateVisionQaDescription(
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true,"detectedSubjects":"a climber on a ridge"}'
+  );
+  assert.equal(accepted.passed, true);
+
+  for (const invalid of [
+    '',
+    'not json',
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false}',
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":false,"reason":"unrelated football match"}',
+    '{"isCollageOrGrid":true,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true}',
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":true,"hasDuplicateHero":false,"isSceneRelevant":true}',
+    '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":true,"isSceneRelevant":true}',
+  ]) {
+    assert.equal(evaluateVisionQaDescription(invalid).passed, false, `Expected rejection for: ${invalid}`);
+  }
+});

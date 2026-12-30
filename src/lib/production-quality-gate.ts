@@ -1,5 +1,6 @@
 import { inflateSync } from 'node:zlib';
 import { and, asc, desc, eq } from 'drizzle-orm';
+import { sanitizeNarrationForTts } from './script-sanitizer-and-bible.ts';
 import { db } from '../db/index.ts';
 import { generationJobs, projects, scenes } from '../db/schema.ts';
 
@@ -345,9 +346,21 @@ export function analyzePngDataUri(imageUrl: string | null | undefined): PngFrame
   };
 }
 
-function checkCaptionCues(
+function normalizeCaptionWords(value: string): string[] {
+  return value
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+export function checkCaptionCues(
   raw: unknown,
-  durationSec: number
+  durationSec: number,
+  narrationText?: string | null
 ): {
   cueCount: number;
   problems: Array<{ code: QualityGateIssueCode; message: string }>;
@@ -417,6 +430,27 @@ function checkCaptionCues(
     previousEnd = Math.max(previousEnd, endSec);
   }
 
+  const spokenWords = normalizeCaptionWords(sanitizeNarrationForTts(String(narrationText || '')));
+  const captionWords = normalizeCaptionWords(
+    raw
+      .map((cue) =>
+        cue && typeof cue === 'object' && !Array.isArray(cue)
+          ? String((cue as Record<string, unknown>).text || '')
+          : ''
+      )
+      .join(' ')
+  );
+  if (
+    spokenWords.length > 0 &&
+    captionWords.length > 0 &&
+    spokenWords.join(' ') !== captionWords.join(' ')
+  ) {
+    problems.push({
+      code: 'caption_problem',
+      message: 'caption text does not match the scene narration.',
+    });
+  }
+
   return { cueCount: raw.length, problems };
 }
 
@@ -435,7 +469,7 @@ function evaluateSceneQuality(
   const hasAudio = liveAssets
     ? hasAudioReference
     : !scene.audioClipUrl || hasAudioReference;
-  const captions = checkCaptionCues(scene.captionCuesJson, durationValid ? durationSec : 0);
+  const captions = checkCaptionCues(scene.captionCuesJson, durationValid ? durationSec : 0, scene.narrationText);
   const hasCaptions = captions.problems.length === 0;
 
   if (checkSceneStatus && scene.status === 'failed') {

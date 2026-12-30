@@ -1,4 +1,10 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
   r2Storage,
   CloudflareR2StorageAdapter,
@@ -158,6 +164,27 @@ export async function generateSignedMediaUrl(params: {
   return r2Storage.generateSignedUrl(params);
 }
 
+export async function renewStoredMediaUrl(params: {
+  objectKey: string;
+  storageProvider: 'cloudflare_r2' | 'local_signed';
+  contentType?: string;
+  expiresInSec?: number;
+}): Promise<string> {
+  const signed = await generateSignedMediaUrl({
+    objectKey: params.objectKey,
+    operation: 'get',
+    contentType: params.contentType,
+    expiresInSec: params.expiresInSec ?? 7 * 24 * 3600,
+    forceLocalSigned: params.storageProvider === 'local_signed',
+  });
+  if (signed.storageProvider !== params.storageProvider) {
+    throw new Error(
+      `Cannot renew ${params.storageProvider} media URL while that storage provider is unavailable.`
+    );
+  }
+  return signed.signedUrl;
+}
+
 /**
  * Directly uploads a real media binary or manifest buffer to Cloudflare R2 (or confined local vault fallback)
  * and returns a verified signed download URL pointing to the actual stored bytes.
@@ -170,6 +197,99 @@ export async function uploadMediaBufferToR2(params: {
   metadata?: Record<string, string>;
 }): Promise<R2PutObjectResult> {
   return r2Storage.putObject(params);
+}
+
+/**
+ * Downloads an external MP4 to bounded temporary disk storage, then streams that file
+ * into R2. This avoids holding large provider responses and a second concatenated Buffer
+ * in Render's memory while preserving exact byte-count verification.
+ */
+export async function downloadAndStoreExternalVideoToR2(params: {
+  sourceUrl: string;
+  objectKey: string;
+  maxBytes?: number;
+  timeoutMs?: number;
+}): Promise<R2PutObjectResult> {
+  const safe = validateSafeExternalUrl(params.sourceUrl);
+  if (!safe.valid) throw new Error('External video URL failed safety validation.');
+  let source: URL;
+  try { source = new URL(params.sourceUrl); } catch { throw new Error('External video URL is malformed.'); }
+  if (source.protocol !== 'https:' || source.username || source.password || source.port || source.hash) {
+    throw new Error('External video URLs must use HTTPS without embedded credentials, custom ports, or fragments.');
+  }
+
+  const maxBytes = params.maxBytes ?? 512 * 1024 * 1024;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 1024) {
+    throw new Error('External video byte limit is invalid.');
+  }
+  const response = await fetch(source, {
+    signal: AbortSignal.timeout(params.timeoutMs ?? 30000),
+    redirect: 'error',
+  });
+  if (!response.ok || !response.body) {
+    throw new Error(`External video download failed with HTTP ${response.status}.`);
+  }
+
+  const contentType = (response.headers.get('content-type') || '')
+    .split(';')[0].trim().toLowerCase();
+  if (contentType && !['video/mp4', 'application/octet-stream', 'binary/octet-stream'].includes(contentType)) {
+    throw new Error(`External video endpoint returned unexpected content type: ${contentType}.`);
+  }
+  const declaredHeader = response.headers.get('content-length');
+  const declaredSize = declaredHeader === null ? null : Number(declaredHeader);
+  if (declaredSize !== null &&
+      (!Number.isSafeInteger(declaredSize) || declaredSize < 0 || declaredSize > maxBytes)) {
+    throw new Error('External video returned an invalid or oversized Content-Length.');
+  }
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'storyframe-video-ingest-'));
+  const filePath = path.join(tempDir, 'source.mp4');
+  let received = 0;
+  const limiter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      received += chunk.byteLength;
+      if (received > maxBytes) {
+        callback(new Error('External MP4 exceeds the configured byte limit.'));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+
+  try {
+    await pipeline(
+      Readable.fromWeb(response.body as never),
+      limiter,
+      createWriteStream(filePath, { flags: 'wx' })
+    );
+    if (received <= 1024 || (declaredSize !== null && received !== declaredSize)) {
+      throw new Error('External MP4 is empty, incomplete, or truncated.');
+    }
+    const fileStat = await fs.stat(filePath);
+    if (fileStat.size !== received) throw new Error('Temporary MP4 size verification failed.');
+    const uploaded = await uploadMediaFileToR2({
+      objectKey: params.objectKey,
+      filePath,
+      sizeBytes: received,
+      contentType: 'video/mp4',
+    });
+    if (uploaded.sizeBytes !== received) throw new Error('R2 upload size did not match the downloaded MP4.');
+    return uploaded;
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+/** Uploads a verified temporary media file to R2 without buffering it into process memory. */
+export async function uploadMediaFileToR2(params: {
+  objectKey: string;
+  filePath: string;
+  sizeBytes: number;
+  contentType: string;
+  expiresInSec?: number;
+  metadata?: Record<string, string>;
+}): Promise<R2PutObjectResult> {
+  return r2Storage.putFileObject(params);
 }
 
 export function decodeDataUriImage(
@@ -416,6 +536,22 @@ export function isAllowedInlineMediaTarget(
 ): table is InlineMediaTable {
   if (!(table in VALID_INLINE_TABLE_COLS)) return false;
   return VALID_INLINE_TABLE_COLS[table as InlineMediaTable].has(col as InlineMediaColumn);
+}
+
+export function signedMediaUrlReferencesObjectKey(mediaUrl: string, objectKey: string): boolean {
+  if (!mediaUrl || !objectKey) return false;
+  try {
+    const url = new URL(mediaUrl, 'https://storyframe.invalid');
+    if (url.pathname === '/api/storage/signed') {
+      return url.searchParams.get('key') === objectKey && url.searchParams.get('op') === 'get';
+    }
+    return (
+      url.searchParams.has('X-Amz-Signature') &&
+      decodeURIComponent(url.pathname).replace(/^\/+/, '').endsWith(objectKey)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function decodeDataUriBinary(

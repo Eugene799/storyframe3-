@@ -19,6 +19,8 @@ import { eq, desc, and, inArray, sql } from 'drizzle-orm';
 import {
   INLINE_MEDIA_PLACEHOLDER,
   createSignedInlineMediaUrl,
+  renewStoredMediaUrl,
+  signedMediaUrlReferencesObjectKey,
 } from './crypto-and-storage.ts';
 
 import { INITIAL_STUDIO_ADMIN_EMAIL } from './firebase-admin.ts';
@@ -115,6 +117,69 @@ function redactInlineDataColumn<T extends string | null>(
   col: Parameters<typeof sql>[1]
 ) {
   return sql<T>`CASE WHEN ${col} LIKE 'data:%' THEN ${INLINE_MEDIA_PLACEHOLDER} ELSE ${col} END`;
+}
+
+export async function refreshStoredSceneVideoClipUrls<
+  T extends { id: number; videoClipUrl: string | null }
+>(uid: string, sceneRows: readonly T[]): Promise<T[]> {
+  if (sceneRows.length === 0) return [];
+  const sceneIds = sceneRows.map((scene) => scene.id);
+  const storedVideoAssets = await withDbReadRetry(() =>
+    db
+      .select({
+        sceneId: assets.sceneId,
+        objectKey: assets.objectKey,
+        mediaUrl: assets.mediaUrl,
+        mimeType: assets.mimeType,
+        storageProvider: assets.storageProvider,
+      })
+      .from(assets)
+      .where(
+        and(
+          eq(assets.userUid, uid),
+          eq(assets.assetType, 'video'),
+          inArray(assets.sceneId, sceneIds)
+        )
+      )
+      .orderBy(desc(assets.createdAt))
+  );
+  const assetBySceneId = new Map<number, (typeof storedVideoAssets)[number]>();
+  for (const asset of storedVideoAssets) {
+    if (
+      asset.sceneId !== null &&
+      !assetBySceneId.has(asset.sceneId) &&
+      signedMediaUrlReferencesObjectKey(asset.mediaUrl, asset.objectKey)
+    ) {
+      assetBySceneId.set(asset.sceneId, asset);
+    }
+  }
+
+  const signedUrlCache = new Map<string, Promise<string>>();
+  return Promise.all(
+    sceneRows.map(async (scene) => {
+      const asset = assetBySceneId.get(scene.id);
+      if (
+        !asset ||
+        (asset.storageProvider !== 'cloudflare_r2' && asset.storageProvider !== 'local_signed') ||
+        !scene.videoClipUrl ||
+        !signedMediaUrlReferencesObjectKey(scene.videoClipUrl, asset.objectKey)
+      ) {
+        return scene;
+      }
+
+      const cacheKey = `${asset.storageProvider}:${asset.objectKey}:${asset.mimeType}`;
+      let signedUrl = signedUrlCache.get(cacheKey);
+      if (!signedUrl) {
+        signedUrl = renewStoredMediaUrl({
+          objectKey: asset.objectKey,
+          storageProvider: asset.storageProvider,
+          contentType: asset.mimeType,
+        });
+        signedUrlCache.set(cacheKey, signedUrl);
+      }
+      return { ...scene, videoClipUrl: await signedUrl };
+    })
+  );
 }
 
 export async function getStudioBootstrapData(uid: string) {
@@ -228,18 +293,27 @@ export async function getStudioBootstrapData(uid: string) {
           : proj.thumbnailUrl,
     }));
 
-    const userAssets = rawAssets.map((asset) => ({
-      ...asset,
-      mediaUrl:
-        asset.mediaUrl === INLINE_MEDIA_PLACEHOLDER
-          ? createSignedInlineMediaUrl({
-              table: 'assets',
-              col: 'media_url',
-              id: asset.id,
-              uid,
-            })
-          : asset.mediaUrl,
-    }));
+    const userAssets = await Promise.all(
+      rawAssets.map(async (asset) => ({
+        ...asset,
+        mediaUrl:
+          asset.mediaUrl === INLINE_MEDIA_PLACEHOLDER
+            ? createSignedInlineMediaUrl({
+                table: 'assets',
+                col: 'media_url',
+                id: asset.id,
+                uid,
+              })
+            : signedMediaUrlReferencesObjectKey(asset.mediaUrl, asset.objectKey) &&
+                (asset.storageProvider === 'cloudflare_r2' || asset.storageProvider === 'local_signed')
+              ? await renewStoredMediaUrl({
+                  objectKey: asset.objectKey,
+                  storageProvider: asset.storageProvider,
+                  contentType: asset.mimeType,
+                })
+              : asset.mediaUrl,
+      }))
+    );
 
     const safeSettings = sanitizeSettingsForClient(settingsList[0]);
     const projectIds = userProjects.map((p) => p.id);
@@ -334,7 +408,8 @@ export async function getStudioBootstrapData(uid: string) {
       ])
     );
 
-    const userScenes = rawScenes.map((sc) => ({
+    const renewedSceneVideoUrls = await refreshStoredSceneVideoClipUrls(uid, rawScenes);
+    const userScenes = renewedSceneVideoUrls.map((sc) => ({
       ...sc,
       imageUrl:
         sc.imageUrl === INLINE_MEDIA_PLACEHOLDER

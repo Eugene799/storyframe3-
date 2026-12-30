@@ -1,6 +1,6 @@
 import { getServerEnvConfig } from './env-config.ts';
 import { generateVoiceoverNarration } from './provider-registry.ts';
-import { validateSafeExternalUrl, uploadMediaBufferToR2 } from './crypto-and-storage.ts';
+import { validateSafeExternalUrl, uploadMediaFileToR2 } from './crypto-and-storage.ts';
 import { compileRealMp4MasterFromScenes } from './media-compiler.ts';
 import { buildCaptionCues } from './scene-planner.ts';
 
@@ -949,6 +949,7 @@ export async function dispatchCloudMp4MasterRender(params: {
 
   // 1. Compile a genuine, ffprobe-verified H.264 High Profile (30fps) / 48kHz AAC MP4 master video binary
   const compiled = await compileRealMp4MasterFromScenes({
+    outputMode: 'file',
     scenes: params.scenes.map((s) => ({
       sceneNumber: s.sceneNumber,
       title: s.title,
@@ -1018,11 +1019,12 @@ export async function dispatchCloudMp4MasterRender(params: {
 
   // 3. Upload the REAL compiled MP4 binary Buffer to Cloudflare R2 (or confined local vault fallback)
   const r2ObjectKey = `renders/${params.userUid}/project_${params.projectId}_master_h264_${Date.now()}.mp4`;
-  const r2Upload = await uploadMediaBufferToR2({
+  const r2Upload = await uploadMediaFileToR2({
     objectKey: r2ObjectKey,
+    filePath: compiled.mp4FilePath,
+    sizeBytes: compiled.fileSizeBytes,
     contentType: 'video/mp4',
-    body: compiled.mp4Buffer,
-  });
+  }).finally(() => compiled.cleanup());
 
   // 4. Dispatch completion email via RESEND_API_KEY if configured
   let resendDispatched = false;

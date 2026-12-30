@@ -86,6 +86,21 @@ export async function POST(req: NextRequest) {
         : body.qualityTier === 'standard'
         ? 'standard'
         : 'fast_preview';
+    const generationMode =
+      body.generationMode === 'script_to_video' ||
+      body.generationMode === 'image_to_video'
+        ? body.generationMode
+        : 'text_to_video';
+    const aspectRatio =
+      body.aspectRatio === '9:16' ||
+      body.aspectRatio === '1:1' ||
+      body.aspectRatio === '16:9'
+        ? body.aspectRatio
+        : '16:9';
+    const generateLiveAssets =
+      typeof body.generateLiveAssets === 'boolean'
+        ? body.generateLiveAssets
+        : body.generateLiveAssets !== 'false';
 
     const previewPlan = calculateScenePlan({
       targetDurationSec,
@@ -120,14 +135,14 @@ export async function POST(req: NextRequest) {
             title,
             prompt,
             formatType,
-            generationMode: body.generationMode || 'text_to_video',
+            generationMode,
             targetDurationSec,
-            aspectRatio: body.aspectRatio || '16:9',
+            aspectRatio,
             visualStyle: body.visualStyle || 'Cinematic Documentary',
             qualityTier,
             targetPlatform: body.targetPlatform || (formatType === 'short_form' ? 'YouTube Shorts' : 'YouTube'),
             voiceName: body.voiceName || 'Kore',
-            generateLiveAssets: Boolean(body.generateLiveAssets ?? true),
+            generateLiveAssets,
             videoRoutingMode: body.videoRoutingMode,
             budgetCapUsd:
               body.budgetCapUsd !== undefined ? Number(body.budgetCapUsd) : undefined,
