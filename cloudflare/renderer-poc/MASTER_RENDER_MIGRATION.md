@@ -1,75 +1,80 @@
 # Cloudflare full-master renderer migration contract
 
-Status: Cloudflare master-renderer deployment and a two-scene live queue smoke test are complete. Production routing remains on Render; application dispatch/finalization and parity/reliability release gates remain open.
+Status: Cloudflare master renderer is deployed and its live two-scene queue smoke test passed. The Render API now has a disabled-by-default authenticated dispatch/status/finalization path. Production routing remains on the existing Render compiler until parity and reliability gates pass.
 
 ## Objective
 
-Move only the final FFmpeg master compilation from the Render web process to the Cloudflare renderer. Keep StoryFrame's production worker responsible for the 12 production stages (planning, provider calls, media generation, narration, captions, QA decisions, and database lifecycle). The existing Render master compiler remains the rollback path until Cloudflare passes parity and failure-recovery tests.
+Move only final FFmpeg master compilation from the Render web process to the Cloudflare renderer. Keep StoryFrame's production worker responsible for its 12 production stages (planning, provider calls, media generation, narration, captions, QA decisions, and database lifecycle). The existing Render master compiler remains the rollback path.
 
-The deployed Cloudflare Worker accepts versioned multi-scene master manifests. It has completed a live two-scene Queue -> Durable Object -> Container -> FFmpeg -> R2 smoke test. The smoke fixture used the container's generated fallback visual and synthetic music bed; signed R2 input-media downloads and project-level parity remain unverified.
+The live smoke fixture used a generated fallback visual and synthetic music bed. Signed R2 input-media downloads and full project parity remain unverified.
 
-## Findings from the current implementation
+## Current implementation
 
-The Render compiler in `src/lib/media-compiler.ts` accepts multi-scene inputs and builds a multi-input FFmpeg filter graph. It supports scene image/video/audio, trims, narration, captions, camera motion, transitions, overlays, music beds, subtitle burn-in, H.264 High / Level 4.1 / 30fps, AAC 48kHz stereo, and post-render QA.
+- Worker HMAC-authenticated `POST /enqueue` and `GET /status`.
+- Queue -> Durable Object -> FFmpeg Container -> R2 master MP4.
+- Versioned schema v1 validation, bounded media inputs, compiler QA, and Worker-side output metadata checks.
+- Render API opt-in dispatch helper in `src/lib/cloudflare-master-render.ts`.
+- Existing authenticated `POST /api/render` can enqueue Cloudflare work only when `CLOUDFLARE_MASTER_RENDER_ENABLED=true` and required credentials/storage configuration are present.
+- Existing authenticated `GET /api/render?jobId=...` polls the Cloudflare job and finalizes the render job, project, and asset after validating output metadata and the R2 object.
+- Terminal queue failure is finalized as a failed render and refunds the matching credit-ledger deduction under a locked render-job transaction.
+- If source media is not already in the expected account's `story-frames` R2 bucket, the API uses the established Render compiler path instead.
+- The feature flag is not enabled by this code change. Render remains the production default.
 
-The Cloudflare Worker validates HMAC-signed requests, validates legacy and schemaVersion 1 master manifests, dispatches through the configured Queue, starts the FFmpeg container through a Durable Object, validates compiler output/QA metadata, and stores master MP4 output plus status metadata in the `story-frames` R2 bucket. The production Render route still invokes `compileRealMp4MasterFromScenes` directly; no production dispatch to Cloudflare is enabled.
+## Enablement prerequisites (do not enable yet)
+
+- `CLOUDFLARE_MASTER_RENDER_ENABLED=true` (explicit server-side opt-in only).
+- `CLOUDFLARE_RENDERER_HMAC_SECRET` (same dedicated HMAC secret as the Worker; never expose or log it).
+- `CLOUDFLARE_ACCOUNT_ID` or `R2_ACCOUNT_ID`.
+- `CLOUDFLARE_R2_BUCKET_NAME=story-frames`.
+- Optional `CLOUDFLARE_RENDERER_URL`; defaults to the deployed StoryFrame renderer Worker URL.
+
+No client-controlled renderer switch is accepted. The feature remains disabled until CI, live signed-source-media tests, parity, and failure-recovery checks pass.
 
 ## Versioned job contract
 
-Use a versioned, JSON-only manifest. Do not embed media bytes or base64 payloads. Every supplied media reference must be a short-lived HTTPS URL for an object in the configured `story-frames` R2 bucket.
-
-Top-level fields:
-
 - `schemaVersion`: integer, initially `1`.
-- `projectId`, `jobId`: bounded opaque identifiers; the pair is the idempotency key.
+- `projectId`, `jobId`: bounded opaque identifiers; pair is the idempotency key.
 - `createdAt`, `expiresAt`: ISO timestamps; reject expired jobs.
-- `output`: aspect ratio, resolution, fps (30), target video codec/profile/level, audio codec/sample rate/channels, and output key prefix.
-- `globalStyle`: validated style-bible fields required by the compiler; no executable expressions or arbitrary FFmpeg arguments.
+- `output`: aspect ratio, resolution, fps (30), video/audio profile, and canonical R2 output key prefix.
+- `globalStyle`: validated style-bible fields; no executable expressions or arbitrary FFmpeg arguments.
 - `preferences`: normalized caption style, audio bed preset, subtitle-burn setting, and music-bed setting.
-- `scenes`: ordered array, maximum 150. Each scene contains scene number, title, duration, optional trims, narration text, audio cue, caption cues, allowlisted camera movement and transition, bounded text overlay, and optional image/video/audio media references.
-- `callback`: optional fixed StoryFrame callback route identifier, not an arbitrary URL. Callback destination is configured server-side.
+- `scenes`: ordered array, maximum 150; each includes scene number, title, duration, optional trims, narration, audio cue, caption cues, allowlisted camera movement/transition, bounded overlay, and optional image/video/audio media references.
+- Media URLs must be short-lived HTTPS URLs for this account's `story-frames` R2 bucket.
 
-The hard manifest cap is 1 MiB. Per-field and per-array limits are enforced. Reject unknown schema versions, duplicate/out-of-order scene numbers, invalid durations, invalid timestamps, unsupported presets, and unknown FFmpeg-affecting values.
+The manifest cap is 1 MiB. The total duration is at most 900 seconds and each scene is at most 120 seconds.
 
-## Rendering and storage contract
+## Render and storage contract
 
-1. The Worker validates HMAC, timestamp, exact request bytes, schema version, identifiers, expiry, scene count, and manifest limits before queue acceptance.
-2. Queue processing writes `pending` then `running` status. Duplicate deliveries must return the existing completed result or resume a safely checkpointed phase; never create duplicate final assets.
-3. The container materializes supplied media into an isolated temporary directory. It validates every URL independently, disables redirects, enforces HTTPS/host/bucket allowlists and byte caps, and cleans up on every exit path.
-4. Keep FFmpeg arguments as arrays (never shell strings), validate user-controlled values against allowlists, and bound subprocess time, stdout/stderr, disk use, memory, scene count, and output size.
-5. Produce the target export contract: H.264 High Profile Level 4.1, 30fps, yuv420p, AAC 48kHz stereo when audio exists, faststart MP4. Run ffprobe and post-render QA before marking the job completed.
-6. Stream or multipart-upload the final file to R2 without buffering the entire MP4 in Worker memory. Persist object key, ETag, byte size, exact duration, codec metadata, dimensions, scene count, and QA report.
-7. Mark `completed` only after the R2 object and status record are verified. On permanent failure write a bounded, sanitized error and terminal status; retry transient failures with capped attempts and a DLQ.
+1. Worker validates HMAC, timestamp, exact request bytes, schema version, identifiers, expiry, scene count, and manifest limits.
+2. Queue processing writes `pending` then `running`; retries and dead-letter failure are bounded.
+3. Container downloads supplied media into an isolated temporary directory, validates every URL, disables redirects, enforces host/bucket and byte limits, and cleans up.
+4. FFmpeg arguments remain arrays; user-controlled values are allowlisted; subprocess time, output, disk, memory, and file sizes are bounded.
+5. Output must satisfy H.264 High Level 4.1, 30fps, yuv420p, AAC 48kHz stereo, ffprobe metadata, and compiler QA.
+6. Worker writes MP4 and metadata to R2, then publishes a completed status record with object key, ETag, size, codec, scene count, duration, and QA status.
 
-## Long-form execution and queue limits
+## StoryFrame finalization and rollback
 
-The product permits long-form projects up to 900 seconds and 150 scenes. A single queue delivery/render request must not be assumed to fit within the supported wall-clock duration. Benchmark cold start, downloads, encode, QA, and upload for short-form and long-form fixtures.
-
-If a full master cannot reliably complete inside the supported execution window, use durable phase checkpoints (asset preparation, scene-segment renders, final concat/transition pass, QA, R2 commit). Each phase must be independently idempotent and checkpoint its R2 artifacts. Preserve cross-scene transitions, music continuity, narration timing, and global subtitles. Long-form support is not complete until this is proven.
-
-## StoryFrame integration and rollback
-
-- Keep the production worker as orchestrator. Submit a fully materialized, validated timeline only when the `final_rendering` stage is ready.
-- Add a server-side feature flag defaulting to the existing Render compiler. Do not expose a client-controlled renderer selector.
-- Persist the Cloudflare job ID and status on the render job record. Use idempotent transitions so retries cannot double-create assets, double-charge credits, or overwrite a newer render.
-- Prefer authenticated callback delivery to the existing app API; otherwise use bounded polling from a trusted server process. Do not allow arbitrary callback URLs from the manifest.
-- On dispatch failure or renderer terminal failure, preserve the existing Render compiler fallback. Do not mark the production stage complete until a verified final asset and QA report are persisted.
-- Keep credit reservation/refund rules unchanged. A renderer retry must never trigger a second credit deduction.
-- Enable traffic only after parity tests pass; start with internal projects and a small canary, then expand. Keep one-step rollback to Render.
+- Credit deduction occurs once before dispatch; the renderer request ID is stored in the credit-ledger metadata.
+- Render job stores a stable `cloudflare_master_v1_<requestId>` external ID.
+- The authenticated status endpoint polls Cloudflare; it validates the exact expected output key, codecs, scene count, QA status, duration, and byte count.
+- StoryFrame obtains a signed R2 URL and verifies the object using a one-byte range GET before finalization.
+- A database transaction locks the render job and writes the completed job, asset, and project final URL atomically. Concurrent pollers cannot create duplicate assets.
+- A terminal queue failure locks the job, marks it failed, and refunds the matching credit deduction once.
+- Source media outside the expected R2 bucket stays on the existing Render compiler path.
+- Render remains the rollback compiler. Do not switch traffic before parity and reliability gates pass.
 
 ## Required test gates
 
-1. Schema tests: malformed JSON, oversized manifests, unknown versions, 0/151 scenes, duplicate scene numbers, invalid timing, oversized caption/overlay fields, unknown presets, and expired manifests.
-2. URL/security tests: HTTP, credentials, custom ports, fragments, redirects, foreign R2 account, wrong bucket, DNS/SSRF edge cases, and expired signed URLs.
-3. Compiler parity fixtures: still-only, mixed image/video, narration-only audio, music bed, captions, each caption preset, transitions, overlays, 9:16, 16:9, 1:1, 1080p eligible cases, and max-scene long-form.
-4. Output QA: ffprobe codec/profile/level/fps/audio sample rate, exact duration tolerance, black/silent segments, visual QA, file integrity, and R2 ETag/size verification.
-5. Reliability: duplicate enqueue, duplicate delivery, worker/container restart, timeout, partial upload, R2 failure, callback retry, DLQ replay, and fallback without double charging.
-6. Load/cost: cold and warm execution timings, peak memory/disk, container sizing, aggregate download size, output size, and per-render Cloudflare cost.
+1. Schema/security: malformed/oversized manifests, unknown versions, 0/151 scenes, duplicate/out-of-order scene numbers, invalid timing, invalid presets, unsafe URLs, foreign account/bucket, redirects, and expired signatures.
+2. Real media parity: still-only, mixed image/video, narration, music, captions, each caption preset, transitions, overlays, 9:16, 16:9, 1:1, and representative documentary/devotional/fiction/animation/tech explainer projects.
+3. Output QA: ffprobe codec/profile/level/fps/audio sample rate, duration tolerance, black/silent segments, visual QA, file integrity, and R2 size/ETag verification.
+4. Reliability: duplicate enqueue/delivery, concurrent status polls, container restart, timeout, partial upload, R2 failure, DLQ replay, finalization retry, and fallback without double charging.
+5. Long-form/cost: cold/warm execution, max-scene/max-duration, peak memory/disk, download/output sizes, and Cloudflare cost.
 
 ## Explicit non-goals
 
-- Moving the 12-stage StoryFrame production pipeline to Cloudflare.
+- Moving the 12-stage production pipeline to Cloudflare.
 - Replacing Render's web/API/auth/database service.
-- Routing production projects before the integration and release gates pass.
-- Creating a paid Render background worker or changing billing.
-- Removing the Render compiler before verified Cloudflare parity.
+- Routing production projects before all release gates pass.
+- Creating a paid Render worker or changing billing.
+- Removing Render compiler before verified Cloudflare parity.
