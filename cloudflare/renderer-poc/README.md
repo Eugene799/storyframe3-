@@ -26,7 +26,7 @@ The live smoke test enqueued and completed a two-scene render in `story-frames`:
 - Output size: 128,012 bytes
 - Compiler QA: passed
 
-The smoke fixture used a generated fallback visual and synthetic music bed. It proves the live queue/container/render/R2 output path, but not yet signed source-media download or visual/audio parity against a Render-produced project.
+The original smoke fixture used a generated fallback visual and synthetic music bed. A second, explicitly confirmed GitHub Actions workflow is now prepared to upload a PNG and PCM WAV to the private `story-frames` bucket using the repository's existing `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, `CLOUDFLARE_R2_SECRET_ACCESS_KEY`, and `RENDERER_HMAC_SECRET` Actions secrets; generate short-lived signed GET URLs; verify both URLs; and render them through the live Worker. It removes the temporary source objects after the render attempt. This signed-source test has not yet been run. Visual/audio parity against a Render-produced project remains a separate release gate.
 
 ## StoryFrame API integration (implemented, disabled by default)
 
