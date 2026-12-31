@@ -1,0 +1,107 @@
+name: Cloudflare Workers AI image smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_smoke:
+        description: "Type SMOKE to authorize up to two test image generations"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-workers-ai-image-smoke
+  cancel-in-progress: false
+
+jobs:
+  image-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require main branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow on main only."
+          exit 1
+
+      - name: Require first run and explicit smoke-test confirmation
+        env:
+          CONFIRM_SMOKE: ${{ inputs.confirm_smoke }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          test "$RUN_ATTEMPT" = "1" || { echo "::error::Workflow reruns are disabled for this smoke test."; exit 1; }
+          test "$CONFIRM_SMOKE" = "SMOKE" || { echo "::error::Enter exactly SMOKE to authorize this smoke test."; exit 1; }
+
+      - name: Generate and validate up to two test images
+        env:
+          CF_WORKER_AI_API_KEY: ${{ secrets.CF_WORKER_AI_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node --input-type=module <<'NODE'
+          const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const apiKey = process.env.CF_WORKER_AI_API_KEY;
+          if (!accountId || !/^[a-f0-9]{32}$/i.test(accountId)) {
+            console.error('WORKERS_AI_IMAGE_SMOKE_FAIL reason=missing_or_invalid_account_id');
+            process.exit(1);
+          }
+          if (!apiKey) {
+            console.error('WORKERS_AI_IMAGE_SMOKE_FAIL reason=missing_api_key');
+            process.exit(1);
+          }
+
+          const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
+          const prompts = [
+            'A simple abstract blue and amber paper-cut landscape, no text or logos.',
+            'A cheerful watercolor illustration of a small potted cactus on a windowsill, no text or logos.'
+          ];
+
+          function requestId(response, data) {
+            const candidate = response.headers.get('cf-ray') || data?.request_id;
+            return typeof candidate === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(candidate)
+              ? candidate
+              : 'unavailable';
+          }
+
+          async function generate(prompt, imageNumber) {
+            let response;
+            try {
+              response = await fetch(endpoint, {
+                method: 'POST',
+                redirect: 'error',
+                signal: AbortSignal.timeout(120_000),
+                headers: {
+                  authorization: `Bearer ${apiKey}`,
+                  'content-type': 'application/json'
+                },
+                body: JSON.stringify({ prompt, steps: 8 })
+              });
+            } catch {
+              console.error(`WORKERS_AI_IMAGE_SMOKE_FAIL image=${imageNumber} status=unavailable request_id=unavailable reason=request_failed`);
+              process.exit(1);
+            }
+
+            let data;
+            try {
+              data = await response.json();
+            } catch {
+              console.error(`WORKERS_AI_IMAGE_SMOKE_FAIL image=${imageNumber} status=${response.status} request_id=${requestId(response)} reason=invalid_response`);
+              process.exit(1);
+            }
+
+            const id = requestId(response, data);
+            const image = data?.result?.image;
+            if (!response.ok || data?.success !== true || typeof image !== 'string' || image.trim().length === 0) {
+              console.error(`WORKERS_AI_IMAGE_SMOKE_FAIL image=${imageNumber} status=${response.status} request_id=${id} reason=provider_error_redacted`);
+              process.exit(1);
+            }
+
+            console.log(`WORKERS_AI_IMAGE_SMOKE_PASS image=${imageNumber} status=${response.status} request_id=${id}`);
+            data = null;
+          }
+
+          for (let index = 0; index < prompts.length; index++) {
+            await generate(prompts[index], index + 1);
+          }
+          NODE
