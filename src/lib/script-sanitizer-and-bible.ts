@@ -1833,6 +1833,11 @@ export function simplifyVisualPromptForRetry(params: {
     .trim();
 }
 
+export function enhanceNighttimeVisualPromptForRetry(prompt: string): string {
+  const basePrompt = prompt.trim().replace(/[.!?]+$/, '');
+  return `${basePrompt}. Clearly nighttime with low-key exposure and deep shadows; keep neon, screens, and practical lights localized as highlights against a dark environment, with no daylight or broad bright illumination.`;
+}
+
 function extractCoreActionSignature(text: string): {
   verb: string | null;
   tokens: Set<string>;

@@ -26,6 +26,7 @@ import {
   extractCanonicalStoryBible,
   stripCollageAndTextTriggers,
   buildSingleShotVisualPrompt,
+  enhanceNighttimeVisualPromptForRetry,
   simplifyVisualPromptForRetry,
   validateStoryContinuityAndRepair,
   detectAndFixNarrationRepetitionAndGrammar,
@@ -381,7 +382,7 @@ test('4. Visual QA gate rejects bright daytime stock, low-detail smears, heavy l
   const goodStock = evaluateStockMetadataRelevance('developer typing desk lamp dark night room', nightBible);
   assert.equal(goodStock.accepted, true);
 
-  // Pure threshold checks (night luminance ceiling tightened to YAVG <= 118)
+  // Nighttime accepts localized highlights and small average shifts, but rejects broad daylight.
   const brightReject = evaluateVisualMetricsAgainstPolicy(
     {
       width: 1080,
@@ -394,6 +395,99 @@ test('4. Visual QA gate rejects bright daytime stock, low-detail smears, heavy l
     { targetAspectRatio: '9:16', isDarkNightMood: true }
   );
   assert.equal(brightReject.passed, false);
+
+  const darkNightPass = evaluateVisualMetricsAgainstPolicy(
+    {
+      width: 1080,
+      height: 1920,
+      avgLuminanceY: 54,
+      luminanceSpread: 170,
+      darkPixelRatio: 0.78,
+      brightPixelRatio: 0.04,
+      edgeDensityScore: 14,
+      blackBorderRatio: 0,
+    },
+    { targetAspectRatio: '9:16', isDarkNightMood: true }
+  );
+  assert.equal(darkNightPass.passed, true);
+
+  const neonNightPass = evaluateVisualMetricsAgainstPolicy(
+    {
+      width: 1080,
+      height: 1920,
+      avgLuminanceY: 122.5,
+      luminanceSpread: 205,
+      darkPixelRatio: 0.42,
+      brightPixelRatio: 0.24,
+      edgeDensityScore: 14,
+      blackBorderRatio: 0,
+    },
+    { targetAspectRatio: '9:16', isDarkNightMood: true }
+  );
+  assert.equal(neonNightPass.passed, true, 'Localized neon highlights should not imply daytime.');
+
+  const brightNeonNightPass = evaluateVisualMetricsAgainstPolicy(
+    {
+      width: 1080,
+      height: 1920,
+      avgLuminanceY: 138,
+      luminanceSpread: 230,
+      darkPixelRatio: 0.43,
+      brightPixelRatio: 0.28,
+      edgeDensityScore: 18,
+      blackBorderRatio: 0,
+    },
+    { targetAspectRatio: '9:16', isDarkNightMood: true }
+  );
+  assert.equal(
+    brightNeonNightPass.passed,
+    true,
+    'A strongly luminous scene can pass when most of the frame remains dark.'
+  );
+
+  const brightDayPassReject = evaluateVisualMetricsAgainstPolicy(
+    {
+      width: 1080,
+      height: 1920,
+      avgLuminanceY: 122.5,
+      luminanceSpread: 160,
+      darkPixelRatio: 0.08,
+      brightPixelRatio: 0.56,
+      edgeDensityScore: 14,
+      blackBorderRatio: 0,
+    },
+    { targetAspectRatio: '9:16', isDarkNightMood: true }
+  );
+  assert.equal(brightDayPassReject.passed, false, 'Broad daylight must fail even inside the tolerance.');
+
+  const borderlinePass = evaluateVisualMetricsAgainstPolicy(
+    {
+      width: 1080,
+      height: 1920,
+      avgLuminanceY: 122.5,
+      luminanceSpread: 90,
+      edgeDensityScore: 14,
+      blackBorderRatio: 0,
+    },
+    { targetAspectRatio: '9:16', isDarkNightMood: true }
+  );
+  assert.equal(borderlinePass.passed, true, 'Default tolerance should accept a minor brightness mismatch.');
+  const strictBorderlineReject = evaluateVisualMetricsAgainstPolicy(
+    {
+      width: 1080,
+      height: 1920,
+      avgLuminanceY: 122.5,
+      luminanceSpread: 90,
+      edgeDensityScore: 14,
+      blackBorderRatio: 0,
+    },
+    { targetAspectRatio: '9:16', isDarkNightMood: true, nightBrightnessTolerance: 0 }
+  );
+  assert.equal(strictBorderlineReject.passed, false, 'Callers can configure stricter borderline tolerance.');
+
+  const nightRetryPrompt = enhanceNighttimeVisualPromptForRetry('A neon city street at midnight.');
+  assert.match(nightRetryPrompt, /low-key exposure and deep shadows/i);
+  assert.match(nightRetryPrompt, /localized as highlights against a dark environment/i);
 
   const blankReject = evaluateVisualMetricsAgainstPolicy(
     {

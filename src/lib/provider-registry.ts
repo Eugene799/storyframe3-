@@ -39,6 +39,7 @@ import {
   detectAndFixNarrationRepetitionAndGrammar,
   finalizeNarrationForTts,
   detectVisualMetaphorRequirement,
+  enhanceNighttimeVisualPromptForRetry,
   evaluateStockMetadataRelevance,
   extractCanonicalStoryBible,
   extractCleanStockQuery,
@@ -1031,25 +1032,33 @@ async function runQaGateOnRemoteOrDataVisual(params: {
   narrationText?: string;
 }): Promise<{ passed: boolean; reasons: string[]; autoCropFilter?: string }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-visqa-'));
+  const reject = (stage: string, reason: string) => {
+    logImageProviderDiagnostic('visual_qa_rejected', {
+      sourceKind: params.sourceUrl.startsWith('data:') ? 'data-uri' : 'remote',
+      stage,
+      reasons: [reason],
+    });
+    return { passed: false, reasons: [reason] };
+  };
   try {
     let targetFile: string | null = null;
     if (params.sourceUrl.startsWith('data:')) {
       const m = /^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(params.sourceUrl);
-      if (!m) return { passed: false, reasons: ['Invalid data URI visual payload.'] };
+      if (!m) return reject('input_validation', 'Invalid data URI visual payload.');
       const ext = m[1].includes('png') ? 'png' : m[1].includes('mp4') ? 'mp4' : 'jpg';
       targetFile = path.join(tmpDir, `candidate.${ext}`);
       await fs.writeFile(targetFile, Buffer.from(m[2].replace(/\s+/g, ''), 'base64'));
     } else if (params.sourceUrl.startsWith('http')) {
       const safe = validateSafeExternalUrl(params.sourceUrl);
-      if (!safe.valid) return { passed: false, reasons: ['Blocked unsafe external URL.'] };
+      if (!safe.valid) return reject('input_validation', 'Blocked unsafe external URL.');
       const res = await fetch(params.sourceUrl, {
         headers: { 'User-Agent': 'StoryFrame-VisualQAGate/1.0' },
         signal: AbortSignal.timeout(8000),
       }).catch(() => null);
-      if (!res?.ok) return { passed: false, reasons: ['Candidate fetch failed.'] };
+      if (!res?.ok) return reject('candidate_fetch', 'Candidate fetch failed.');
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.byteLength < 512 || buf.byteLength > 25 * 1024 * 1024) {
-        return { passed: false, reasons: ['Candidate file size out of safe bounds.'] };
+        return reject('candidate_size', 'Candidate file size out of safe bounds.');
       }
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       const ext = ct.includes('mp4') || params.sourceUrl.includes('.mp4') ? 'mp4' : ct.includes('png') ? 'png' : 'jpg';
@@ -1057,14 +1066,23 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       await fs.writeFile(targetFile, buf);
     }
 
-    if (!targetFile) return { passed: false, reasons: ['Unsupported visual URL format.'] };
+    if (!targetFile) return reject('input_validation', 'Unsupported visual URL format.');
     const decision = await inspectVisualAssetQuality({
       filePath: targetFile,
       targetAspectRatio: params.targetAspectRatio,
       globalStyle: params.globalStyle,
     });
-    console.info(`[StoryFrame Visual QA] verdict=${decision.passed ? 'PASS' : 'REJECT'} source=${params.sourceUrl.startsWith('data:') ? 'data-uri' : new URL(params.sourceUrl).hostname} reasons=${decision.reasons.join('; ') || 'NONE'}`);
     if (!decision.passed) {
+      logImageProviderDiagnostic('visual_qa_rejected', {
+        sourceKind: params.sourceUrl.startsWith('data:') ? 'data-uri' : 'remote',
+        stage: 'frame_metrics',
+        reasons: decision.reasons.slice(0, 8),
+        luminance: {
+          average: Number(decision.metrics.avgLuminanceY.toFixed(1)),
+          darkPixelRatio: Number((decision.metrics.darkPixelRatio ?? 0).toFixed(3)),
+          brightPixelRatio: Number((decision.metrics.brightPixelRatio ?? 0).toFixed(3)),
+        },
+      });
       return {
         passed: false,
         reasons: decision.reasons,
@@ -1085,6 +1103,11 @@ async function runQaGateOnRemoteOrDataVisual(params: {
         narrationText: params.narrationText,
       });
       if (!vision.passed) {
+        logImageProviderDiagnostic('visual_qa_rejected', {
+          sourceKind: params.sourceUrl.startsWith('data:') ? 'data-uri' : 'remote',
+          stage: 'vision',
+          reasons: [vision.reason || 'Vision QA flagged scene relevance, collage, or overlay defect.'],
+        });
         return {
           passed: false,
           reasons: [vision.reason || 'Vision QA flagged scene relevance, collage, or overlay defect.'],
@@ -1338,6 +1361,9 @@ export async function generateSceneImageAsset(params: {
     storyBible: params.storyBible,
     globalStyle: params.globalStyle,
   });
+  const nightEnhancedRetryPrompt = params.globalStyle?.is_dark_night_mood
+    ? enhanceNighttimeVisualPromptForRetry(simplifiedRetryPrompt)
+    : simplifiedRetryPrompt;
 
   const isStylizedStory = resolvedMediaStrategy === 'ai_only' || (
     resolvedMediaStrategy !== 'stock_only' && Boolean(
@@ -1388,9 +1414,15 @@ export async function generateSceneImageAsset(params: {
         const apiToken = cfg.cloudflare.apiToken.trim();
         const primaryModel = ctx.modelId || cfg.cloudflare.imageModel || '@cf/black-forest-labs/flux-1-schnell';
         let failureReason = 'Cloudflare returned no image.';
+        let reinforceNightBrightness = false;
 
         for (let attempt = 0; attempt < 3; attempt++) {
-          const promptForAttempt = attempt === 0 ? concisePrompt : simplifiedRetryPrompt;
+          const promptForAttempt =
+            attempt === 0
+              ? concisePrompt
+              : reinforceNightBrightness
+                ? nightEnhancedRetryPrompt
+                : simplifiedRetryPrompt;
           const cfSignal = AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000));
           let cfFetchError: unknown;
           const cfRes = await fetch(
@@ -1477,6 +1509,7 @@ export async function generateSceneImageAsset(params: {
                 };
               }
               logImageProviderDiagnostic('cloudflare_candidate_qa_rejected', { model: primaryModel, attempt: attempt + 1, reasons: qa.reasons.slice(0, 3) });
+              reinforceNightBrightness ||= qa.reasons.some((reason) => /brightness mismatch/i.test(reason));
               failureReason = `Cloudflare image rejected by visual QA: ${qa.reasons
                 .slice(0, 3)
                 .map((reason) => reason.replace(/\s+/g, ' ').slice(0, 180))
@@ -1592,10 +1625,16 @@ export async function generateSceneImageAsset(params: {
       if (ctx.provider.id === 'leonardo_ai') {
         if (!cfg.leonardo.configured || !cfg.leonardo.apiKey) return null;
         let failureReason = 'Leonardo returned no image.';
+        let reinforceNightBrightness = false;
         for (let leoAttempt = 0; leoAttempt < 2; leoAttempt++) {
           const candidate = await tryLeonardoImageCandidate({
             apiKey: cfg.leonardo.apiKey,
-            prompt: leoAttempt === 0 ? concisePrompt : simplifiedRetryPrompt,
+            prompt:
+              leoAttempt === 0
+                ? concisePrompt
+                : reinforceNightBrightness
+                  ? nightEnhancedRetryPrompt
+                  : simplifiedRetryPrompt,
             negativePrompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
             aspectRatio: validRatio,
             excludeSet,
@@ -1627,6 +1666,7 @@ export async function generateSceneImageAsset(params: {
             .slice(0, 3)
             .map((reason) => reason.replace(/\s+/g, ' ').slice(0, 180))
             .join('; ')}`;
+          reinforceNightBrightness ||= qa.reasons.some((reason) => /brightness mismatch/i.test(reason));
         }
         throw new ProviderInvocationError(failureReason, { retryable: false });
       }

@@ -12,6 +12,8 @@ export interface VisualFrameMetrics {
   height: number;
   avgLuminanceY: number;
   luminanceSpread: number;
+  darkPixelRatio?: number;
+  brightPixelRatio?: number;
   edgeDensityScore: number;
   blackBorderRatio: number;
   recommendedCropFilter?: string;
@@ -25,7 +27,12 @@ export interface VisualFrameMetrics {
 export interface VisualQaPolicy {
   targetAspectRatio: string;
   isDarkNightMood: boolean;
+  nightBrightnessTolerance?: number;
 }
+
+export const DEFAULT_NIGHT_BRIGHTNESS_TOLERANCE = 12;
+const MAX_NIGHT_BRIGHTNESS_TOLERANCE = 24;
+const NIGHT_BRIGHTNESS_THRESHOLD = 118;
 
 export interface VisualQaDecision {
   passed: boolean;
@@ -62,12 +69,33 @@ export function evaluateVisualMetricsAgainstPolicy(
     );
   }
 
-  // Time-of-day / lighting consistency check (118 YAVG rejects bright beige daytime indoor offices while preserving moody night shots)
-  if (policy.isDarkNightMood && metrics.avgLuminanceY > 118) {
+  // Use luminance distribution to distinguish localized night highlights from broad daylight.
+  const darkPixelRatio = metrics.darkPixelRatio;
+  const brightPixelRatio = metrics.brightPixelRatio;
+  const hasLuminanceDistribution =
+    Number.isFinite(darkPixelRatio) && Number.isFinite(brightPixelRatio);
+  const neonLikeNightDistribution =
+    hasLuminanceDistribution && (darkPixelRatio ?? 0) >= 0.35 && (brightPixelRatio ?? 1) <= 0.35;
+  const broadlyDaylitDistribution =
+    hasLuminanceDistribution && (brightPixelRatio ?? 0) >= 0.35 && (darkPixelRatio ?? 1) < 0.2;
+  const configuredTolerance = policy.nightBrightnessTolerance;
+  const brightnessTolerance =
+    typeof configuredTolerance === 'number' && Number.isFinite(configuredTolerance)
+      ? Math.min(MAX_NIGHT_BRIGHTNESS_TOLERANCE, Math.max(0, configuredTolerance))
+      : DEFAULT_NIGHT_BRIGHTNESS_TOLERANCE;
+  const toleratedNightCeiling = NIGHT_BRIGHTNESS_THRESHOLD + brightnessTolerance;
+  if (
+    policy.isDarkNightMood &&
+    metrics.avgLuminanceY > NIGHT_BRIGHTNESS_THRESHOLD &&
+    (broadlyDaylitDistribution ||
+      (metrics.avgLuminanceY > toleratedNightCeiling && !neonLikeNightDistribution))
+  ) {
     reasons.push(
-      `Brightness mismatch: night/dark story rejected bright daytime/indoor frame (YAVG=${metrics.avgLuminanceY.toFixed(
+      `Brightness mismatch: night/dark story rejected broad daytime illumination (YAVG=${metrics.avgLuminanceY.toFixed(
         1
-      )} > 118).`
+      )}, darkPixels=${((darkPixelRatio ?? 0) * 100).toFixed(1)}%, brightPixels=${(
+        (brightPixelRatio ?? 0) * 100
+      ).toFixed(1)}%, toleratedCeiling=${toleratedNightCeiling}).`
     );
   } else if (!policy.isDarkNightMood && metrics.avgLuminanceY < 12) {
     reasons.push(
@@ -521,6 +549,7 @@ export async function inspectVisualAssetQuality(params: {
   filePath: string;
   targetAspectRatio: string;
   globalStyle?: GlobalStyleBible | null;
+  nightBrightnessTolerance?: number;
 }): Promise<VisualQaDecision> {
   const { stdout } = await execFileAsync(
     'ffprobe',
@@ -554,6 +583,7 @@ export async function inspectVisualAssetQuality(params: {
       {
         targetAspectRatio: params.targetAspectRatio,
         isDarkNightMood: Boolean(params.globalStyle?.is_dark_night_mood),
+        nightBrightnessTolerance: params.nightBrightnessTolerance,
       }
     );
   }
@@ -645,6 +675,8 @@ export async function inspectVisualAssetQuality(params: {
     fragmentedCellCount: 0,
     cellMeanVariance: 0,
     upperOverlayContrastScore: 0,
+    darkPixelRatio: 0,
+    brightPixelRatio: 0,
   };
   try {
     const { stdout: rawGray } = await execFileAsync(
@@ -666,7 +698,32 @@ export async function inspectVisualAssetQuality(params: {
       { timeout: 8000, encoding: 'buffer', maxBuffer: 512 * 1024 }
     );
     if (Buffer.isBuffer(rawGray) && rawGray.byteLength >= 256 * 256) {
-      collageMetrics = detectCollageGridAndOverlayMetrics(rawGray, 256, 256);
+      collageMetrics = {
+        ...detectCollageGridAndOverlayMetrics(rawGray, 256, 256),
+        ...measureLuminanceDistribution(rawGray, 256, 256),
+      };
+    }
+
+    function measureLuminanceDistribution(
+      pixels: Buffer,
+      width: number,
+      height: number
+    ): { darkPixelRatio: number; brightPixelRatio: number } {
+      const pixelCount = width * height;
+      if (pixels.byteLength < pixelCount || pixelCount === 0) {
+        return { darkPixelRatio: 0, brightPixelRatio: 0 };
+      }
+
+      let darkPixels = 0;
+      let brightPixels = 0;
+      for (let i = 0; i < pixelCount; i++) {
+        if (pixels[i] <= 80) darkPixels++;
+        if (pixels[i] >= 180) brightPixels++;
+      }
+      return {
+        darkPixelRatio: darkPixels / pixelCount,
+        brightPixelRatio: brightPixels / pixelCount,
+      };
     }
   } catch {
     // Non-fatal fallback
@@ -686,6 +743,7 @@ export async function inspectVisualAssetQuality(params: {
     {
       targetAspectRatio: params.targetAspectRatio,
       isDarkNightMood: Boolean(params.globalStyle?.is_dark_night_mood),
+      nightBrightnessTolerance: params.nightBrightnessTolerance,
     }
   );
 }

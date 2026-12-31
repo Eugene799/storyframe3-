@@ -1,13 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { getServerEnvConfig } from './env-config.ts';
 import { generateSceneImageAsset, unifiedProviderRegistry } from './provider-registry.ts';
+import { buildGlobalStyleBible } from './script-sanitizer-and-bible.ts';
 import {
   FailoverExhaustedError,
   ProviderInvocationError,
   UNIFIED_PROVIDER_SPECS,
   UnifiedProviderRegistry,
 } from './unified-provider-registry.ts';
+
+const execFileAsync = promisify(execFile);
 
 function buildConfiguredEnvMock() {
   const base = getServerEnvConfig();
@@ -203,6 +211,111 @@ test('Failover exhaustion retains provider-specific image QA failure reasons', a
       err.attempts.some((attempt) => attempt.error?.includes('HTTP 403')) &&
       err.message.includes('HTTP 403')
   );
+});
+
+test('Image provider failover continues after a strict visual QA rejection', async () => {
+  const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
+    envConfigFn: buildConfiguredEnvMock,
+  });
+  let firstProviderId = '';
+
+  const run = await registry.executeWithFailover(
+    { capability: 'image', aspectRatio: '9:16' },
+    async (ctx) => {
+      if (!firstProviderId) {
+        firstProviderId = ctx.provider.id;
+        throw new ProviderInvocationError(
+          `${ctx.provider.id} image rejected by visual QA: Brightness mismatch: broad daytime illumination.`,
+          { retryable: false }
+        );
+      }
+      return { provider: ctx.provider.id, accepted: true };
+    }
+  );
+
+  assert.equal(run.fallbackUsed, true);
+  assert.notEqual(run.providerUsed, firstProviderId);
+  assert.equal(run.result.provider, run.providerUsed);
+  assert.equal(run.attempts[0].error?.includes('Brightness mismatch'), true);
+});
+
+test('Cloudflare retries rejected nighttime images with an enhanced low-light prompt and logs rejection reasons', async () => {
+  const envKeys = [
+    'CF_WORKER_AI_API_KEY',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_ACCOUNT_ID',
+    'CLOUDFLARE_AI_IMAGE_MODEL',
+    'LEONARDO_API_KEY',
+    'PEXELS_API_KEY',
+  ] as const;
+  const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  const originalWarn = console.warn;
+  const prompts: string[] = [];
+  const warnings: string[] = [];
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-night-retry-test-'));
+  const brightImagePath = path.join(tmpDir, 'bright-scene.png');
+
+  process.env.CF_WORKER_AI_API_KEY = 'test-cloudflare-token';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'test-cloudflare-account';
+  delete process.env.CLOUDFLARE_API_TOKEN;
+  delete process.env.CLOUDFLARE_AI_IMAGE_MODEL;
+  delete process.env.LEONARDO_API_KEY;
+  delete process.env.PEXELS_API_KEY;
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(' '));
+
+  try {
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=s=720x1280:d=1,eq=brightness=0.22:contrast=0.75:saturation=0.45',
+      '-frames:v',
+      '1',
+      brightImagePath,
+    ]);
+    const imageBytes = await fs.readFile(brightImagePath);
+    globalThis.fetch = async (_input, init) => {
+      prompts.push(String((JSON.parse(String(init?.body || '{}')) as { prompt?: unknown }).prompt || ''));
+      return new Response(imageBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+    };
+
+    await assert.rejects(
+      generateSceneImageAsset({
+        prompt: 'A neon city street after midnight',
+        aspectRatio: '9:16',
+        forceAiGeneration: true,
+        globalStyle: buildGlobalStyleBible({
+          prompt: 'A neon city street after midnight',
+          visualStyle: 'Moody Film',
+          aspectRatio: '9:16',
+        }),
+      }),
+      /Cloudflare image rejected by visual QA/
+    );
+
+    assert.equal(prompts.length, 3);
+    assert.doesNotMatch(prompts[0], /no daylight or broad bright illumination/i);
+    assert.ok(prompts.slice(1).every((prompt) => /no daylight or broad bright illumination/i.test(prompt)));
+    const rejectionLogs = warnings
+      .filter((warning) => warning.includes('"event":"visual_qa_rejected"'))
+      .map((warning) => JSON.parse(warning) as { reasons?: string[]; stage?: string });
+    assert.equal(rejectionLogs.length, 3);
+    assert.ok(rejectionLogs.every((entry) => entry.stage === 'frame_metrics'));
+    assert.ok(rejectionLogs.every((entry) => entry.reasons?.some((reason) => /brightness mismatch/i.test(reason))));
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.warn = originalWarn;
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('Cloudflare image generation retries empty responses with fresh seeds', async () => {
