@@ -265,6 +265,15 @@ test('large projects load all scenes into the storyboard and timeline', async ({
   await expect(page.getByRole('button', { name: 'Inspect Scene 400', exact: true })).toContainText('Scene 401');
 });
 
+test('project cards show authoritative scene counts for inactive projects', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/?tab=video_projects');
+  await expect(page.getByRole('heading', { name: 'Video Projects & Versions' })).toBeVisible();
+  await expect(page.getByText(/^401 Scenes · Cost:/)).toBeVisible();
+  await expect(page.getByText(/^0 Scenes · Cost:/)).toBeVisible();
+  await expect(page.getByText(/loaded scenes/)).toHaveCount(0);
+});
+
 test('scene pages enforce ownership, preserve inline media and reject incomplete reorders', async ({ request }) => {
   const state = JSON.parse(readFileSync(STATE_FILE, 'utf8')) as E2EState;
   const signInResponse = await request.post('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=storyframe-e2e', {
@@ -273,8 +282,14 @@ test('scene pages enforce ownership, preserve inline media and reject incomplete
   const { idToken } = await signInResponse.json() as { idToken: string };
   const headers = { Authorization: `Bearer ${idToken}` };
   const workspaceResponse = await request.get('/api/studio', { headers });
-  const workspace = await workspaceResponse.json() as { projects: Array<{ id: number; title: string }> };
-  const projectId = workspace.projects.find((project) => project.title === 'Browser Test: Large Production')!.id;
+  const workspace = await workspaceResponse.json() as {
+    projects: Array<{ id: number; title: string; sceneCount: number }>;
+  };
+  const largeProject = workspace.projects.find((project) => project.title === 'Browser Test: Large Production')!;
+  const noScenesProject = workspace.projects.find((project) => project.title === 'Browser Test: No Scenes')!;
+  expect(largeProject.sceneCount).toBe(401);
+  expect(noScenesProject.sceneCount).toBe(0);
+  const projectId = largeProject.id;
 
   expect((await request.get(`/api/scenes?projectId=${projectId}`)).status()).toBe(401);
   expect((await request.get(`/api/scenes?projectId=${projectId}&afterId=-1`, { headers })).status()).toBe(400);

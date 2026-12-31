@@ -129,6 +129,7 @@ type StudioTab =
 
 interface ProjectRecord {
   id: number;
+  sceneCount: number;
   title: string;
   description: string;
   formatType: 'short_form' | 'long_form';
@@ -3577,7 +3578,9 @@ export default function StoryFrameStudio() {
                     p.title.toLowerCase().includes(projectSearchQuery.toLowerCase())
                   )
                   .map((proj) => {
-                    const projScenes = scenes.filter((s) => s.projectId === proj.id);
+                    const projectSceneCount = proj.id === sceneProjectId && activeSceneSnapshot
+                      ? activeProjectScenes.length
+                      : proj.sceneCount;
                     return (
                       <div
                         key={proj.id}
@@ -3607,9 +3610,7 @@ export default function StoryFrameStudio() {
 
                         <div className="flex items-center justify-between pt-3 border-t border-slate-800 text-xs">
                           <span className="text-slate-400 font-mono tabular-nums">
-                            {proj.id === sceneProjectId && activeSceneSnapshot
-                              ? `${activeProjectScenes.length} Scenes`
-                              : `${projScenes.length} loaded scenes`} · Cost: ${proj.actualCostUsd.toFixed(2)}
+                            {projectSceneCount} Scenes · Cost: ${proj.actualCostUsd.toFixed(2)}
                           </span>
                           <div className="flex items-center gap-2">
                             <button
