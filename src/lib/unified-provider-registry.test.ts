@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getServerEnvConfig } from './env-config.ts';
-import { generateSceneImageAsset } from './provider-registry.ts';
+import { generateSceneImageAsset, unifiedProviderRegistry } from './provider-registry.ts';
 import {
   FailoverExhaustedError,
   ProviderInvocationError,
@@ -316,6 +316,103 @@ test('Cloudflare image HTTP errors retain provider details without sending unsup
     );
   } finally {
     globalThis.fetch = originalFetch;
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('Cloudflare image fetch failures preserve safe network, timeout, and abort details', { timeout: 15000 }, async () => {
+  const envKeys = [
+    'CF_WORKER_AI_API_KEY',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_ACCOUNT_ID',
+    'CLOUDFLARE_AI_IMAGE_MODEL',
+    'LEONARDO_API_KEY',
+    'PEXELS_API_KEY',
+  ] as const;
+  const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  const originalWarn = console.warn;
+  const warnings: string[] = [];
+  const scenarios = [
+    {
+      label: 'network',
+      error: new TypeError('fetch failed', {
+        cause: Object.assign(
+          new Error('socket hang up Bearer test-cloudflare-token https://private.example/path'),
+          { code: 'ECONNRESET' }
+        ),
+      }),
+      expectedKind: 'network',
+      expectedMessage: 'TypeError: fetch failed',
+      expectedCause: 'ECONNRESET',
+      expectedDiagnostic: 'ECONNRESET',
+    },
+    {
+      label: 'timeout',
+      error: new DOMException('The operation timed out', 'TimeoutError'),
+      expectedKind: 'timeout',
+      expectedMessage: 'timed out (TimeoutError: The operation timed out)',
+      expectedCause: '',
+      expectedDiagnostic: 'TimeoutError',
+    },
+    {
+      label: 'abort',
+      error: new DOMException('The operation was aborted', 'AbortError'),
+      expectedKind: 'aborted',
+      expectedMessage: 'was aborted (AbortError: The operation was aborted)',
+      expectedCause: '',
+      expectedDiagnostic: 'AbortError',
+    },
+  ] as const;
+
+  process.env.CF_WORKER_AI_API_KEY = 'test-cloudflare-token';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'test-cloudflare-account';
+  delete process.env.CLOUDFLARE_API_TOKEN;
+  delete process.env.CLOUDFLARE_AI_IMAGE_MODEL;
+  delete process.env.LEONARDO_API_KEY;
+  delete process.env.PEXELS_API_KEY;
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(' '));
+
+  try {
+    for (const scenario of scenarios) {
+      warnings.length = 0;
+      unifiedProviderRegistry.recordSuccess('cloudflare_workers_ai', 0);
+      globalThis.fetch = async (input) => {
+        if (String(input).endsWith('/@cf/black-forest-labs/flux-1-schnell')) {
+          throw scenario.error;
+        }
+        return new Response('fallback unavailable', { status: 503 });
+      };
+
+      await assert.rejects(
+        generateSceneImageAsset({
+          prompt: 'A lighthouse on a rocky coast at sunset',
+          aspectRatio: '9:16',
+          forceAiGeneration: true,
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof FailoverExhaustedError);
+          assert.ok(error.message.includes(scenario.expectedMessage), error.message);
+          if (scenario.expectedCause) assert.ok(error.message.includes(scenario.expectedCause));
+          assert.equal(error.message.includes('test-cloudflare-token'), false);
+          assert.equal(error.message.includes('private.example'), false);
+          return true;
+        },
+        `${scenario.label} failure should retain a safe diagnostic`
+      );
+
+      const networkWarning = warnings.find((warning) => warning.includes('cloudflare_network_error'));
+      assert.ok(networkWarning?.includes(`"failureKind":"${scenario.expectedKind}"`));
+      assert.ok(networkWarning?.includes(scenario.expectedDiagnostic));
+      assert.equal(networkWarning?.includes('test-cloudflare-token'), false);
+      assert.equal(networkWarning?.includes('private.example'), false);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.warn = originalWarn;
     for (const [key, value] of previousEnv) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
