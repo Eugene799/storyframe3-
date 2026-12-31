@@ -387,6 +387,7 @@ export async function POST(req: NextRequest) {
                   globalStyle: brief.globalStyle || null,
                   aspectRatio: targetAspect,
                   resolution: String(body.resolution || '720p'),
+                  targetDurationSec: Number(body.targetDurationSec || projectRow?.targetDurationSec || 60),
                   captionStyle: resolvedCaptionStyle,
                   audioBedPreset: resolvedAudioBedPreset,
                   sceneMotionMode: resolvedMotionMode,

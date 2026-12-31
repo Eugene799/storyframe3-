@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { validateMasterRenderManifest, validateLegacySourceUrl, MASTER_RENDER_LIMITS } from "../src/manifest-schema.js";
+import { validateMasterRenderManifest as validateContainerManifest } from "../container/compiler/manifest-schema.js";
 
 const env = {
   R2_ACCOUNT_ID: "c90c05618514fcf4806369023473a1cc",
@@ -38,6 +39,21 @@ test("accepts a valid version 1 master manifest and preserves its scene timeline
   assert.equal(result.schemaVersion, 1);
   assert.equal(result.scenes.length, 1);
   assert.equal(result.scenes[0].media.videoClipUrl, mediaUrl);
+});
+
+test("preserves a bounded target duration through both worker and container validators", () => {
+  for (const validate of [validateMasterRenderManifest, validateContainerManifest]) {
+    const result = validate(fixture({
+      output: { ...fixture().output, targetDurationSec: 60 }
+    }), env, now);
+    assert.equal(result.output.targetDurationSec, 60);
+
+    for (const targetDurationSec of [0, 901, Number.NaN, "60"]) {
+      assert.throws(() => validate(fixture({
+        output: { ...fixture().output, targetDurationSec }
+      }), env, now), /targetDurationSec/);
+    }
+  }
 });
 
 test("keeps legacy one-clip manifests independently valid", () => {

@@ -6,7 +6,7 @@ Status: Cloudflare master renderer is deployed and its live two-scene queue smok
 
 Move only final FFmpeg master compilation from the Render web process to the Cloudflare renderer. Keep StoryFrame's production worker responsible for its 12 production stages (planning, provider calls, media generation, narration, captions, QA decisions, and database lifecycle). The existing Render master compiler remains the rollback path.
 
-The live smoke fixture used a generated fallback visual and synthetic music bed. Signed R2 input-media downloads and full project parity remain unverified.
+The live smoke fixture used a generated fallback visual and synthetic music bed. A local offline parity regression now compares both compiler copies with the same still-image and audio fixture; deployed-container parity, signed R2 input-media downloads, and the full project/media matrix remain unverified.
 
 ## Current implementation
 
@@ -35,7 +35,7 @@ No client-controlled renderer switch is accepted. The feature remains disabled u
 - `schemaVersion`: integer, initially `1`.
 - `projectId`, `jobId`: bounded opaque identifiers; pair is the idempotency key.
 - `createdAt`, `expiresAt`: ISO timestamps; reject expired jobs.
-- `output`: aspect ratio, resolution, fps (30), video/audio profile, and canonical R2 output key prefix.
+- `output`: aspect ratio, resolution, fps (30), video/audio profile, optional target duration (1–900 seconds), and canonical R2 output key prefix.
 - `globalStyle`: validated style-bible fields; no executable expressions or arbitrary FFmpeg arguments.
 - `preferences`: normalized caption style, audio bed preset, subtitle-burn setting, and music-bed setting.
 - `scenes`: ordered array, maximum 150; each includes scene number, title, duration, optional trims, narration, audio cue, caption cues, allowlisted camera movement/transition, bounded overlay, and optional image/video/audio media references.
@@ -70,6 +70,8 @@ The manifest cap is 1 MiB. The total duration is at most 900 seconds and each sc
 3. Output QA: ffprobe codec/profile/level/fps/audio sample rate, duration tolerance, black/silent segments, visual QA, file integrity, and R2 size/ETag verification.
 4. Reliability: duplicate enqueue/delivery, concurrent status polls, container restart, timeout, partial upload, R2 failure, DLQ replay, finalization retry, and fallback without double charging.
 5. Long-form/cost: cold/warm execution, max-scene/max-duration, peak memory/disk, download/output sizes, and Cloudflare cost.
+
+The local offline parity regression currently covers only a two-scene still-image fixture with generated audio, subtitles, and target-duration handling. It is a compiler-copy consistency check, not completion of the deployed parity gates above.
 
 ## Explicit non-goals
 

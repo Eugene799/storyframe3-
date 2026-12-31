@@ -161,6 +161,7 @@ export async function enqueueCloudflareMasterRender(input: {
   globalStyle: unknown;
   aspectRatio: string;
   resolution: string;
+  targetDurationSec: number;
   captionStyle: string;
   audioBedPreset: string;
   sceneMotionMode: string;
@@ -175,6 +176,11 @@ export async function enqueueCloudflareMasterRender(input: {
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(input.requestId)) return null;
   if (!['16:9', '9:16', '1:1'].includes(input.aspectRatio)) return null;
   if (!['720p', '1080p'].includes(input.resolution)) return null;
+  if (
+    !Number.isFinite(input.targetDurationSec) ||
+    input.targetDurationSec < 1 ||
+    input.targetDurationSec > 900
+  ) return null;
 
   const cueMap = new Map(
     input.sceneAudioCues.map((cue) => [cue.sceneNumber, cue.audioCue])
@@ -265,6 +271,7 @@ export async function enqueueCloudflareMasterRender(input: {
     output: {
       aspectRatio: input.aspectRatio,
       resolution: input.resolution,
+      targetDurationSec: input.targetDurationSec,
       fps: 30,
       videoCodec: 'h264',
       videoProfile: 'high',

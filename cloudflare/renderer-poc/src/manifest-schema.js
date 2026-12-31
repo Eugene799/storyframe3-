@@ -73,6 +73,11 @@ export function validateMasterRenderManifest(manifest, env, now = Date.now()) {
   if (output.keyPrefix !== `master-renders/${manifest.projectId}/${manifest.jobId}`) {
     fail("output.keyPrefix is invalid");
   }
+  if (output.targetDurationSec !== undefined &&
+      (typeof output.targetDurationSec !== "number" || !Number.isFinite(output.targetDurationSec) ||
+       output.targetDurationSec < 1 || output.targetDurationSec > MAX_TOTAL_DURATION_SEC)) {
+    fail("output.targetDurationSec must be between 1 and 900 seconds");
+  }
 
   if (!manifest.globalStyle || typeof manifest.globalStyle !== "object" || Array.isArray(manifest.globalStyle)) {
     fail("globalStyle must be an object");

@@ -28,6 +28,8 @@ The live smoke test enqueued and completed a two-scene render in `story-frames`:
 
 The original smoke fixture used a generated fallback visual and synthetic music bed. A second, explicitly confirmed GitHub Actions workflow is now prepared to upload a PNG and PCM WAV to the private `story-frames` bucket using the repository's existing `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, `CLOUDFLARE_R2_SECRET_ACCESS_KEY`, and `RENDERER_HMAC_SECRET` Actions secrets; generate short-lived signed GET URLs; verify both URLs; and render them through the live Worker. It removes the temporary source objects after the render attempt. This signed-source test has not yet been run. Visual/audio parity against a Render-produced project remains a separate release gate.
 
+A local offline parity regression now runs the same checked-in two-scene still-image fixture and generated WAV through both compiler copies. It checks H.264/AAC metadata, compiler QA, target-duration agreement, matching caption cues, audio correlation of at least 0.9999, and video SSIM of at least 0.99. It uses the locally installed FFmpeg and does not verify the deployed container image, signed R2 downloads, or the broader project/media matrix.
+
 ## StoryFrame API integration (implemented, disabled by default)
 
 The existing authenticated `POST /api/render` route can submit a versioned master manifest to Cloudflare. The API:
@@ -53,7 +55,7 @@ The server-side feature flag is `CLOUDFLARE_MASTER_RENDER_ENABLED=true`. The pat
 ## Manifest contract
 
 - `schemaVersion: 1`; safe project/job IDs; short-lived creation/expiry timestamps.
-- H.264 High Level 4.1, 30fps, yuv420p, AAC 48kHz stereo.
+- H.264 High Level 4.1, 30fps, yuv420p, AAC 48kHz stereo; optional target duration from 1 to 900 seconds.
 - 1–150 ordered scenes; no scene longer than 120 seconds; total no longer than 900 seconds.
 - Required global style fields and allowlisted compiler preferences.
 - Optional narration, caption cues, overlays, camera movement, transitions, voice pace/energy, trims, and R2 media URLs.
