@@ -15,7 +15,7 @@ import {
   projectVersions,
   creditTransactions,
 } from '../db/schema.ts';
-import { eq, desc, and, inArray, sql } from 'drizzle-orm';
+import { eq, desc, and, inArray, gt, asc, sql } from 'drizzle-orm';
 import {
   INLINE_MEDIA_PLACEHOLDER,
   createSignedInlineMediaUrl,
@@ -119,6 +119,39 @@ function redactInlineDataColumn<T extends string | null>(
   return sql<T>`CASE WHEN ${col} LIKE 'data:%' THEN ${INLINE_MEDIA_PLACEHOLDER} ELSE ${col} END`;
 }
 
+const studioSceneSelection = {
+  id: scenes.id,
+  projectId: scenes.projectId,
+  storyboardId: scenes.storyboardId,
+  sceneNumber: scenes.sceneNumber,
+  chapterTitle: scenes.chapterTitle,
+  title: scenes.title,
+  narrationText: scenes.narrationText,
+  visualDescription: scenes.visualDescription,
+  imagePrompt: scenes.imagePrompt,
+  videoPrompt: scenes.videoPrompt,
+  cameraMovement: scenes.cameraMovement,
+  lightingNotes: scenes.lightingNotes,
+  transitionType: scenes.transitionType,
+  durationSec: scenes.durationSec,
+  trimStartSec: scenes.trimStartSec,
+  trimEndSec: scenes.trimEndSec,
+  textOverlay: scenes.textOverlay,
+  captionCuesJson: scenes.captionCuesJson,
+  imageUrl: redactInlineDataColumn<string | null>(scenes.imageUrl),
+  videoClipUrl: redactInlineDataColumn<string | null>(scenes.videoClipUrl),
+  audioClipUrl: redactInlineDataColumn<string | null>(scenes.audioClipUrl),
+  voiceName: scenes.voiceName,
+  status: scenes.status,
+  qaScore: scenes.qaScore,
+  qaNotes: scenes.qaNotes,
+  retryCount: scenes.retryCount,
+  errorMessage: scenes.errorMessage,
+  providerUsed: scenes.providerUsed,
+  createdAt: scenes.createdAt,
+  updatedAt: scenes.updatedAt,
+};
+
 export async function refreshStoredSceneVideoClipUrls<
   T extends { id: number; videoClipUrl: string | null }
 >(uid: string, sceneRows: readonly T[]): Promise<T[]> {
@@ -180,6 +213,44 @@ export async function refreshStoredSceneVideoClipUrls<
       return { ...scene, videoClipUrl: await signedUrl };
     })
   );
+}
+
+async function prepareStudioScenes<T extends {
+  id: number;
+  imageUrl: string | null;
+  videoClipUrl: string | null;
+  audioClipUrl: string | null;
+}>(uid: string, rawScenes: readonly T[]): Promise<T[]> {
+  const renewed = await refreshStoredSceneVideoClipUrls(uid, rawScenes);
+  return renewed.map((scene) => ({
+    ...scene,
+    imageUrl: scene.imageUrl === INLINE_MEDIA_PLACEHOLDER
+      ? createSignedInlineMediaUrl({ table: 'scenes', col: 'image_url', id: scene.id, uid })
+      : scene.imageUrl,
+    videoClipUrl: scene.videoClipUrl === INLINE_MEDIA_PLACEHOLDER
+      ? createSignedInlineMediaUrl({ table: 'scenes', col: 'video_clip_url', id: scene.id, uid })
+      : scene.videoClipUrl,
+    audioClipUrl: scene.audioClipUrl === INLINE_MEDIA_PLACEHOLDER
+      ? createSignedInlineMediaUrl({ table: 'scenes', col: 'audio_clip_url', id: scene.id, uid })
+      : scene.audioClipUrl,
+  }));
+}
+
+export async function getProjectScenePage(uid: string, projectId: number, afterId: number) {
+  const pageSize = 100;
+  const rows = await withDbReadRetry(() =>
+    db.select(studioSceneSelection)
+      .from(scenes)
+      .innerJoin(projects, eq(projects.id, scenes.projectId))
+      .where(and(eq(scenes.projectId, projectId), eq(projects.userUid, uid), gt(scenes.id, afterId)))
+      .orderBy(asc(scenes.id))
+      .limit(pageSize + 1)
+  );
+  const page = rows.slice(0, pageSize);
+  return {
+    scenes: await prepareStudioScenes(uid, page),
+    nextAfterId: rows.length > pageSize ? page[page.length - 1].id : null,
+  };
 }
 
 export async function getStudioBootstrapData(uid: string) {
@@ -340,38 +411,7 @@ export async function getStudioBootstrapData(uid: string) {
     const [rawScenes, userScripts, userStoryboards] = await withDbReadRetry(() =>
       Promise.all([
         db
-          .select({
-            id: scenes.id,
-            projectId: scenes.projectId,
-            storyboardId: scenes.storyboardId,
-            sceneNumber: scenes.sceneNumber,
-            chapterTitle: scenes.chapterTitle,
-            title: scenes.title,
-            narrationText: scenes.narrationText,
-            visualDescription: scenes.visualDescription,
-            imagePrompt: scenes.imagePrompt,
-            videoPrompt: scenes.videoPrompt,
-            cameraMovement: scenes.cameraMovement,
-            lightingNotes: scenes.lightingNotes,
-            transitionType: scenes.transitionType,
-            durationSec: scenes.durationSec,
-            trimStartSec: scenes.trimStartSec,
-            trimEndSec: scenes.trimEndSec,
-            textOverlay: scenes.textOverlay,
-            captionCuesJson: scenes.captionCuesJson,
-            imageUrl: redactInlineDataColumn<string | null>(scenes.imageUrl),
-            videoClipUrl: redactInlineDataColumn<string | null>(scenes.videoClipUrl),
-            audioClipUrl: redactInlineDataColumn<string | null>(scenes.audioClipUrl),
-            voiceName: scenes.voiceName,
-            status: scenes.status,
-            qaScore: scenes.qaScore,
-            qaNotes: scenes.qaNotes,
-            retryCount: scenes.retryCount,
-            errorMessage: scenes.errorMessage,
-            providerUsed: scenes.providerUsed,
-            createdAt: scenes.createdAt,
-            updatedAt: scenes.updatedAt,
-          })
+          .select(studioSceneSelection)
           .from(scenes)
           .where(inArray(scenes.projectId, projectIds))
           .orderBy(scenes.sceneNumber)
@@ -408,37 +448,7 @@ export async function getStudioBootstrapData(uid: string) {
       ])
     );
 
-    const renewedSceneVideoUrls = await refreshStoredSceneVideoClipUrls(uid, rawScenes);
-    const userScenes = renewedSceneVideoUrls.map((sc) => ({
-      ...sc,
-      imageUrl:
-        sc.imageUrl === INLINE_MEDIA_PLACEHOLDER
-          ? createSignedInlineMediaUrl({
-              table: 'scenes',
-              col: 'image_url',
-              id: sc.id,
-              uid,
-            })
-          : sc.imageUrl,
-      videoClipUrl:
-        sc.videoClipUrl === INLINE_MEDIA_PLACEHOLDER
-          ? createSignedInlineMediaUrl({
-              table: 'scenes',
-              col: 'video_clip_url',
-              id: sc.id,
-              uid,
-            })
-          : sc.videoClipUrl,
-      audioClipUrl:
-        sc.audioClipUrl === INLINE_MEDIA_PLACEHOLDER
-          ? createSignedInlineMediaUrl({
-              table: 'scenes',
-              col: 'audio_clip_url',
-              id: sc.id,
-              uid,
-            })
-          : sc.audioClipUrl,
-    }));
+    const userScenes = await prepareStudioScenes(uid, rawScenes);
 
     return {
       projects: userProjects,

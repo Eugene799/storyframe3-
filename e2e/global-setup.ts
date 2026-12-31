@@ -65,15 +65,6 @@ const firebaseConfig = JSON.parse(
   readFileSync(path.join(ROOT, 'firebase-applet-config.json'), 'utf8')
 ) as { projectId: string };
 
-function bin(name: string): string {
-  return path.join(
-    ROOT,
-    'node_modules',
-    '.bin',
-    process.platform === 'win32' ? `${name}.cmd` : name
-  );
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -237,6 +228,56 @@ async function seedBlockedProject(db: PGlite, uid: string): Promise<number> {
     );
   }
 
+  const emptyProject = await db.query<{ id: number }>(
+    `INSERT INTO projects
+       (user_uid, title, description, format_type, generation_mode, target_duration_sec, aspect_ratio, visual_style, quality_tier, target_platform, status, progress, created_at, updated_at)
+     VALUES ($1, 'Browser Test: No Scenes', 'A production awaiting its scene plan.', 'short_form', 'text_to_video', 24, '16:9', 'Cinematic Documentary', 'fast_preview', 'YouTube Shorts', 'failed', 0, '2020-01-01', '2020-01-01')
+     RETURNING id`,
+    [uid]
+  );
+  await db.query(
+    `INSERT INTO generation_jobs (user_uid, project_id, stage, status, progress, error_info)
+     VALUES ($1, $2, 'storyboard', 'failed', 0, 'Scene plan failed')`,
+    [uid, emptyProject.rows[0].id]
+  );
+
+  const largeProject = await db.query<{ id: number }>(
+    `INSERT INTO projects
+       (user_uid, title, description, format_type, generation_mode, target_duration_sec, aspect_ratio, visual_style, quality_tier, target_platform, status, progress, created_at, updated_at)
+     VALUES ($1, 'Browser Test: Large Production', 'A large production with saved media.', 'long_form', 'text_to_video', 900, '16:9', 'Cinematic Documentary', 'fast_preview', 'YouTube', 'completed', 100, '2019-01-01', '2019-01-01')
+     RETURNING id`,
+    [uid]
+  );
+  const largeProjectId = largeProject.rows[0].id;
+  await db.query(
+    `INSERT INTO scripts (project_id, hook_text, full_narration, call_to_action, estimated_duration_sec)
+     VALUES ($1, 'Hook', 'A saved narration.', 'Subscribe', 900)`,
+    [largeProjectId]
+  );
+  await db.query(
+    `INSERT INTO storyboards (project_id, style_guide, character_bible_json, continuity_rules, total_scenes)
+     VALUES ($1, 'Documentary', '{}'::jsonb, 'Consistent', 401)`,
+    [largeProjectId]
+  );
+  await db.query(
+    `INSERT INTO generation_jobs (user_uid, project_id, stage, status, progress)
+     VALUES ($1, $2, 'quality_assurance', 'completed', 100)`,
+    [uid, largeProjectId]
+  );
+  await db.query(
+    `INSERT INTO scenes
+       (project_id, scene_number, title, narration_text, visual_description, image_prompt, video_prompt, image_url, audio_clip_url, caption_cues_json)
+     SELECT $1, n, 'Scene ' || n, 'Hello world', 'Visual', 'Image', 'Video',
+       '/visual.jpg', '/voice.wav', '[{"index":1,"text":"Hello world","startSec":0,"endSec":2}]'::jsonb
+     FROM generate_series(1, 401) AS n`,
+    [largeProjectId]
+  );
+  await db.query(
+    `UPDATE scenes SET image_url = 'data:image/png;base64,AAAA'
+     WHERE project_id = $1 AND scene_number = 401`,
+    [largeProjectId]
+  );
+
   return projectId;
 }
 
@@ -285,8 +326,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
 
   try {
     emulator = spawn(
-      bin('firebase'),
+      process.execPath,
       [
+        path.join(ROOT, 'node_modules', 'firebase-tools', 'lib', 'bin', 'firebase.js'),
         'emulators:start',
         '--only',
         'auth',
@@ -321,8 +363,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     const projectId = await seedBlockedProject(pglite, uid);
 
     nextServer = spawn(
-      bin('next'),
-      ['dev', '-H', '127.0.0.1', '-p', String(NEXT_PORT)],
+      process.execPath,
+      [path.join(ROOT, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '-H', '127.0.0.1', '-p', String(NEXT_PORT)],
       {
         cwd: ROOT,
         env: {

@@ -61,6 +61,7 @@ export interface SceneItem {
   retryCount: number;
   errorMessage?: string | null;
   providerUsed?: string;
+  updatedAt?: string | null;
 }
 
 export interface SceneRegenerateOptions {
@@ -136,6 +137,15 @@ export default function VideoEditorCanvas({
     () => [...scenes].sort((a, b) => a.sceneNumber - b.sceneNumber),
     [scenes]
   );
+  const sceneStartTimes = React.useMemo(() => {
+    let elapsed = 0;
+    const starts: number[] = [];
+    for (const scene of sortedScenes) {
+      starts.push(elapsed);
+      elapsed += scene.durationSec;
+    }
+    return starts;
+  }, [sortedScenes]);
   const [selectedSceneId, setSelectedSceneId] = useState<number>(sortedScenes[0]?.id || 0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
@@ -691,8 +701,12 @@ export default function VideoEditorCanvas({
     const copy = [...sortedScenes];
     const [moved] = copy.splice(index, 1);
     copy.splice(targetIdx, 0, moved);
-    await onReorderScenes(copy.map((s) => s.id));
-    setStatusMessage(`Reordered Scene ${moved.sceneNumber} to position ${targetIdx + 1}.`);
+    try {
+      await onReorderScenes(copy.map((s) => s.id));
+      setStatusMessage(`Reordered Scene ${moved.sceneNumber} to position ${targetIdx + 1}.`);
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'Could not reorder scenes.');
+    }
   };
 
   const focusSceneByNumber = (sceneNumber: number) => {
@@ -1456,23 +1470,27 @@ export default function VideoEditorCanvas({
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
           {sortedScenes.map((scene, idx) => {
             const isSelected = scene.id === selectedScene?.id;
-            let startCursor = 0;
-            for (let i = 0; i < idx; i++) startCursor += sortedScenes[i].durationSec;
+            const startCursor = sceneStartTimes[idx];
 
             return (
               <div
                 key={scene.id}
-                onClick={() => {
-                  setSelectedSceneId(scene.id);
-                  setPlayheadSec(startCursor);
-                }}
                 className={`cursor-pointer rounded-md border p-3 transition-colors flex flex-col justify-between ${
                   isSelected
                     ? 'border-amber-500 bg-slate-800/90'
                     : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
                 }`}
               >
-                <div>
+                <button
+                  type="button"
+                  aria-label={`Inspect Scene ${scene.sceneNumber}`}
+                  aria-pressed={isSelected}
+                  className="w-full text-left"
+                  onClick={() => {
+                    setSelectedSceneId(scene.id);
+                    setPlayheadSec(startCursor);
+                  }}
+                >
                   <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
                     <span className="font-mono tabular-nums text-amber-400 font-semibold">
                       #{String(scene.sceneNumber).padStart(2, '0')} · {scene.durationSec}s
@@ -1496,11 +1514,11 @@ export default function VideoEditorCanvas({
                   <div className="text-[11px] text-slate-400 line-clamp-2 mt-0.5">
                     {scene.narrationText}
                   </div>
-                </div>
+                </button>
 
                 <div className="flex items-center justify-between mt-2.5 pt-2 border-t border-slate-800/80 text-[11px] text-slate-400">
                   <span className="truncate">{scene.transitionType}</span>
-                  <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => handleMoveScene(idx, 'up')}

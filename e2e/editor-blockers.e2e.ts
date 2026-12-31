@@ -146,6 +146,7 @@ test('editor shows every quality gate blocker with its scene number on first ope
   await studioLoaded;
 
   // Open the seeded project in the Timeline Editor.
+  await page.getByRole('button', { name: 'Advanced tools', exact: true }).click();
   await page.getByRole('button', { name: 'Scenes & Timeline', exact: true }).click();
   await page.getByRole('button', { name: 'Timeline Editor', exact: true }).click();
   await expect(

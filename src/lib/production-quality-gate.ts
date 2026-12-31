@@ -56,6 +56,8 @@ export interface QualityGateReport {
   passed: boolean;
   score: number;
   sceneCount: number;
+  visualSceneCount: number;
+  voiceSceneCount: number;
   issues: QualityGateIssue[];
   scenes: QualityGateSceneResult[];
   checkedAt: string;
@@ -648,6 +650,10 @@ export function evaluateQualityGate(params: {
     passed: issues.length === 0,
     score,
     sceneCount: sceneResults.length,
+    visualSceneCount: sortedScenes.filter((scene) =>
+      Boolean(scene.imageUrl?.trim() || scene.videoClipUrl?.trim())
+    ).length,
+    voiceSceneCount: sortedScenes.filter((scene) => Boolean(scene.audioClipUrl?.trim())).length,
     issues,
     scenes: sceneResults,
     checkedAt: new Date().toISOString(),

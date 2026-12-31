@@ -210,3 +210,16 @@ test('quality gate blocks an empty production', () => {
   assert.equal(report.passed, false);
   assert.equal(report.issues[0].code, 'no_scenes');
 });
+
+test('quality gate reports saved visual and voice counts across all scenes', () => {
+  const report = evaluateQualityGate({
+    scenes: [
+      cleanGateScene(),
+      cleanGateScene({ sceneNumber: 2, imageUrl: '  ', videoClipUrl: '/clip.mp4', audioClipUrl: null }),
+      cleanGateScene({ sceneNumber: 3, imageUrl: null, audioClipUrl: ' ' }),
+    ],
+  });
+  assert.equal(report.sceneCount, 3);
+  assert.equal(report.visualSceneCount, 2);
+  assert.equal(report.voiceSceneCount, 1);
+});
