@@ -33,7 +33,7 @@ jobs:
           test "$CONFIRM_SMOKE" = "SMOKE" || { echo "::error::Enter exactly SMOKE to authorize one live test render."; exit 1; }
 
       - name: Check out selected branch
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.ref }}
 
