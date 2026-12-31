@@ -846,6 +846,52 @@ async function safeProviderErrorDetail(res: Response): Promise<string> {
     .slice(0, 220);
 }
 
+function describeCloudflareFetchFailure(
+  error: unknown,
+  signal: AbortSignal
+): { kind: 'network' | 'timeout' | 'aborted'; errorType: string; detail: string } {
+  const getField = (value: unknown, field: string): unknown =>
+    value && typeof value === 'object' ? (value as Record<string, unknown>)[field] : undefined;
+  const signalReason = signal.aborted ? signal.reason : undefined;
+  const names = [getField(error, 'name'), getField(signalReason, 'name')];
+  const kind = names.includes('TimeoutError')
+    ? 'timeout'
+    : signal.aborted || names.includes('AbortError')
+      ? 'aborted'
+      : 'network';
+
+  const parts: string[] = [];
+  const seen = new Set<unknown>();
+  let current = error;
+  for (let depth = 0; current !== undefined && depth < 3 && !seen.has(current); depth += 1) {
+    seen.add(current);
+    const name = getField(current, 'name');
+    const message = current instanceof Error
+      ? current.message
+      : typeof current === 'string'
+        ? current
+        : '';
+    const code = getField(current, 'code');
+    const label = typeof name === 'string' && name ? name : depth === 0 ? 'Error' : 'Cause';
+    const safeMessage = message
+      .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+      .replace(/(?:api[_ -]?key|token|secret)\s*[:=]\s*[^,\s"']+/gi, '[credential redacted]')
+      .replace(/https?:\/\/[^\s"']+/gi, '[url]')
+      .slice(0, 180);
+    const safeCode = typeof code === 'string' && /^[A-Z0-9_-]{1,40}$/i.test(code)
+      ? ` [${code}]`
+      : '';
+    parts.push(`${label}${safeCode}${safeMessage ? `: ${safeMessage}` : ''}`);
+    current = getField(current, 'cause');
+  }
+
+  return {
+    kind,
+    errorType: typeof names[0] === 'string' ? names[0].slice(0, 60) : 'Error',
+    detail: parts.length ? parts.join(' | cause: ').slice(0, 360) : 'Unknown fetch error',
+  };
+}
+
 export function evaluateVisionQaDescription(
   rawDescription: string,
   options: { requireStyle?: boolean } = {}
@@ -1345,6 +1391,8 @@ export async function generateSceneImageAsset(params: {
 
         for (let attempt = 0; attempt < 3; attempt++) {
           const promptForAttempt = attempt === 0 ? concisePrompt : simplifiedRetryPrompt;
+          const cfSignal = AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000));
+          let cfFetchError: unknown;
           const cfRes = await fetch(
             `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${primaryModel}`,
             {
@@ -1353,7 +1401,7 @@ export async function generateSceneImageAsset(params: {
                 Authorization: `Bearer ${apiToken}`,
                 'Content-Type': 'application/json',
               },
-              signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
+              signal: cfSignal,
               body: JSON.stringify({
                 prompt: promptForAttempt,
                 steps: 8,
@@ -1366,15 +1414,29 @@ export async function generateSceneImageAsset(params: {
                     }),
               }),
             }
-          ).catch(() => null);
+          ).catch((error: unknown) => {
+            cfFetchError = error;
+            return null;
+          });
 
           if (!cfRes?.ok && cfRes) {
             const detail = await safeProviderErrorDetail(cfRes);
             failureReason = `Cloudflare image request failed with HTTP ${cfRes.status}: ${detail}`;
             logImageProviderDiagnostic('cloudflare_http_error', { statusCode: cfRes.status, model: primaryModel, detail });
           } else if (!cfRes) {
-            failureReason = 'Cloudflare image request failed without an HTTP response.';
-            logImageProviderDiagnostic('cloudflare_network_error', { model: primaryModel });
+            const fetchFailure = describeCloudflareFetchFailure(cfFetchError, cfSignal);
+            const failureLabel = fetchFailure.kind === 'timeout'
+              ? 'timed out'
+              : fetchFailure.kind === 'aborted'
+                ? 'was aborted'
+                : 'failed without an HTTP response';
+            failureReason = `Cloudflare image request ${failureLabel} (${fetchFailure.detail}).`;
+            logImageProviderDiagnostic('cloudflare_network_error', {
+              model: primaryModel,
+              failureKind: fetchFailure.kind,
+              errorType: fetchFailure.errorType,
+              detail: fetchFailure.detail,
+            });
           }
           if (cfRes?.ok) {
             const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
@@ -1432,12 +1494,14 @@ export async function generateSceneImageAsset(params: {
             // SDXL is a last-resort fallback only after FLUX has failed all fresh-seed attempts.
             // It receives the same two fresh-seed retries as the primary AI image provider.
             for (let fallbackAttempt = 0; fallbackAttempt < 3; fallbackAttempt++) {
+              const fallbackSignal = AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000));
+              let fallbackFetchError: unknown;
               const fallbackRes = await fetch(
                 `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/stabilityai/stable-diffusion-xl-base-1.0`,
                 {
                   method: 'POST',
                   headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
-                  signal: AbortSignal.timeout(Math.min(ctx.timeoutMs, 25000)),
+                  signal: fallbackSignal,
                   body: JSON.stringify({
                     prompt: promptForAttempt,
                     negative_prompt: ANTI_COLLAGE_NEGATIVE_PROMPT,
@@ -1448,7 +1512,25 @@ export async function generateSceneImageAsset(params: {
                     seed: randomSeed + 100 + fallbackAttempt,
                   }),
                 }
-              ).catch(() => null);
+              ).catch((error: unknown) => {
+                fallbackFetchError = error;
+                return null;
+              });
+              if (!fallbackRes) {
+                const fetchFailure = describeCloudflareFetchFailure(fallbackFetchError, fallbackSignal);
+                logImageProviderDiagnostic('cloudflare_fallback_network_error', {
+                  model: '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+                  failureKind: fetchFailure.kind,
+                  errorType: fetchFailure.errorType,
+                  detail: fetchFailure.detail,
+                });
+                failureReason = `${failureReason} SDXL fallback ${fetchFailure.kind === 'timeout'
+                  ? 'timed out'
+                  : fetchFailure.kind === 'aborted'
+                    ? 'was aborted'
+                    : 'failed without an HTTP response'} (${fetchFailure.detail}).`;
+                continue;
+              }
               if (!fallbackRes?.ok) continue;
               const fallbackType = (fallbackRes.headers.get('content-type') || '').toLowerCase();
               let fallbackUri: string | null = null;
