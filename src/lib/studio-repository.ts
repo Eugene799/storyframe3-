@@ -353,6 +353,7 @@ export async function getStudioBootstrapData(uid: string) {
 
     const userProjects = rawProjects.map((proj) => ({
       ...proj,
+      sceneCount: 0,
       thumbnailUrl:
         proj.thumbnailUrl === INLINE_MEDIA_PLACEHOLDER
           ? createSignedInlineMediaUrl({
@@ -408,7 +409,7 @@ export async function getStudioBootstrapData(uid: string) {
       };
     }
 
-    const [rawScenes, userScripts, userStoryboards] = await withDbReadRetry(() =>
+    const [rawScenes, userScripts, userStoryboards, projectSceneCounts] = await withDbReadRetry(() =>
       Promise.all([
         db
           .select(studioSceneSelection)
@@ -428,6 +429,14 @@ export async function getStudioBootstrapData(uid: string) {
           .where(inArray(storyboards.projectId, projectIds))
           .orderBy(desc(storyboards.createdAt))
           .limit(100),
+        db
+          .select({
+            projectId: scenes.projectId,
+            sceneCount: sql<number>`COUNT(*)::int`,
+          })
+          .from(scenes)
+          .where(inArray(scenes.projectId, projectIds))
+          .groupBy(scenes.projectId),
       ])
     );
 
@@ -449,9 +458,15 @@ export async function getStudioBootstrapData(uid: string) {
     );
 
     const userScenes = await prepareStudioScenes(uid, rawScenes);
+    const sceneCountsByProject = new Map(
+      projectSceneCounts.map(({ projectId, sceneCount }) => [projectId, sceneCount])
+    );
 
     return {
-      projects: userProjects,
+      projects: userProjects.map((project) => ({
+        ...project,
+        sceneCount: sceneCountsByProject.get(project.id) ?? 0,
+      })),
       scenes: userScenes,
       scripts: userScripts,
       storyboards: userStoryboards,
