@@ -36,6 +36,8 @@ import {
 } from '@/src/lib/discover-handoff.ts';
 import type { StudioBrandKit } from '@/src/lib/invideo-upgrade-suite.ts';
 import type { QualityGateReport } from '@/src/lib/production-quality-gate.ts';
+import { getProductionGuideProgress, getQualityGateMediaIdentity } from '@/src/lib/production-guide.ts';
+import { fetchProjectScenes } from '@/src/lib/project-scenes.ts';
 import {
   CREATE_VIDEO_BUDGET,
   CREATE_VIDEO_FORM_DEFAULTS,
@@ -62,6 +64,7 @@ import {
   Activity,
   BookOpen,
   RotateCcw,
+  ChevronDown,
 } from 'lucide-react';
 
 import {
@@ -195,13 +198,15 @@ const STUDIO_TABS: readonly StudioTab[] = [
 ];
 
 function readStudioTabFromUrl(): StudioTab {
-  if (typeof window === 'undefined') return 'dashboard';
+  if (typeof window === 'undefined') return 'guide';
   const candidate = new URLSearchParams(window.location.search).get('tab');
+  if (candidate === null) return 'guide';
   return STUDIO_TABS.includes(candidate as StudioTab) ? (candidate as StudioTab) : 'dashboard';
 }
 
 export default function StoryFrameStudio() {
   const [activeTab, setActiveTab] = useState<StudioTab>(readStudioTabFromUrl);
+  const [advancedNav, setAdvancedNav] = useState<{ tab: StudioTab; open: boolean } | null>(null);
   useEffect(() => {
     const syncFromBrowserHistory = () => setActiveTab(readStudioTabFromUrl());
     window.addEventListener('popstate', syncFromBrowserHistory);
@@ -213,7 +218,9 @@ export default function StoryFrameStudio() {
     const urlTab = url.searchParams.get('tab');
     const normalizedUrlTab = STUDIO_TABS.includes(urlTab as StudioTab)
       ? (urlTab as StudioTab)
-      : 'dashboard';
+      : urlTab === null
+        ? 'guide'
+        : 'dashboard';
     if (normalizedUrlTab === activeTab) {
       if (urlTab !== activeTab && urlTab !== null) {
         url.searchParams.set('tab', activeTab);
@@ -243,6 +250,19 @@ export default function StoryFrameStudio() {
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<number>(0);
   const [scenes, setScenes] = useState<SceneItem[]>([]);
+  const [projectSceneSnapshot, setProjectSceneSnapshot] = useState<{
+    projectId: number;
+    token: string;
+    version: number;
+    scenes: SceneItem[];
+  } | null>(null);
+  const [projectSceneError, setProjectSceneError] = useState<{
+    projectId: number;
+    token: string;
+    version: number;
+    message: string;
+  } | null>(null);
+  const [projectSceneRefreshVersion, setProjectSceneRefreshVersion] = useState(0);
   const [autopilotPrompt, setAutopilotPrompt] = useState<string>('');
   const [autopilotTitleOverride, setAutopilotTitleOverride] = useState<string>('');
   const [generatedSourceUrl, setGeneratedSourceUrl] = useState<string>('');
@@ -455,9 +475,13 @@ export default function StoryFrameStudio() {
   const [activeProjectQualityGate, setActiveProjectQualityGate] = useState<{
     projectId: number;
     report: QualityGateReport;
+    signature: string;
   } | null>(null);
   const [isLoadingQualityGate, setIsLoadingQualityGate] = useState(false);
-  const [qualityGateLoadError, setQualityGateLoadError] = useState<string | null>(null);
+  const [qualityGateLoadError, setQualityGateLoadError] = useState<{
+    projectId: number;
+    message: string;
+  } | null>(null);
   const [qualityGateRefreshVersion, setQualityGateRefreshVersion] = useState(0);
   const [repairingCaptionSceneId, setRepairingCaptionSceneId] = useState<number | null>(null);
 
@@ -626,6 +650,7 @@ export default function StoryFrameStudio() {
                 : newestProj?.id || 0
             );
             setScenes(data.scenes || []);
+            setProjectSceneRefreshVersion((version) => version + 1);
             setScripts(data.scripts || []);
             setStoryboards(data.storyboards || []);
             setAssets(data.assets || []);
@@ -732,7 +757,10 @@ export default function StoryFrameStudio() {
                     : payload.projects[0].id
                 );
               }
-              if (Array.isArray(payload.scenes)) setScenes(payload.scenes);
+              if (Array.isArray(payload.scenes)) {
+                setScenes(payload.scenes);
+                setProjectSceneRefreshVersion((version) => version + 1);
+              }
               if (Array.isArray(payload.scripts)) setScripts(payload.scripts);
               if (Array.isArray(payload.storyboards)) setStoryboards(payload.storyboards);
               if (Array.isArray(payload.assets)) setAssets(payload.assets);
@@ -852,7 +880,35 @@ export default function StoryFrameStudio() {
   }, [idToken, fetchStudioWorkspace]);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
-  const activeProjectScenes = scenes.filter((s) => s.projectId === activeProject?.id);
+  const sceneProjectId = activeProject?.id ?? null;
+  useEffect(() => {
+    if (!sceneProjectId || !idToken) return;
+    const controller = new AbortController();
+    void fetchProjectScenes<SceneItem>(sceneProjectId, idToken, controller.signal)
+      .then((projectScenes) => {
+        if (controller.signal.aborted) return;
+        setProjectSceneSnapshot({ projectId: sceneProjectId, token: idToken, version: projectSceneRefreshVersion, scenes: projectScenes });
+        setProjectSceneError(null);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setProjectSceneError({
+          projectId: sceneProjectId,
+          token: idToken,
+          version: projectSceneRefreshVersion,
+          message: error instanceof Error ? error.message : 'Could not load project scenes.',
+        });
+      });
+    return () => controller.abort();
+  }, [sceneProjectId, idToken, projectSceneRefreshVersion]);
+  const activeSceneSnapshot = projectSceneSnapshot?.projectId === sceneProjectId &&
+    projectSceneSnapshot.token === idToken ? projectSceneSnapshot : null;
+  const activeSceneError = projectSceneError?.projectId === sceneProjectId &&
+    projectSceneError.token === idToken && projectSceneError.version === projectSceneRefreshVersion
+      ? projectSceneError.message : null;
+  const activeScenesLoading = Boolean(sceneProjectId && idToken && !activeSceneError &&
+    activeSceneSnapshot?.version !== projectSceneRefreshVersion);
+  const activeProjectScenes = activeSceneSnapshot?.scenes ?? [];
   const selectedVoiceSceneId = activeProjectScenes.some((scene) => scene.id === voiceSceneId)
     ? voiceSceneId
     : activeProjectScenes[0]?.id || '';
@@ -860,28 +916,28 @@ export default function StoryFrameStudio() {
   const activeProjectStoryboard = storyboards.find((s) => s.projectId === activeProject?.id);
   const activeProjectAgentRuns = agentRuns.filter((a) => a.projectId === activeProject?.id);
   const qualityGateProjectId =
-    (activeTab === 'video_editor' || activeTab === 'caption_defects') && activeProject && activeProject.id !== 100
+    (activeTab === 'guide' || activeTab === 'video_editor' || activeTab === 'caption_defects') &&
+    activeProject
       ? activeProject.id
       : null;
-  const activeProjectQaJobSignature = qualityGateProjectId
+  const activeProjectJobSignature = qualityGateProjectId
     ? generationJobs
-        .filter(
-          (job) => job.projectId === qualityGateProjectId && job.stage === 'quality_assurance'
-        )
-        .map((job) => `${job.id}:${job.status}:${job.errorInfo || ''}`)
+        .filter((job) => job.projectId === qualityGateProjectId)
+        .map((job) => `${job.id}:${job.stage}:${job.status}:${job.progress}:${job.errorInfo || ''}`)
         .join(',')
     : '';
   const activeProjectGateSignature = qualityGateProjectId
-    ? `${activeProjectQaJobSignature}|${JSON.stringify(
+    ? `${qualityGateRefreshVersion}|${activeProjectJobSignature}|${JSON.stringify(
         activeProjectScenes.map((scene) => ({
           sceneNumber: scene.sceneNumber,
           status: scene.status,
           title: scene.title,
           narrationText: scene.narrationText,
           visualDescription: scene.visualDescription,
-          imageUrl: scene.imageUrl ? scene.imageUrl.trim().slice(0, 24) : null,
-          videoClipUrl: scene.videoClipUrl ? scene.videoClipUrl.trim().slice(0, 24) : null,
-          audioClipUrl: scene.audioClipUrl ? scene.audioClipUrl.trim().slice(0, 24) : null,
+          imageUrl: getQualityGateMediaIdentity(scene.imageUrl),
+          videoClipUrl: getQualityGateMediaIdentity(scene.videoClipUrl),
+          audioClipUrl: getQualityGateMediaIdentity(scene.audioClipUrl),
+          updatedAt: scene.updatedAt,
           captionCuesJson: scene.captionCuesJson,
           durationSec: scene.durationSec,
           errorMessage: 'errorMessage' in scene ? scene.errorMessage ?? null : null,
@@ -920,15 +976,20 @@ export default function StoryFrameStudio() {
         if (!cancelled) {
           setActiveProjectQualityGate(
             data.qualityGate
-              ? { projectId: qualityGateProjectId, report: data.qualityGate as QualityGateReport }
+              ? {
+                  projectId: qualityGateProjectId,
+                  report: data.qualityGate as QualityGateReport,
+                  signature: activeProjectGateSignature,
+                }
               : null
           );
         }
       } catch (error) {
         if (!cancelled) {
-          setQualityGateLoadError(
-            error instanceof Error ? error.message : 'Could not load quality gate blockers.'
-          );
+          setQualityGateLoadError({
+            projectId: qualityGateProjectId,
+            message: error instanceof Error ? error.message : 'Could not load quality gate blockers.',
+          });
         }
       } finally {
         if (!cancelled) {
@@ -1535,7 +1596,7 @@ export default function StoryFrameStudio() {
       id: 'guide',
       tab: 'guide',
       matchTabs: ['guide'],
-      label: 'Step-by-Step Guide',
+      label: 'Production Guide',
       icon: BookOpen,
     },
     {
@@ -1608,19 +1669,17 @@ export default function StoryFrameStudio() {
     'video_editor',
     'asset_library',
   ].includes(activeTab);
-  const isInStudioGroup = [
-    'storyboard_studio',
-    'video_editor',
-    'image_generator',
-    'ai_voice_studio',
-    'asset_library',
-    'create_video',
-    'caption_defects',
-  ].includes(activeTab);
-
   const isInProjectsGroup = ['video_projects', 'rendering_queue'].includes(activeTab);
   const isInPublishGroup = ['publishing_studio', 'analytics'].includes(activeTab);
   const isInSettingsGroup = ['settings_providers', 'billing'].includes(activeTab);
+  const primarySidebarGroups = sidebarGroups.filter((item) =>
+    ['guide', 'discover', 'projects'].includes(item.id)
+  );
+  const specialistSidebarGroups = sidebarGroups.filter(
+    (item) => !['guide', 'discover', 'projects'].includes(item.id)
+  );
+  const isSpecialistTab = specialistSidebarGroups.some((item) => item.matchTabs.includes(activeTab));
+  const isAdvancedOpen = advancedNav?.tab === activeTab ? advancedNav.open : isSpecialistTab;
 
   const handleSendDiscoverIdeaToCreateVideo = (handoff: DiscoverIdeaCreateHandoff) => {
     const prepared = prepareDiscoverProjectHandoff(handoff);
@@ -1681,99 +1740,117 @@ export default function StoryFrameStudio() {
     rotationSeed: createDurationSec,
   });
 
+  const currentQualityGateError = idToken && qualityGateLoadError && activeProject &&
+    qualityGateLoadError.projectId === activeProject.id
+    ? qualityGateLoadError.message
+    : null;
+  const currentGuideGate =
+    idToken &&
+    activeProjectQualityGate &&
+    activeProjectQualityGate.projectId === activeProject?.id &&
+    activeProjectQualityGate.signature === activeProjectGateSignature &&
+    !isLoadingQualityGate &&
+    !currentQualityGateError
+      ? activeProjectQualityGate
+      : null;
+  const guideProgress = getProductionGuideProgress({
+    project: activeProject,
+    draftPrompt: autopilotPrompt,
+    scripts,
+    storyboards,
+    scenes: activeProjectScenes,
+    renders: renderJobs,
+    publications: publishingJobs,
+    qualityGate: currentGuideGate
+      ? {
+          projectId: currentGuideGate.projectId,
+          passed: currentGuideGate.report.passed,
+          sceneCount: currentGuideGate.report.sceneCount,
+          visualSceneCount: currentGuideGate.report.visualSceneCount,
+          voiceSceneCount: currentGuideGate.report.voiceSceneCount,
+        }
+      : null,
+  });
+
   if (!firebaseUserEmail && !previewAutostart) {
     return <WelcomeLandingPage />;
   }
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100 overflow-x-hidden">
-      {/* Top Bar Contract: Zone 1 Wordmark — Zone 2 5 single-line nav links — Zone 3 1 Primary CTA */}
       <header className="flex items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6 py-3.5 border-b border-slate-800 bg-slate-950/95 sticky top-0 z-30">
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
-            setActiveTab('dashboard');
+            setActiveTab('guide');
           }}
           className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
         >
           StoryFrame AI
         </a>
 
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
-          <button
-            type="button"
-            onClick={() => setActiveTab('dashboard')}
-            aria-pressed={activeTab === 'dashboard'}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'dashboard' ? 'text-amber-400 underline underline-offset-4' : ''
-            }`}
-          >
-            Autopilot
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('guide')}
-            aria-pressed={activeTab === 'guide'}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'guide' ? 'text-amber-400 underline underline-offset-4' : ''
-            }`}
-          >
-            Step Guide
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('discover_ideas')}
-            aria-pressed={activeTab === 'discover_ideas'}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'discover_ideas' ? 'text-amber-400 underline underline-offset-4' : ''
-            }`}
-          >
-            Discover
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('storyboard_studio')}
-            aria-pressed={isInStudioGroup}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              isInStudioGroup ? 'text-amber-400 underline underline-offset-4' : ''
-            }`}
-          >
-            Studio
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('publishing_studio')}
-            aria-pressed={isInPublishGroup}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              isInPublishGroup ? 'text-amber-400 underline underline-offset-4' : ''
-            }`}
-          >
-            Publish
-          </button>
-        </nav>
-
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('dashboard')}
-            className="px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-500 rounded-md hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            New Video
-          </button>
+        <div className="hidden sm:flex min-w-0 flex-1 items-center justify-center">
+          <span className="truncate text-xs text-slate-400">
+            {activeProject?.title || 'Production workspace'}
+          </span>
         </div>
+
       </header>
 
-      {/* Workspace Body: Left Sidebar (248px) + Main Content Viewport */}
+      {/* Workspace body: primary navigation and production content */}
       <div className="flex-1 flex flex-col lg:flex-row min-w-0 max-w-full">
         {/* Left Navigation Sidebar */}
         <aside className="w-full lg:w-64 min-w-0 max-w-full border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/50 p-4 flex flex-col justify-between shrink-0">
-          <div className="space-y-1.5">
-            <div className="px-2.5 pb-1.5 text-xs font-medium text-slate-400">
-              Studio Navigation
+          <div className="space-y-3">
+            <div className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Workspace
             </div>
-            <div className="flex lg:flex-col gap-1 overflow-x-auto pb-2 lg:pb-0">
-              {sidebarGroups.map((item) => {
+            <nav
+              aria-label="Workspace navigation"
+              className="flex lg:flex-col gap-1 overflow-x-auto pb-2 lg:pb-0"
+            >
+                {primarySidebarGroups.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = item.matchTabs.includes(activeTab);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.tab)}
+                      aria-pressed={isActive}
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'bg-amber-500 text-slate-950 font-semibold'
+                          : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  aria-expanded={isAdvancedOpen}
+                  aria-controls="advanced-tools-navigation"
+                  onClick={() => setAdvancedNav({ tab: activeTab, open: !isAdvancedOpen })}
+                  className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    isSpecialistTab ? 'text-amber-400' : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                  }`}
+                >
+                  <Settings className="w-4 h-4 shrink-0" />
+                  Advanced tools
+                  <ChevronDown className={`w-3.5 h-3.5 ${isAdvancedOpen ? 'rotate-180' : ''}`} />
+                </button>
+              </nav>
+            <nav
+              id="advanced-tools-navigation"
+              aria-label="Advanced tools"
+              hidden={!isAdvancedOpen}
+              className={isAdvancedOpen ? 'flex lg:flex-col gap-1 overflow-x-auto pb-2 lg:pb-0' : ''}
+            >
+              {specialistSidebarGroups.map((item) => {
                 const Icon = item.icon;
                 const isActive = item.matchTabs.includes(activeTab);
                 return (
@@ -1793,11 +1870,11 @@ export default function StoryFrameStudio() {
                   </button>
                 );
               })}
-            </div>
+            </nav>
           </div>
 
           {/* Active Project Context & Auth Profile Card */}
-          <div className="hidden lg:block pt-4 mt-6 border-t border-slate-800 space-y-3">
+          <div className="pt-4 mt-4 lg:mt-6 border-t border-slate-800 space-y-3">
             {projects.length > 0 && (
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">
@@ -1920,6 +1997,21 @@ export default function StoryFrameStudio() {
               >
                 Close
               </button>
+            </div>
+          )}
+
+          {sceneProjectId && idToken && (activeSceneError || activeScenesLoading) && (
+            <div role={activeSceneError ? 'alert' : 'status'} className="flex items-center justify-between gap-3 rounded-lg border border-amber-700 bg-amber-950/40 px-4 py-3 text-xs text-amber-100">
+              <span>
+                {activeSceneError
+                  ? `Could not load all project scenes: ${activeSceneError}`
+                  : 'Loading all scenes for the active project...'}
+              </span>
+              {activeSceneError && (
+                <button type="button" onClick={() => setProjectSceneRefreshVersion((version) => version + 1)} className="underline hover:text-white">
+                  Retry scene loading
+                </button>
+              )}
             </div>
           )}
 
@@ -2065,7 +2157,7 @@ export default function StoryFrameStudio() {
             <StudioOperationsPanel
               idToken={idToken}
               activeProjectId={
-                activeProject && activeProject.id !== 100 ? activeProject.id : null
+                activeProject ? activeProject.id : null
               }
               activeProjectTitle={activeProject?.title || 'No active project'}
               onRefreshWorkspace={async () => {
@@ -2119,25 +2211,40 @@ export default function StoryFrameStudio() {
           {activeTab === 'guide' && (
             <ProductionStepGuide
               prompt={autopilotPrompt}
+              activeProjectTitle={activeProject?.title || null}
+              hasActiveProject={Boolean(activeProject)}
+              progress={guideProgress}
+              qualityGateIssues={currentGuideGate?.report.issues ?? []}
+              qualityGateError={currentQualityGateError}
+              canRefreshQualityGate={Boolean(activeProject && idToken)}
+              onRefreshQualityGate={() => setQualityGateRefreshVersion((version) => version + 1)}
+              qualityGateStatus={
+                !activeProject || !idToken
+                  ? 'unavailable'
+                  : isLoadingQualityGate
+                    ? 'checking'
+                    : currentQualityGateError || !currentGuideGate
+                      ? 'unavailable'
+                      : currentGuideGate.report.passed
+                        ? 'passed'
+                        : 'issues'
+              }
               onApplyPromptAndConfig={({ prompt, title }) => {
                 setAutopilotPrompt(prompt);
                 if (title) setAutopilotTitleOverride(title);
                 setCreatePrompt(prompt);
                 if (title) setCreateTitle(title);
               }}
-              hasActiveProject={Boolean(activeProject)}
-              sceneCount={activeProjectScenes.length}
-              hasCompiledMp4={
-                Boolean(activeProject?.finalVideoUrl?.includes('.mp4')) ||
-                renderJobs.some((r) => r.projectId === activeProject?.id && r.status === 'completed')
-              }
-              hasPublishJob={publishingJobs.some((p) => p.projectId === activeProject?.id)}
               onLaunchAutopilotView={() => setActiveTab('dashboard')}
               onOpenDiscover={() => setActiveTab('discover_ideas')}
+              onOpenPipeline={() => setActiveTab('production_ops')}
               onOpenProduction={(subTab) => {
                 if (subTab === 'storyboard') setActiveTab('storyboard_studio');
                 else if (subTab === 'editor') setActiveTab('video_editor');
-                else setActiveTab('image_generator');
+                else if (subTab === 'images') setActiveTab('image_generator');
+                else if (subTab === 'voice') setActiveTab('ai_voice_studio');
+                else if (subTab === 'captions') setActiveTab('caption_defects');
+                else setActiveTab('rendering_queue');
               }}
               onOpenPublish={() => setActiveTab('publishing_studio')}
             />
@@ -3099,8 +3206,8 @@ export default function StoryFrameStudio() {
             </div>
           )}
 
-          {activeTab === 'storyboard_studio' && activeProject && (
-            <div className="space-y-6">
+          {activeTab === 'storyboard_studio' && activeProject && activeSceneSnapshot && (
+            <fieldset disabled={Boolean(activeSceneError || activeScenesLoading)} className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
                 <div>
                   <h1 className="text-2xl font-bold text-white">
@@ -3414,7 +3521,7 @@ export default function StoryFrameStudio() {
                   </div>
                 ))}
               </div>
-            </div>
+            </fieldset>
           )}
 
           {/* PAGE 5: VIDEO PROJECTS */}
@@ -3500,7 +3607,9 @@ export default function StoryFrameStudio() {
 
                         <div className="flex items-center justify-between pt-3 border-t border-slate-800 text-xs">
                           <span className="text-slate-400 font-mono tabular-nums">
-                            {projScenes.length} Scenes · Cost: ${proj.actualCostUsd.toFixed(2)}
+                            {proj.id === sceneProjectId && activeSceneSnapshot
+                              ? `${activeProjectScenes.length} Scenes`
+                              : `${projScenes.length} loaded scenes`} · Cost: ${proj.actualCostUsd.toFixed(2)}
                           </span>
                           <div className="flex items-center gap-2">
                             <button
@@ -3567,8 +3676,8 @@ export default function StoryFrameStudio() {
             </div>
           )}
 
-          {activeTab === 'video_editor' && activeProject && (
-            <div className="space-y-6">
+          {activeTab === 'video_editor' && activeProject && activeSceneSnapshot && (
+            <fieldset disabled={Boolean(activeSceneError || activeScenesLoading)} className="space-y-6">
               <VideoEditorCanvas
                 project={activeProject}
                 scenes={activeProjectScenes}
@@ -3647,7 +3756,7 @@ export default function StoryFrameStudio() {
                   return Array.isArray(data.variants) ? data.variants : [];
                 }}
                 onReorderScenes={async (orderedSceneIds) => {
-                  await fetch('/api/scenes', {
+                  const res = await fetch('/api/scenes', {
                     method: 'PATCH',
                     headers: {
                       'Content-Type': 'application/json',
@@ -3659,6 +3768,11 @@ export default function StoryFrameStudio() {
                       orderedSceneIds,
                     }),
                   });
+                  if (!res.ok) {
+                    const data = await res.json().catch(() => ({}));
+                    await fetchStudioWorkspace(idToken);
+                    throw new Error(data.error || `Scene reorder failed (${res.status}).`);
+                  }
                   await fetchStudioWorkspace(idToken);
                 }}
                 onExportRender={async (options) => {
@@ -3690,15 +3804,10 @@ export default function StoryFrameStudio() {
                     });
                   }
                 }}
-                qualityGate={
-                  qualityGateProjectId &&
-                  idToken &&
-                  activeProjectQualityGate?.projectId === activeProject.id
-                    ? activeProjectQualityGate.report
-                    : null
-                }
-                isLoadingQualityGate={Boolean(qualityGateProjectId && idToken && isLoadingQualityGate)}
-                qualityGateError={qualityGateProjectId && idToken ? qualityGateLoadError : null}
+                qualityGate={currentGuideGate?.report ?? null}
+                isLoadingQualityGate={Boolean(qualityGateProjectId && idToken &&
+                  (isLoadingQualityGate || (!currentGuideGate && !currentQualityGateError)))}
+                qualityGateError={qualityGateProjectId && idToken ? currentQualityGateError : null}
               />
 
               <details className="border border-slate-800 bg-slate-900/60 rounded-lg overflow-hidden">
@@ -3734,7 +3843,7 @@ export default function StoryFrameStudio() {
                   />
                 </div>
               </details>
-            </div>
+            </fieldset>
           )}
 
           {/* PAGE 7: ASSET LIBRARY */}
@@ -3962,8 +4071,8 @@ export default function StoryFrameStudio() {
                     <div>
                       <div className="text-sm font-semibold text-white">{activeProject.title}</div>
                       <div className="text-xs text-slate-400">
-                        {activeProjectScenes.length} scene(s) · {activeProjectQualityGate?.projectId === activeProject.id
-                          ? activeProjectQualityGate.report.issues.filter((issue) => issue.code === 'caption_problem' || issue.code === 'subtitle_overlap').length
+                        {activeProjectScenes.length} scene(s) · {currentGuideGate
+                          ? currentGuideGate.report.issues.filter((issue) => issue.code === 'caption_problem' || issue.code === 'subtitle_overlap').length
                           : '—'} caption defect(s)
                       </div>
                     </div>
@@ -3979,15 +4088,15 @@ export default function StoryFrameStudio() {
                   {isLoadingQualityGate && (
                     <div className="text-xs text-slate-400">Running caption and narration quality checks...</div>
                   )}
-                  {qualityGateLoadError && (
+                  {currentQualityGateError && (
                     <div role="alert" className="border border-rose-800 bg-rose-950/40 rounded p-3 text-xs text-rose-200">
-                      {qualityGateLoadError}
+                      {currentQualityGateError}
                     </div>
                   )}
-                  {!isLoadingQualityGate && !qualityGateLoadError && activeProjectQualityGate?.projectId === activeProject.id && (
+                  {!isLoadingQualityGate && !currentQualityGateError && currentGuideGate && (
                     <div className="space-y-3">
                       {activeProjectScenes.map((scene) => {
-                        const sceneIssues = activeProjectQualityGate.report.issues.filter(
+                        const sceneIssues = currentGuideGate.report.issues.filter(
                           (issue) =>
                             issue.sceneNumber === scene.sceneNumber &&
                             (issue.code === 'caption_problem' || issue.code === 'subtitle_overlap')

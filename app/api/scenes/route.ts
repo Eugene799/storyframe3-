@@ -4,7 +4,7 @@ import {
   toApiErrorResponse,
   ForbiddenError,
 } from '@/src/lib/firebase-admin.ts';
-import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
+import { getProjectScenePage, verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
 import {
   checkAndDeductCredits,
   estimateOperationCreditCost,
@@ -14,7 +14,7 @@ import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
 import { scenes, agentRuns, projects, assets } from '@/src/db/schema.ts';
 import { createProjectVersionSnapshot } from '@/src/lib/project-versions.ts';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
 import {
   classifyPromptGenreAndMediaStrategy,
@@ -31,6 +31,28 @@ import { persistSceneImageToR2 } from '@/src/lib/crypto-and-storage.ts';
 import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
 import { normalizeSceneAudioControl } from '@/src/lib/production-presets.ts';
 
+export async function GET(req: NextRequest) {
+  try {
+    const decoded = await verifyBearerToken(req.headers.get('authorization'));
+    const projectValue = req.nextUrl.searchParams.get('projectId') || '';
+    const cursorValue = req.nextUrl.searchParams.get('afterId') ?? '0';
+    const projectId = Number(projectValue);
+    const afterId = Number(cursorValue);
+    if (!/^[1-9]\d*$/.test(projectValue) || !Number.isSafeInteger(projectId) || projectId > 2147483647 ||
+        !/^(0|[1-9]\d*)$/.test(cursorValue) || !Number.isSafeInteger(afterId) || afterId > 2147483647) {
+      return NextResponse.json({ error: 'Valid projectId and afterId are required.' }, { status: 400 });
+    }
+    if (!(await verifyProjectOwnership(projectId, decoded.uid))) {
+      throw new ForbiddenError('You do not have permission to view scenes in this project.');
+    }
+    return NextResponse.json(await getProjectScenePage(decoded.uid, projectId, afterId), {
+      headers: { 'Cache-Control': 'private, no-store' },
+    });
+  } catch (error: unknown) {
+    return toApiErrorResponse(error, 'Failed to load project scenes.');
+  }
+}
+
 export async function PATCH(req: NextRequest) {
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
@@ -39,16 +61,30 @@ export async function PATCH(req: NextRequest) {
 
     if (action === 'reorder_scenes') {
       const projectId = Number(body.projectId);
-      const orderedIds: number[] = Array.isArray(body.orderedSceneIds) ? body.orderedSceneIds : [];
+      const orderedIds: unknown[] = Array.isArray(body.orderedSceneIds) ? body.orderedSceneIds : [];
       if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
         throw new ForbiddenError('You do not have permission to reorder scenes in this project.');
       }
-      for (let i = 0; i < orderedIds.length; i++) {
-        // Confine update strictly to scenes belonging to the owned projectId
-        await db
+      if (orderedIds.some((id) => !Number.isSafeInteger(id) || Number(id) <= 0) ||
+          new Set(orderedIds).size !== orderedIds.length) {
+        return NextResponse.json({ error: 'Scene order must contain unique scene IDs.' }, { status: 400 });
+      }
+      const reordered = await db.transaction(async (tx) => {
+        const current = await tx.select({ id: scenes.id }).from(scenes)
+          .where(eq(scenes.projectId, projectId)).for('update');
+        const ids = new Set(orderedIds);
+        if (current.length !== orderedIds.length || current.some((scene) => !ids.has(scene.id))) {
+          return false;
+        }
+        if (orderedIds.length === 0) return true;
+        await tx
           .update(scenes)
-          .set({ sceneNumber: i + 1, updatedAt: new Date() })
-          .where(and(eq(scenes.id, Number(orderedIds[i])), eq(scenes.projectId, projectId)));
+          .set({ sceneNumber: sql<number>`array_position(${sql.param(orderedIds)}::integer[], ${scenes.id})`, updatedAt: new Date() })
+          .where(eq(scenes.projectId, projectId));
+        return true;
+      });
+      if (!reordered) {
+        return NextResponse.json({ error: 'The scene list changed. Refresh the project before reordering.' }, { status: 409 });
       }
       return NextResponse.json({ reordered: true });
     }
