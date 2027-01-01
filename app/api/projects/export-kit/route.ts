@@ -13,6 +13,7 @@ import { projects, scenes, renderJobs } from '@/src/db/schema.ts';
 import { desc, eq } from 'drizzle-orm';
 import {
   generateSignedMediaUrl,
+  fetchSafeExternalUrl,
   readResponseBodyWithLimit,
   validateSafeExternalUrl,
 } from '@/src/lib/crypto-and-storage.ts';
@@ -74,7 +75,7 @@ async function fetchMediaBuffer(urlOrPath: string | null | undefined): Promise<B
     const safe = validateSafeExternalUrl(urlOrPath);
     if (!safe.valid) return null;
     try {
-      const res = await fetch(urlOrPath, {
+      const res = await fetchSafeExternalUrl(urlOrPath, {
         signal: AbortSignal.timeout(15000),
         redirect: 'error',
       });
