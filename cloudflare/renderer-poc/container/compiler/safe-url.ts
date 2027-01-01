@@ -47,7 +47,7 @@ function isBlockedIpv6Address(address: string): boolean {
     (first & 0xffc0) === 0xfe80 ||
     (first & 0xff00) === 0xff00 ||
     (first === 0x2001 && ((words[1] & 0xfe00) === 0 || words[1] === 0x0db8)) ||
-    (first === 0x0064 && words[1] === 0xff9b && (words[2] === 0 || words[2] === 1)) ||
+    (first === 0x0064 && words[1] === 0xff9b && (words[2] === 1 || (words[2] === 0 && words[3] === 0 && words[4] === 0 && words[5] === 0))) ||
     (first === 0x0100 && words[1] === 0 && words[2] === 0 && words[3] === 0) ||
     (first === 0x3fff && (words[1] & 0xf000) === 0) ||
     first === 0x2002
