@@ -362,7 +362,7 @@ test('Cloudflare image generation retries empty responses with fresh seeds', asy
       3,
       'Cloudflare models with seed support should continue to receive a fresh seed per retry'
     );
-    assert.ok(requestBodies.every((body) => body.width === 768 && body.height === 1024));
+    assert.ok(requestBodies.every((body) => body.width === 576 && body.height === 1024));
     assert.deepEqual(
       requestBodies.map((body) => Object.keys(body).sort()),
       Array.from({ length: 3 }, () => ['height', 'prompt', 'seed', 'steps', 'width'])
