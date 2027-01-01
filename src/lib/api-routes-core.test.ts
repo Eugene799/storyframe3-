@@ -1255,6 +1255,8 @@ test('Stripe catalog API is public for reads and admin-only for sync', async () 
   assert.equal(catalog.status, 200);
   const catalogBody = await catalog.json();
   assert.ok(catalogBody.catalog.totalPlans >= 12);
+  assert.equal(catalogBody.catalog.mode, 'verified_catalog');
+  assert.equal(catalogBody.catalog.webhookEndpoint.status, 'configuration_not_checked');
 
   assert.equal(
     (await stripeCatalogRoute.POST(request('/api/stripe/catalog', { method: 'POST', body: {} })))
