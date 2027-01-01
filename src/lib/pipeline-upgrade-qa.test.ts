@@ -1676,6 +1676,7 @@ test('Cloudflare vision QA uses the supported Moondream query schema', () => {
   assert.equal(request.image, dataUri);
   assert.equal(request.reasoning, false);
   assert.equal(request.max_tokens, 512);
+  assert.equal(request.stream, false);
   assert.match(request.question, /A lighthouse keeper stands on a stormy cliff/);
   assert.match(request.question, /The keeper watches the storm/);
   assert.match(request.question, /duplicate the lighthouse keeper/);
