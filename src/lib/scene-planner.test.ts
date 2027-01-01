@@ -98,6 +98,8 @@ test('validateSafeExternalUrl blocks SSRF internal, loopback, and cloud metadata
   assert.equal(validateSafeExternalUrl('http://localhost:3000/internal').valid, false);
   assert.equal(validateSafeExternalUrl('http://10.0.0.12/admin').valid, false);
   assert.equal(validateSafeExternalUrl('http://192.168.1.1/router').valid, false);
+  assert.equal(validateSafeExternalUrl('http://192.88.99.1/').valid, false);
+  assert.equal(validateSafeExternalUrl('https://192.0.1.1/').valid, true);
 });
 
 test('generateSignedMediaUrl and verifyLocalSignedUrl validate HMAC signatures', async () => {
