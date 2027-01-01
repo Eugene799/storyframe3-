@@ -167,8 +167,8 @@ CREATE TABLE provider_tasks (
   await withMigrationDatabase(LEGACY_TABLES_SQL + existingProviderTasks, async ({ pglite, env }) => {
     const result = await runMigrationScript(env);
     assert.equal(result.code, 0, result.stderr || result.stdout);
-    assert.match(result.stdout, /Marked existing schema as applied: 0003_provider_tasks\\.sql/);
-    assert.doesNotMatch(result.stdout, /Applied: 0003_provider_tasks\\.sql/);
+    assert.match(result.stdout, /Marked existing schema as applied: 0003_provider_tasks\.sql/);
+    assert.doesNotMatch(result.stdout, /Applied: 0003_provider_tasks\.sql/);
     assert.ok((await appliedMigrationNames(pglite)).includes('0003_provider_tasks.sql'));
     const table = await pglite.query<{ table_name: string | null }>(
       "SELECT to_regclass('public.provider_tasks')::text AS table_name"
