@@ -32,10 +32,16 @@ test('production-shaped Render and Cloudflare inputs reject the same unreachable
     preferences: { enableMusicBed: true },
     scenes: scenes.map((scene) => ({ ...scene, media: {} })),
   };
-  await assert.rejects(compileRender(renderInput), /Cannot reach the requested minimum duration/);
+  await assert.rejects(
+    compileRender(renderInput),
+    /Cannot reach the requested minimum duration|Requested target cannot reach its minimum duration/
+  );
   for (const adapt of [containerAdapter, workerAdapter]) {
     const cloudflareInput = adapt(manifest);
     assert.equal(cloudflareInput.maxDurationPerSceneSec, 25);
-    await assert.rejects(compileCloudflare({ ...cloudflareInput, outputMode: 'file' }), /Cannot reach the requested minimum duration/);
+    await assert.rejects(
+      compileCloudflare({ ...cloudflareInput, outputMode: 'file' }),
+      /Cannot reach the requested minimum duration|Requested target cannot reach its minimum duration/
+    );
   }
 });

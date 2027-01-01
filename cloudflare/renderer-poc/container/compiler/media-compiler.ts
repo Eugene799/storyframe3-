@@ -872,6 +872,7 @@ export function extendSceneDurations(params: {
     maxPerScene: number;
     cameraMovement?: string | null;
     videoFilePath: string | null;
+    temporalMotion?: boolean;
   }>;
   crossfadeSec: number;
   voiceDelaySec: number;
@@ -884,7 +885,8 @@ export function extendSceneDurations(params: {
   let remainingExtensionMs = Math.max(0, Math.round((minimumOutputDurationSec - initialDurationSec) * 1000));
   for (let i = 0; i < segments.length && remainingExtensionMs > 0; i++) {
     const seg = segments[i];
-    const isStaticHold = !seg.videoFilePath && /static|hold/i.test(seg.cameraMovement || '');
+    const isStaticHold = /static|hold/i.test(seg.cameraMovement || '')
+      && (!seg.videoFilePath || !seg.temporalMotion);
     let maxDuration = isStaticHold ? Math.min(seg.maxPerScene, 7) : seg.maxPerScene;
     if (!enableMusicBed) {
       if (!seg.hasProbedAudio) {
@@ -922,13 +924,26 @@ export function fitSceneDurationsToBudget(params: {
   let remainingTrimMs = Math.max(0, Math.round((plannedDurationSec - maximumOutputDurationSec) * 1000));
   for (let i = segments.length - 1; i >= 0 && remainingTrimMs > 0; i--) {
     const seg = segments[i];
+    const originalPauseSec = seg.hasProbedAudio
+      ? 0
+      : Math.max(0, seg.dur - voiceDelaySec - seg.voiceDurationSec);
     const minimumDurationSec = seg.hasProbedAudio
-      ? voiceDelaySec + seg.voiceDurationSec + 0.12
+      ? i === segments.length - 1
+        ? voiceDelaySec + seg.voiceDurationSec + 0.12
+        : voiceDelaySec + seg.voiceDurationSec + Math.max(0.12, crossfadeSec)
       : 1.8;
     const availableTrimMs = Math.max(0, Math.round((seg.dur - minimumDurationSec) * 1000));
     const trimMs = Math.min(remainingTrimMs, availableTrimMs);
     seg.dur = Number((seg.dur - trimMs / 1000).toFixed(3));
+    if (!seg.hasProbedAudio && trimMs > 0) {
+      seg.voiceDurationSec = Number(
+        Math.max(0.8, seg.dur - voiceDelaySec - originalPauseSec).toFixed(3)
+      );
+    }
     remainingTrimMs -= trimMs;
+  }
+  if (remainingTrimMs > 0) {
+    throw new Error('Cannot fit the requested duration while preserving voiced narration and crossfade tail margins.');
   }
 }
 
@@ -977,9 +992,9 @@ export async function compileRealMp4MasterFromScenes(
     ? "eq=contrast=1.08:saturation=0.88:brightness=-0.075:gamma=0.90,curves=all='0/0 0.5/0.43 1/0.84',colorbalance=rs=-0.03:gs=-0.02:bs=0.04:rh=-0.06:gh=-0.04:bh=0.04"
     : colorGradeFilter;
 
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-mp4-'));
   let hasRealAudioTracks = false;
   let preserveTempDir = false;
+  let tmpDir = '';
 
   try {
     const hasTransitions = inputScenes.length > 1;
@@ -992,6 +1007,19 @@ export async function compileRealMp4MasterFromScenes(
     const minimumOutputDurationSec = targetDurationSec
       ? Number((targetDurationSec * (targetDurationSec <= 60 ? 0.87 : 0.9)).toFixed(3))
       : 0;
+    if (targetDurationSec && minimumOutputDurationSec > 0) {
+      const maxPerScene = params.maxDurationPerSceneSec ?? 25;
+      const optimisticMaximumSec = Number(
+        (inputScenes.length * maxPerScene - crossfadeSec * (inputScenes.length - 1)).toFixed(3)
+      );
+      if (optimisticMaximumSec + 0.001 < minimumOutputDurationSec) {
+        throw new Error(
+          `Requested target cannot reach its minimum duration (${minimumOutputDurationSec}s): optimistic scene bound is ${optimisticMaximumSec}s for ${inputScenes.length} scenes.`
+        );
+      }
+    }
+
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-mp4-'));
 
     console.info(`[StoryFrame MP4] compile start: scenes=${inputScenes.length}, output=${width}x${height}, fps=${fps}, mode=${useHardCuts ? 'concat-hard-cuts' : 'crossfade'}, resolution=${params.resolution || '720p'}`);
 
@@ -1024,6 +1052,9 @@ export async function compileRealMp4MasterFromScenes(
       if (audioFilePath) {
         hasRealAudioTracks = true;
         probedAudioSec = await probeMediaDurationSec(audioFilePath);
+        if (!Number.isFinite(probedAudioSec) || probedAudioSec <= 0.05) {
+          throw new Error(`Supplied audio duration could not be probed for scene ${i + 1}.`);
+        }
       }
 
       const explicitExact =
@@ -1044,6 +1075,17 @@ export async function compileRealMp4MasterFromScenes(
           : 0.35;
       const effectiveAudioSec =
         probedAudioSec > 0.2 ? Number((probedAudioSec / safeVoicePace).toFixed(3)) : 0;
+      if (effectiveAudioSec > 0.2) {
+        const trailingMarginSec = i === inputScenes.length - 1
+          ? 0.12
+          : Math.max(0.12, crossfadeSec);
+        const narrationRequiredSec = voiceDelaySec + effectiveAudioSec + trailingMarginSec;
+        if (narrationRequiredSec > maxPerScene) {
+          throw new Error(
+            `Narration cannot fit scene ${i + 1} within the ${maxPerScene}s cap: pace-adjusted narration requires ${narrationRequiredSec.toFixed(3)}s including voice delay and timing margins.`
+          );
+        }
+      }
 
       // Total scene duration = audio_duration + pauseAfterSec breathing room (default 0.35s)
       const audioDrivenDur =
@@ -1060,6 +1102,7 @@ export async function compileRealMp4MasterFromScenes(
       // Resolve and QA-gate visual input before allocating scene extensions (remote MP4 clip OR animated still keyframe)
       let videoFilePath: string | null = null;
       let autoCropFilter: string | undefined;
+      let temporalMotion = false;
 
       if (sc.videoClipUrl && sc.videoClipUrl.startsWith('http')) {
         const candidate = path.join(tmpDir, `scene_${i}_clip.mp4`);
@@ -1073,6 +1116,7 @@ export async function compileRealMp4MasterFromScenes(
           if (qa.passed) {
             videoFilePath = candidate;
             autoCropFilter = qa.autoCropFilter;
+            temporalMotion = qa.hasTemporalMotion === true;
           }
         }
       } else if (sc.videoClipUrl && sc.videoClipUrl.startsWith('data:video/')) {
@@ -1086,6 +1130,7 @@ export async function compileRealMp4MasterFromScenes(
           if (qa.passed) {
             videoFilePath = candidate;
             autoCropFilter = qa.autoCropFilter;
+            temporalMotion = qa.hasTemporalMotion === true;
           }
         }
       }
@@ -1116,7 +1161,7 @@ export async function compileRealMp4MasterFromScenes(
         }
       }
 
-      return { audioFilePath, hasProbedAudio: effectiveAudioSec > 0.2, dur, voiceDurationSec, safeVoicePace, maxPerScene, videoFilePath, imageFilePath, autoCropFilter, cameraMovement: sc.cameraMovement };
+      return { audioFilePath, hasProbedAudio: effectiveAudioSec > 0.2, dur, voiceDurationSec, safeVoicePace, maxPerScene, videoFilePath, imageFilePath, autoCropFilter, cameraMovement: sc.cameraMovement, temporalMotion };
     };
 
     const preparedSegments: Array<Awaited<ReturnType<typeof prepareSingleSegment>>> = [];
@@ -1131,6 +1176,11 @@ export async function compileRealMp4MasterFromScenes(
         : Number((targetDurationSec * 1.05).toFixed(3))
       : Number((preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
         - crossfadeSec * (preparedSegments.length - 1) + 0.5).toFixed(3));
+    const preFitDurationSec = Number((preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
+      - crossfadeSec * (preparedSegments.length - 1)).toFixed(3));
+    if (preFitDurationSec > maximumOutputDurationSec) {
+      throw new Error(`Assembled timeline exceeds production duration cap (${maximumOutputDurationSec}s): ${preFitDurationSec}s.`);
+    }
     fitSceneDurationsToBudget({
       segments: preparedSegments,
       crossfadeSec,
@@ -1506,7 +1556,7 @@ export async function compileRealMp4MasterFromScenes(
         cleanup: async () => {
           if (cleaned) return;
           cleaned = true;
-          await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+          if (tmpDir) await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
         },
       };
     }
@@ -1514,7 +1564,7 @@ export async function compileRealMp4MasterFromScenes(
     const mp4Buffer = await fs.readFile(masterPath);
     return { ...metadata, mp4Buffer };
   } finally {
-    if (!preserveTempDir) {
+    if (!preserveTempDir && tmpDir) {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   }

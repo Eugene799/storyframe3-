@@ -44,7 +44,7 @@ test('rejects an oversized narrated timeline before encoding scenes', {
   for (const compile of [compileRender, compileCloudflare]) {
     await assert.rejects(
       compile({ scenes, targetDurationSec: 60, outputMode: 'file' }),
-      /Assembled timeline exceeds production duration cap \(58\.5s\): 62s/
+      /Assembled timeline exceeds production duration cap \(58\.5s\): 63\.5s/
     );
   }
 });
@@ -91,5 +91,89 @@ test('exactly reachable static scene limits retain every millisecond', () => {
     }));
     extend({ segments, crossfadeSec: 0, voiceDelaySec: 0.08, minimumOutputDurationSec: 63, enableMusicBed: true });
     assert.deepEqual(segments.map((segment) => segment.dur), Array(9).fill(7));
+  }
+});
+
+test('crossfade fitting reserves voiced scene tail and rejects insufficient budget', () => {
+  for (const fit of [fitRender, fitCloudflare]) {
+    const segments = [
+      { dur: 6.35, voiceDurationSec: 6, hasProbedAudio: true },
+      { dur: 6.35, voiceDurationSec: 6, hasProbedAudio: true },
+    ];
+    assert.throws(
+      () => fit({ segments, crossfadeSec: 0.25, voiceDelaySec: 0.08, maximumOutputDurationSec: 12.15 }),
+      /preserving voiced narration/
+    );
+  }
+
+  for (const fit of [fitRender, fitCloudflare]) {
+    const segments = [{ dur: 2, voiceDurationSec: 1.8, hasProbedAudio: true }];
+    assert.throws(
+      () => fit({ segments, crossfadeSec: 0.25, voiceDelaySec: 0.08, maximumOutputDurationSec: 1 }),
+      /preserving voiced narration/
+    );
+    assert.equal(segments[0].dur, 2);
+  }
+});
+
+test('trimming unvoiced scenes reduces synthetic voice span but preserves pause', () => {
+  for (const fit of [fitRender, fitCloudflare]) {
+    const segments = [{ dur: 8, voiceDurationSec: 5.07, hasProbedAudio: false }];
+    fit({ segments, crossfadeSec: 0.25, voiceDelaySec: 0.08, maximumOutputDurationSec: 6 });
+    assert.equal(segments[0].dur, 6);
+    assert.equal(segments[0].voiceDurationSec, 3.07);
+  }
+});
+
+test('rejects oversized pace-adjusted narration before clamping', {
+  timeout: 240_000,
+}, async () => {
+  const scenes = [{
+    sceneNumber: 1,
+    title: 'Too long',
+    durationSec: 30,
+    cameraMovement: 'Slow',
+    audioClipUrl: wavDataUrl(30),
+  }];
+  for (const compile of [compileRender, compileCloudflare]) {
+    await assert.rejects(
+      compile({ scenes, outputMode: 'file' }),
+      /Narration cannot fit scene 1 within the 25s cap/
+    );
+  }
+});
+
+test('rejects supplied audio whose duration is unknown', {
+  timeout: 240_000,
+}, async () => {
+  const scene = {
+    sceneNumber: 1,
+    title: 'Unknown audio',
+    durationSec: 4,
+    cameraMovement: 'Slow',
+    audioClipUrl: 'data:audio/wav;base64,SGVsbG8=',
+  };
+  for (const compile of [compileRender, compileCloudflare]) {
+    await assert.rejects(
+      compile({ scenes: [scene], outputMode: 'file' }),
+      /Supplied audio duration could not be probed/
+    );
+  }
+});
+
+test('rejects optimistic duration infeasibility before visual preparation', {
+  timeout: 240_000,
+}, async () => {
+  const scenes = Array.from({ length: 32 }, (_, i) => ({
+    sceneNumber: i + 1,
+    title: `Scene ${i + 1}`,
+    durationSec: 25,
+    cameraMovement: 'Slow',
+  }));
+  for (const compile of [compileRender, compileCloudflare]) {
+    await assert.rejects(
+      compile({ scenes, targetDurationSec: 900, outputMode: 'file' }),
+      /optimistic scene bound/
+    );
   }
 });
