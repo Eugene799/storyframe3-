@@ -4,12 +4,20 @@ import {
   compileRealMp4MasterFromScenes as compileRender,
   extendSceneDurations as extendRender,
   fitSceneDurationsToBudget as fitRender,
+  resolveOutputDimensions,
 } from './media-compiler.ts';
 import {
   compileRealMp4MasterFromScenes as compileCloudflare,
   extendSceneDurations as extendCloudflare,
   fitSceneDurationsToBudget as fitCloudflare,
 } from '../../cloudflare/renderer-poc/container/compiler/media-compiler.ts';
+
+test('resolves exact 4:5 output dimensions instead of falling back to landscape', () => {
+  assert.deepEqual(resolveOutputDimensions('4:5', '1080p', 4), { width: 1080, height: 1350 });
+  assert.deepEqual(resolveOutputDimensions('4:5', '720p', 12), { width: 720, height: 900 });
+  assert.deepEqual(resolveOutputDimensions('9:16', '720p', 12), { width: 720, height: 1280 });
+  assert.deepEqual(resolveOutputDimensions('16:9', '720p', 12), { width: 1280, height: 720 });
+});
 
 function wavDataUrl(seconds: number): string {
   const sampleRate = 8000;
