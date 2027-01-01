@@ -27,8 +27,7 @@ import {
   generateSceneVideoClip,
   generateVoiceoverNarration,
 } from '@/src/lib/provider-registry.ts';
-import { persistSceneImageToR2   readJsonRequestBodyWithLimit,
-} from '@/src/lib/crypto-and-storage.ts';
+import { persistSceneImageToR2, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
 import { normalizeSceneAudioControl } from '@/src/lib/production-presets.ts';
 
