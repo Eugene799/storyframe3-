@@ -2872,8 +2872,15 @@ async function executeStageJob(
   let latestProviderName = 'storyframe_runner';
   let latestModelName = 'pipeline-stage';
   const completedAgents = new Set<number>();
+  let leaseLost = false;
+  const assertLeaseOwned = (): void => {
+    if (leaseLost) {
+      throw new PipelineBusyError(`Stage "${stage}" lost its worker lease; stopping stale work.`);
+    }
+  };
 
   const saveProgress = async (progressOverride?: number): Promise<void> => {
+    assertLeaseOwned();
     const progress =
       progressOverride !== undefined
         ? clampProgress(progressOverride)
@@ -2984,7 +2991,19 @@ async function executeStageJob(
   try {
     await startStageAgents(ctx);
     const renewLease = async (): Promise<void> => {
-      await renewStageLease({ jobId: job.id, workerId, attempt, attemptStartedAt, checkpoint });
+      const renewed = await renewStageLease({
+        jobId: job.id,
+        workerId,
+        attempt,
+        attemptStartedAt,
+        checkpoint,
+      });
+      if (!renewed) {
+        leaseLost = true;
+        console.error(
+          `Lost lease for project ${project.id} stage ${stage}; stopping stale work.`
+        );
+      }
     };
     heartbeat = setInterval(() => {
       void renewLease().catch((heartbeatError) => {
@@ -2996,6 +3015,7 @@ async function executeStageJob(
     }, PIPELINE_LEASE_HEARTBEAT_MS);
     heartbeat.unref();
     result = await STAGE_HANDLERS[stage](ctx);
+    assertLeaseOwned();
   } catch (error) {
     if (error instanceof PipelineCancelledError) {
       const elapsedMs = previousDurationMs + (Date.now() - attemptStartedAt);
