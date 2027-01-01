@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { Buffer } from 'node:buffer';
 
 function isBlockedIpv4(host: string): boolean {
   const [a, b, c] = host.split('.').map(Number);
@@ -11,6 +12,38 @@ function isBlockedIpv4(host: string): boolean {
     (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
     (a === 203 && b === 0 && c === 113)
   );
+}
+
+
+export async function readResponseBodyWithLimit(
+  response: Response,
+  maxBytes: number
+): Promise<Buffer | null> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || !response.body) return null;
+  const declaredLength = response.headers.get('content-length');
+  if (declaredLength !== null) {
+    const declared = Number(declaredLength);
+    if (!Number.isSafeInteger(declared) || declared < 0 || declared > maxBytes) return null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return null;
+  }
+  return totalBytes > 0 ? Buffer.concat(chunks, totalBytes) : null;
 }
 
 export function validateSafeExternalUrl(rawUrl: string) {
