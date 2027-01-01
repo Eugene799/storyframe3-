@@ -10,9 +10,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const migrationScript = path.join(root, 'scripts/apply-migrations.mjs');
 
 const LEGACY_TABLES_SQL = `
-CREATE TABLE profiles (id serial PRIMARY KEY);
+CREATE TABLE profiles (uid text PRIMARY KEY);
 CREATE TABLE user_settings (id serial PRIMARY KEY);
 CREATE TABLE projects (id serial PRIMARY KEY);
+CREATE TABLE scenes (id serial PRIMARY KEY);
 CREATE TABLE publishing_jobs (id serial PRIMARY KEY);
 CREATE TABLE studio_brand_kits (id serial PRIMARY KEY);
 CREATE TABLE publishing_presets (id serial PRIMARY KEY);
@@ -91,16 +92,22 @@ test('apply-migrations applies every SQL file on a fresh database and is idempot
     assert.match(first.stdout, /Applied: 0000_release_schema\.sql/);
     assert.match(first.stdout, /Applied: 0001_studio_workflow\.sql/);
     assert.match(first.stdout, /Applied: 0002_oauth_state_nonces\.sql/);
+    assert.match(first.stdout, /Applied: 0003_provider_tasks\.sql/);
     assert.deepEqual(await appliedMigrationNames(pglite), [
       '0000_release_schema.sql',
       '0001_studio_workflow.sql',
       '0002_oauth_state_nonces.sql',
+      '0003_provider_tasks.sql',
     ]);
 
     const table = await pglite.query<{ table_name: string | null }>(
       "SELECT to_regclass('public.oauth_state_nonces')::text AS table_name"
     );
     assert.equal(table.rows[0]?.table_name, 'oauth_state_nonces');
+    const providerTasks = await pglite.query<{ table_name: string | null }>(
+      "SELECT to_regclass('public.provider_tasks')::text AS table_name"
+    );
+    assert.equal(providerTasks.rows[0]?.table_name, 'provider_tasks');
 
     const second = await runMigrationScript(env);
     assert.equal(second.code, 0, second.stderr || second.stdout);
