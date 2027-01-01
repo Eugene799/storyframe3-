@@ -120,7 +120,7 @@ const DEFAULT_FALLBACK_IMAGE = path.resolve(
   'assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'
 );
 
-function resolveOutputDimensions(
+export function resolveOutputDimensions(
   aspectRatio: string,
   resolution: string,
   sceneCount: number
@@ -135,6 +135,9 @@ function resolveOutputDimensions(
   }
   if (aspectRatio === '1:1') {
     return useFullHd ? { width: 1080, height: 1080 } : { width: 720, height: 720 };
+  }
+  if (aspectRatio === '4:5') {
+    return useFullHd ? { width: 1080, height: 1350 } : { width: 720, height: 900 };
   }
   return useFullHd ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
 }
