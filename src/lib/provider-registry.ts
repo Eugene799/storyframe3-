@@ -61,6 +61,19 @@ import {
   ProviderInvocationError,
 } from './unified-provider-registry.ts';
 
+export const MAX_VISUAL_ASSET_BYTES = 25 * 1024 * 1024;
+
+export function decodeVisualDataUri(dataUri: string): { mime: string; bytes: Buffer } | null {
+  if (typeof dataUri !== 'string' || dataUri.length > Math.ceil(MAX_VISUAL_ASSET_BYTES * 4 / 3) + 1024) return null;
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\\s]+)$/.exec(dataUri);
+  if (!match) return null;
+  const encoded = match[2].replace(/\\s+/g, '');
+  if (!encoded || encoded.length > Math.ceil(MAX_VISUAL_ASSET_BYTES * 4 / 3)) return null;
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.byteLength < 512 || bytes.byteLength > MAX_VISUAL_ASSET_BYTES) return null;
+  return { mime: match[1].toLowerCase(), bytes };
+}
+
 export function getSafeAiImageDimensions(aspectRatio: string): { width: number; height: number } {
   if (aspectRatio === '9:16') return { width: 576, height: 1024 };
   if (aspectRatio === '4:5') return { width: 768, height: 960 };
@@ -1145,11 +1158,11 @@ async function runQaGateOnRemoteOrDataVisual(params: {
   try {
     let targetFile: string | null = null;
     if (params.sourceUrl.startsWith('data:')) {
-      const m = /^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(params.sourceUrl);
-      if (!m) return reject('input_validation', 'Invalid data URI visual payload.');
-      const ext = m[1].includes('png') ? 'png' : m[1].includes('mp4') ? 'mp4' : 'jpg';
+      const decoded = decodeVisualDataUri(params.sourceUrl);
+      if (!decoded) return reject('candidate_size', 'Data URI visual payload is invalid or exceeds the 25 MB safe limit.');
+      const ext = decoded.mime.includes('png') ? 'png' : decoded.mime.includes('webp') ? 'webp' : 'jpg';
       targetFile = path.join(tmpDir, `candidate.${ext}`);
-      await fs.writeFile(targetFile, Buffer.from(m[2].replace(/\s+/g, ''), 'base64'));
+      await fs.writeFile(targetFile, decoded.bytes);
     } else if (params.sourceUrl.startsWith('http')) {
       const safe = validateSafeExternalUrl(params.sourceUrl);
       if (!safe.valid) return reject('input_validation', 'Blocked unsafe external URL.');
@@ -1671,13 +1684,18 @@ export async function generateSceneImageAsset(params: {
               if (!fallbackRes?.ok) continue;
               const fallbackType = (fallbackRes.headers.get('content-type') || '').toLowerCase();
               let fallbackUri: string | null = null;
-              if (fallbackType.includes('application/json')) {
-                const data = await fallbackRes.json().catch(() => null);
+              const fallbackBytes = await readResponseBodyWithLimit(fallbackRes, MAX_VISUAL_ASSET_BYTES);
+              if (fallbackBytes && fallbackType.includes('application/json')) {
+                const data = JSON.parse(fallbackBytes.toString('utf8')) as { result?: { image?: unknown } };
                 const image = data?.result?.image;
-                if (typeof image === 'string' && image.length > 64) fallbackUri = `data:image/jpeg;base64,${image}`;
-              } else if (fallbackType.includes('image/')) {
-                const bytes = await fallbackRes.arrayBuffer();
-                if (bytes.byteLength > 256) fallbackUri = `data:${fallbackType.split(';')[0]};base64,${Buffer.from(bytes).toString('base64')}`;
+                if (typeof image === 'string' && image.length > 64) {
+                  const candidate = `data:image/jpeg;base64,${image}`;
+                  if (decodeVisualDataUri(candidate)) fallbackUri = candidate;
+                }
+              } else if (fallbackBytes && fallbackType.includes('image/') && fallbackBytes.byteLength > 256) {
+                const mime = fallbackType.split(';')[0].trim();
+                const candidate = `data:${mime};base64,${fallbackBytes.toString('base64')}`;
+                if (decodeVisualDataUri(candidate)) fallbackUri = candidate;
               }
               if (!fallbackUri) continue;
               const qa = await runQaGateOnRemoteOrDataVisual({
