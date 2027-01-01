@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { getServerEnvConfig } from './env-config.ts';
-import { generateSceneImageAsset, unifiedProviderRegistry } from './provider-registry.ts';
+import { decodeVisualDataUri, MAX_VISUAL_ASSET_BYTES, generateSceneImageAsset, unifiedProviderRegistry } from './provider-registry.ts';
 import { buildGlobalStyleBible } from './script-sanitizer-and-bible.ts';
 import {
   FailoverExhaustedError,
@@ -37,6 +37,19 @@ function buildConfiguredEnvMock() {
     deepgram: { ...base.deepgram, apiKey: 'test-dg-key', configured: true },
   };
 }
+
+test('visual QA data URI decoder rejects oversized payloads before decoding', () => {
+  const validBytes = Buffer.alloc(512, 7);
+  const valid = decodeVisualDataUri(`data:image/png;base64,${validBytes.toString('base64')}`);
+  assert.ok(valid);
+  assert.equal(valid.mime, 'image/png');
+  assert.equal(valid.bytes.byteLength, 512);
+
+  const oversizedEncoded = Buffer.alloc(MAX_VISUAL_ASSET_BYTES + 1, 1).toString('base64');
+  assert.equal(decodeVisualDataUri(`data:image/jpeg;base64,${oversizedEncoded}`), null);
+  assert.equal(decodeVisualDataUri('data:image/jpeg;base64,not-valid!'), null);
+  assert.equal(decodeVisualDataUri('data:video/mp4;base64,AAAA'), null);
+});
 
 test('UnifiedProviderRegistry resolves capability chains by quality tier, budget cap, and speed preference', () => {
   const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
