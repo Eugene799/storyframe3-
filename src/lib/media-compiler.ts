@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import {
   sanitizeNarrationForTts,
   splitTextIntoSubtitlePhrases,
@@ -171,13 +171,12 @@ async function downloadSafeRemoteFile(
     const res = await fetch(rawUrl, {
       headers: { 'User-Agent': 'StoryFrame-MediaCompiler/2.0' },
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'error',
     });
     if (!res.ok) return false;
-    const contentLength = Number(res.headers.get('content-length') || 0);
-    if (contentLength > MAX_REMOTE_MEDIA_BYTES) return false;
-    const arrBuf = await res.arrayBuffer();
-    if (arrBuf.byteLength === 0 || arrBuf.byteLength > MAX_REMOTE_MEDIA_BYTES) return false;
-    await fs.writeFile(destPath, Buffer.from(arrBuf));
+    const body = await readResponseBodyWithLimit(res, MAX_REMOTE_MEDIA_BYTES);
+    if (!body || body.byteLength === 0) return false;
+    await fs.writeFile(destPath, body);
     return true;
   } catch {
     return false;
