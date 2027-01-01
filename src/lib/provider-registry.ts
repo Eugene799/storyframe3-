@@ -2828,7 +2828,7 @@ export async function readTtsAudioResponse(
   maxBytes = MAX_TTS_AUDIO_BYTES
 ): Promise<Buffer | null> {
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
-  if (!contentType.includes('audio/')) {
+  if (!contentType.includes('audio/') || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
     await response.body?.cancel().catch(() => undefined);
     return null;
   }
