@@ -11,6 +11,7 @@ import {
   encryptOAuthToken,
   decryptOAuthToken,
   validateSafeExternalUrl,
+  readResponseBodyWithLimit,
   generateSignedMediaUrl,
   verifyLocalSignedUrl,
   createStripeWebhookSignature,
@@ -102,6 +103,19 @@ test('validateSafeExternalUrl blocks SSRF internal, loopback, and cloud metadata
   assert.equal(validateSafeExternalUrl('http://[::10.0.0.1]/').valid, false);
   assert.equal(validateSafeExternalUrl('https://[::8.8.8.8]/').valid, true);
   assert.equal(validateSafeExternalUrl('https://192.0.1.1/').valid, true);
+});
+
+test('readResponseBodyWithLimit cancels upstream bodies rejected by Content-Length', async () => {
+  let cancelled = false;
+  const response = new Response(new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true;
+    },
+  }), {
+    headers: { 'content-length': '100' },
+  });
+  assert.equal(await readResponseBodyWithLimit(response, 10), null);
+  assert.equal(cancelled, true);
 });
 
 test('generateSignedMediaUrl and verifyLocalSignedUrl validate HMAC signatures', async () => {
