@@ -250,6 +250,30 @@ test('background worker drains a queued pipeline to completion', async () => {
   assert.ok(state.stages.every((stage) => stage.status === 'completed'));
 });
 
+test('Autopilot pipeline waits for the background worker instead of competing for stage claims', async () => {
+  const controller = new AbortController();
+  const workerPromise = worker.runProductionWorker({
+    pollIntervalMs: 25,
+    maxStages: pipeline.PIPELINE_STAGE_ORDER.length,
+    signal: controller.signal,
+  });
+
+  const result = await pipeline.executeMultiAgentProductionPipeline(
+    baseInput(),
+    { executionMode: 'background_worker' }
+  );
+  const summary = await workerPromise;
+
+  assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length);
+  assert.equal(result.project.status, 'completed');
+  const state = await pipeline.getProductionPipelineState({
+    projectId: result.project.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(state.failedStage, null);
+  assert.ok(state.stages.every((stage) => stage.status === 'completed'));
+});
+
 test('background worker backfills legacy input and fails closed when no live visual provider is configured', async () => {
   const queued = await pipeline.queueProductionPipeline(
     baseInput({ title: 'Legacy Project Without Pipeline Input' })
