@@ -13,8 +13,7 @@ import {
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import { generateSceneImageAsset } from '@/src/lib/provider-registry.ts';
 import { classifyPromptGenreAndMediaStrategy, type StoryBible, type GlobalStyleBible } from '@/src/lib/script-sanitizer-and-bible.ts';
-import { persistSceneImageToR2   readJsonRequestBodyWithLimit,
-} from '@/src/lib/crypto-and-storage.ts';
+import { persistSceneImageToR2, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, projects, providerUsage } from '@/src/db/schema.ts';
 import { and, asc, desc, eq } from 'drizzle-orm';
