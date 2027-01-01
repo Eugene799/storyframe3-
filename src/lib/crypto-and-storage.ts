@@ -406,7 +406,7 @@ export async function downloadAndStoreExternalVideoToR2(params: {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 1024) {
     throw new Error('External video byte limit is invalid.');
   }
-  const response = await fetch(source, {
+  const response = await fetchSafeExternalUrl(source, {
     signal: AbortSignal.timeout(params.timeoutMs ?? 30000),
     redirect: 'error',
   });
@@ -522,7 +522,7 @@ export async function persistSceneImageToR2(params: {
   } else if (cleanUrl.startsWith('https://')) {
     const safeCheck = validateSafeExternalUrl(cleanUrl);
     if (safeCheck.valid) {
-      const dlRes = await fetch(cleanUrl, {
+      const dlRes = await fetchSafeExternalUrl(cleanUrl, {
         signal: AbortSignal.timeout(10000),
         redirect: 'error',
       }).catch(() => null);
