@@ -706,7 +706,7 @@ export class CloudflareR2StorageAdapter {
       if (stat.size > maxBytes) {
         throw new R2StorageError('Stored object exceeds the configured read limit.', 'R2_OBJECT_TOO_LARGE', 413);
       }
-      const buf = await fs.readFile(localPath);
+      const buf = await readR2BodyWithLimit(createReadStream(localPath), maxBytes);
       return {
         buffer: buf,
         contentType: inferMimeTypeFromKey(cleanKey),
