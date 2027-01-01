@@ -4,7 +4,7 @@ WORKDIR /app
 RUN npm install --no-save --package-lock=false undici@6.29.2
 RUN printf '{"type":"module"}\n' > package.json
 COPY compiler ./compiler-src
-RUN npx --yes esbuild@0.25.12 ./compiler-src/media-compiler.ts --bundle --platform=node --format=esm --target=node22 --outfile=./compiler/media-compiler.mjs \
+RUN npx --yes esbuild@0.25.12 ./compiler-src/media-compiler.ts --bundle --external:undici --platform=node --format=esm --target=node22 --outfile=./compiler/media-compiler.mjs \
  && node --input-type=module -e "import('./compiler/media-compiler.mjs').then((m) => { if (typeof m.compileRealMp4MasterFromScenes !== 'function') process.exit(1); console.log('Render master compiler module loaded'); })" \
  && node --input-type=module -e "Promise.all([import('./compiler-src/manifest-schema.js'), import('./compiler-src/master-render-adapter.js')]).then(([s, a]) => { if (typeof s.validateMasterRenderManifest !== 'function' || typeof a.toCompilerMasterParams !== 'function') process.exit(1); console.log('Manifest schema and adapter modules loaded'); })" \
  && ffmpeg -hide_banner -filters 2>&1 | grep -q 'xfade' \
