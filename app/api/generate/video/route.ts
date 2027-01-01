@@ -21,16 +21,7 @@ import {
 import { downloadAndStoreExternalVideoToR2, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, providerTasks, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
-
-export function getInitialProviderTaskStatus(
-  providerUsed: string,
-  videoUrl: string | null | undefined
-): 'pending' | 'completed' {
-  if (providerUsed.includes('videogen_queued') || providerUsed.includes('everypixel_queued')) {
-    return 'pending';
-  }
-  return videoUrl ? 'completed' : 'pending';
-}
+import { getInitialProviderTaskStatus } from '@/src/lib/provider-task-status.ts';
 
 async function downloadAndStoreGeneratedVideo(params: {
   sourceUrl: string;

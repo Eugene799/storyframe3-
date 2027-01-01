@@ -27,6 +27,7 @@ let viralPlannerRoute: typeof import('../../app/api/viral-planner/route.ts');
 let generateImageRoute: typeof import('../../app/api/generate/image/route.ts');
 let generateVoiceRoute: typeof import('../../app/api/generate/voice/route.ts');
 let generateVideoRoute: typeof import('../../app/api/generate/video/route.ts');
+let providerTaskStatus: typeof import('./provider-task-status.ts');
 let providersRoute: typeof import('../../app/api/providers/route.ts');
 let providersTestRoute: typeof import('../../app/api/providers/test/route.ts');
 let storageSignedRoute: typeof import('../../app/api/storage/signed/route.ts');
@@ -76,6 +77,7 @@ before(async () => {
   generateImageRoute = await import('../../app/api/generate/image/route.ts');
   generateVoiceRoute = await import('../../app/api/generate/voice/route.ts');
   generateVideoRoute = await import('../../app/api/generate/video/route.ts');
+  providerTaskStatus = await import('./provider-task-status.ts');
   providersRoute = await import('../../app/api/providers/route.ts');
   providersTestRoute = await import('../../app/api/providers/test/route.ts');
   storageSignedRoute = await import('../../app/api/storage/signed/route.ts');
@@ -717,7 +719,7 @@ test('viral planner API requires auth and returns a deterministic plan', async (
 });
 
 test('queued provider tasks remain pending when a fallback video URL is returned', () => {
-  assert.equal(generateVideoRoute.getInitialProviderTaskStatus('videogen_queued', 'https://fallback.example/video.mp4'), 'pending');
+  assert.equal(providerTaskStatus.getInitialProviderTaskStatus('videogen_queued', 'https://fallback.example/video.mp4'), 'pending');
   assert.equal(generateVideoRoute.getInitialProviderTaskStatus('everypixel_queued', 'https://fallback.example/video.mp4'), 'pending');
   assert.equal(generateVideoRoute.getInitialProviderTaskStatus('videogen', 'https://stored.example/video.mp4'), 'completed');
   assert.equal(generateVideoRoute.getInitialProviderTaskStatus('videogen', null), 'pending');
