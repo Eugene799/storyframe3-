@@ -804,6 +804,13 @@ test('worker recovers an expired lease and takes over the stale stage', async ()
   assert.ok(Object.values(finishedCheckpoint.scenes).every((scene) => scene.status === 'completed'));
 });
 
+test('stage lease guard prevents stale work after lease ownership is lost', () => {
+  const guard = pipeline.createStageLeaseGuard('asset_generation');
+  assert.doesNotThrow(() => guard.assertOwned());
+  guard.markLost();
+  assert.throws(() => guard.assertOwned(), /lost its worker lease; stopping stale work/);
+});
+
 test('lease heartbeat renewal extends a running stage lease in PostgreSQL', async () => {
   const queued = await pipeline.queueProductionPipeline(baseInput());
   const scriptJob = await getStageJob(queued.project.id, 'script');
