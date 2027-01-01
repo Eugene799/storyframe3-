@@ -176,9 +176,9 @@ async function downloadSafeRemoteFile(
       signal: AbortSignal.timeout(timeoutMs),
       redirect: 'error',
     });
-    if (!res.ok || !res.body) return false;
+    if (!res.ok) return false;
     const body = await readResponseBodyWithLimit(res, MAX_REMOTE_MEDIA_BYTES);
-    if (!body) return false;
+    if (!body || body.byteLength === 0) return false;
     await fs.writeFile(destPath, body);
     return true;
   } catch {
