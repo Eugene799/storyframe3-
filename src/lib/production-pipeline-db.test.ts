@@ -221,6 +221,10 @@ test('background worker drains a queued pipeline to completion', async () => {
   const { summary, logs } = await runWorkerForQueuedStages(pipeline.PIPELINE_STAGE_ORDER.length);
   assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length, logs.join('\n'));
   assert.equal(
+    logs.filter((message) => message.startsWith('Public YouTube retention cleanup:')).length,
+    1
+  );
+  assert.equal(
     logs.filter((message) => message.endsWith('-> completed')).length,
     pipeline.PIPELINE_STAGE_ORDER.length
   );
