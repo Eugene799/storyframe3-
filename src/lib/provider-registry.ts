@@ -846,9 +846,9 @@ function summarizeCloudflareEnvelopeMessages(value: unknown): Array<{ code?: num
     const record = item as Record<string, unknown>;
     const rawMessage = typeof record.message === 'string' ? record.message : '';
     const message = rawMessage
-      .replace(/Bearer\\s+[^\\s"']+/gi, 'Bearer [redacted]')
-      .replace(/(?:api[_ -]?key|token|secret)\\s*[:=]\\s*[^,\\s"']+/gi, '[credential redacted]')
-      .replace(/https?:\\/\\/[^\\s"']+/gi, '[url]')
+      .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+      .replace(/(?:api[_ -]?key|token|secret)\s*[:=]\s*[^,\s"']+/gi, '[credential redacted]')
+      .replace(/https?:\/\/[^\s"']+/gi, '[url]')
       .slice(0, 160);
     const code = typeof record.code === 'number' || typeof record.code === 'string'
       ? record.code
