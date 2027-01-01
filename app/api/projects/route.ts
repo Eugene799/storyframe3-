@@ -18,8 +18,7 @@ import { projects } from '@/src/db/schema.ts';
 import { eq, and } from 'drizzle-orm';
 import { linkDiscoverIdeaToProject } from '@/src/lib/discover-repository.ts';
 import { isValidDiscoverIdeaId } from '@/src/lib/discover-handoff.ts';
-import { validateSafeExternalUrl   readJsonRequestBodyWithLimit,
-} from '@/src/lib/crypto-and-storage.ts';
+import { validateSafeExternalUrl, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 
 export async function POST(req: NextRequest) {
   try {
