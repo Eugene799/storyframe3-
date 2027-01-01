@@ -15,6 +15,7 @@ import {
   uploadMediaBufferToR2,
   fetchSafeExternalUrl,
   readResponseBodyWithLimit,
+  readJsonRequestBodyWithLimit,
   validateSafeExternalUrl,
 } from '@/src/lib/crypto-and-storage.ts';
 import { burnThumbnailCoverJpg } from '@/src/lib/zip-and-thumbnail-kit.ts';
@@ -97,7 +98,11 @@ export async function POST(req: NextRequest) {
       label: 'thumbnail cover burn',
     });
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 29360128);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const projectId = Number(body.projectId || 0);
     if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to generate a thumbnail cover for this project.');
