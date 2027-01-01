@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { eq } from 'drizzle-orm';
 import { startPostgresTestHarness, type PostgresTestHarness } from './postgres-test-harness.ts';
 import type { PlatformAdapterPublishInput } from './auto-publisher.ts';
-import { createImmediatePublishIdempotencyKey, executeAdapterWithRetryAndIdempotency } from './auto-publisher.ts';
 
 type PublishingMeta = {
   platform_id?: string;
@@ -1791,7 +1790,7 @@ test('immediate publishing atomically claims a key so concurrent requests submit
     },
   };
 
-  const firstPromise = executeAdapterWithRetryAndIdempotency(adapter, input);
+  const firstPromise = autoPublisher.executeAdapterWithRetryAndIdempotency(adapter, input);
   await started;
   const second = await executeAdapterWithRetryAndIdempotency(adapter, input);
   assert.equal(second.output.status, 'failed');
@@ -1859,8 +1858,8 @@ test('immediate publishing records thrown provider errors as uncertain and suppr
 });
 
 test('immediate idempotency keys use the full title digest rather than a short title prefix', () => {
-  const first = createImmediatePublishIdempotencyKey(42, 'youtube', 'Launch story — first version');
-  const second = createImmediatePublishIdempotencyKey(42, 'youtube', 'Launch story — second version');
+  const first = autoPublisher.createImmediatePublishIdempotencyKey(42, 'youtube', 'Launch story — first version');
+  const second = autoPublisher.createImmediatePublishIdempotencyKey(42, 'youtube', 'Launch story — second version');
   assert.notEqual(first, second);
   assert.match(first, /^sf_immediate_p42_youtube_t[0-9a-f]{64}$/);
 });
