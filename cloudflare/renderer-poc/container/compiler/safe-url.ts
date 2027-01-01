@@ -48,6 +48,14 @@ function isBlockedIpv6Address(address: string): boolean {
     first === 0x2002
   ) return true;
 
+  const ipv4Compatible = words.slice(0, 6).every((word) => word === 0);
+  if (ipv4Compatible) {
+    const address4 = [
+      words[6] >> 8, words[6] & 0xff, words[7] >> 8, words[7] & 0xff,
+    ].join('.');
+    return isBlockedIpv4Address(address4);
+  }
+
   const ipv4Mapped = words.slice(0, 5).every((word) => word === 0) && words[5] === 0xffff;
   if (ipv4Mapped) {
     const address4 = [
