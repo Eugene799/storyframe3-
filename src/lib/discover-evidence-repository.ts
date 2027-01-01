@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { db } from '@/src/db/index.ts';
 import {
   discoverEvidenceCacheRuns,
@@ -217,7 +217,7 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
         and(
           eq(discoverEvidenceReferences.provider, 'youtube_data_api'),
           isNull(discoverEvidenceReferences.userUid),
-          lt(discoverEvidenceReferences.retentionPurgeAt, now)
+          lte(discoverEvidenceReferences.retentionPurgeAt, now)
         )
       )
       .returning({ id: discoverEvidenceReferences.id });
@@ -227,7 +227,7 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
       .where(
         and(
           eq(discoverEvidenceCacheRuns.provider, 'youtube_data_api'),
-          lt(discoverEvidenceCacheRuns.retentionPurgeAt, now)
+          lte(discoverEvidenceCacheRuns.retentionPurgeAt, now)
         )
       )
       .returning({ id: discoverEvidenceCacheRuns.id });
@@ -237,7 +237,7 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
       .where(
         and(
           eq(discoverEvidenceObservations.provider, 'youtube_data_api'),
-          lt(discoverEvidenceObservations.retentionPurgeAt, now)
+          lte(discoverEvidenceObservations.retentionPurgeAt, now)
         )
       )
       .returning({ id: discoverEvidenceObservations.id });
