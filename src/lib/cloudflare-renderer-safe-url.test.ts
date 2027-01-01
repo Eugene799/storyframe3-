@@ -26,6 +26,7 @@ test('Cloudflare renderer URL validation blocks private IPv4, IPv6, metadata, an
     'http://[2002::1]/',
     'http://[::ffff:127.0.0.1]/',
     'http://[::ffff:10.0.0.1]/',
+    'http://[::10.0.0.1]/',
     'http://[::ffff:169.254.169.254]/',
   ];
 
@@ -36,6 +37,7 @@ test('Cloudflare renderer URL validation blocks private IPv4, IPv6, metadata, an
   assert.equal(validateSafeExternalUrl('https://192.0.1.1/media.mp4').valid, true);
   assert.equal(validateSafeExternalUrl('https://[2606:4700:4700::1111]/media.mp4').valid, true);
   assert.equal(validateSafeExternalUrl('https://[::ffff:8.8.8.8]/media.mp4').valid, true);
+  assert.equal(validateSafeExternalUrl('https://[::8.8.8.8]/media.mp4').valid, true);
 });
 
 test('Cloudflare renderer bounded response reader rejects oversized streamed media', async () => {
