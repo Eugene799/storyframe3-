@@ -1,6 +1,6 @@
 import { getServerEnvConfig } from './env-config.ts';
 import { generateVoiceoverNarration } from './provider-registry.ts';
-import { validateSafeExternalUrl, uploadMediaFileToR2 } from './crypto-and-storage.ts';
+import { readResponseBodyWithLimit, validateSafeExternalUrl, uploadMediaFileToR2 } from './crypto-and-storage.ts';
 import { compileRealMp4MasterFromScenes } from './media-compiler.ts';
 import { buildCaptionCues } from './scene-planner.ts';
 
@@ -763,9 +763,11 @@ export async function repurposeExternalUrlToVideoBrief(params: {
       const res = await fetch(params.sourceUrl, {
         headers: { 'User-Agent': 'StoryFrame-AI-Studio-Ingestor/1.0' },
         signal: AbortSignal.timeout(4500),
+        redirect: 'error',
       });
       if (res.ok) {
-        const html = (await res.text()).slice(0, 35000);
+        const pageBytes = await readResponseBodyWithLimit(res, 2_500 * 1024);
+        const html = pageBytes?.toString('utf8').slice(0, 35000) || '';
         const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
         const descMatch =
           html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
