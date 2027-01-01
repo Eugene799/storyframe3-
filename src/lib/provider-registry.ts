@@ -14,7 +14,7 @@ import {
   validateAndRepairViralMetadata,
   buildDeterministicViralMetadata,
 } from './viral-metadata.ts';
-import { validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import {
   buildVideoGenWorkflowRequest,
   toVideoGenAspectRatio,
@@ -1151,10 +1151,11 @@ async function runQaGateOnRemoteOrDataVisual(params: {
       const res = await fetch(params.sourceUrl, {
         headers: { 'User-Agent': 'StoryFrame-VisualQAGate/1.0' },
         signal: AbortSignal.timeout(8000),
+        redirect: 'error',
       }).catch(() => null);
       if (!res?.ok) return reject('candidate_fetch', 'Candidate fetch failed.');
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength < 512 || buf.byteLength > 25 * 1024 * 1024) {
+      const buf = await readResponseBodyWithLimit(res, 25 * 1024 * 1024);
+      if (!buf || buf.byteLength < 512) {
         return reject('candidate_size', 'Candidate file size out of safe bounds.');
       }
       const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -1571,18 +1572,18 @@ export async function generateSceneImageAsset(params: {
           if (cfRes?.ok) {
             const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
             let candidateUri: string | null = null;
-            if (contentType.includes('application/json')) {
-              const cfData = await cfRes.json().catch(() => null);
+            const responseBytes = await readResponseBodyWithLimit(cfRes, 25 * 1024 * 1024);
+            if (responseBytes && contentType.includes('application/json')) {
+              const cfData = JSON.parse(responseBytes.toString('utf8')) as {
+                result?: { image?: unknown };
+              };
               const b64Image = cfData?.result?.image;
               if (typeof b64Image === 'string' && b64Image.length > 64) {
                 candidateUri = `data:image/jpeg;base64,${b64Image}`;
               }
-            } else if (contentType.includes('image/')) {
-              const arrBuf = await cfRes.arrayBuffer();
-              if (arrBuf.byteLength > 256) {
-                const mime = contentType.split(';')[0].trim() || 'image/png';
-                candidateUri = `data:${mime};base64,${Buffer.from(arrBuf).toString('base64')}`;
-              }
+            } else if (responseBytes && contentType.includes('image/') && responseBytes.byteLength > 256) {
+              const mime = contentType.split(';')[0].trim() || 'image/png';
+              candidateUri = `data:${mime};base64,${responseBytes.toString('base64')}`;
             }
             if (candidateUri) {
               const qa = await runQaGateOnRemoteOrDataVisual({
