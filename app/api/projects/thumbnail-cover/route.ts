@@ -13,6 +13,7 @@ import { projects, scenes } from '@/src/db/schema.ts';
 import { eq } from 'drizzle-orm';
 import {
   uploadMediaBufferToR2,
+  fetchSafeExternalUrl,
   readResponseBodyWithLimit,
   validateSafeExternalUrl,
 } from '@/src/lib/crypto-and-storage.ts';
@@ -63,7 +64,7 @@ async function resolveImageToTempPath(
     const safe = validateSafeExternalUrl(rawUrl);
     if (safe.valid) {
       try {
-        const res = await fetch(rawUrl, {
+        const res = await fetchSafeExternalUrl(rawUrl, {
           signal: AbortSignal.timeout(8000),
           redirect: 'error',
         });
