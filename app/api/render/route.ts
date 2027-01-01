@@ -33,6 +33,7 @@ import {
   downloadAndStoreExternalVideoToR2,
   validateSafeExternalUrl,
   readResponseBodyWithLimit,
+  readJsonRequestBodyWithLimit,
   uploadMediaBufferToR2,
   uploadMediaFileToR2,
   generateSignedMediaUrl,
@@ -259,7 +260,11 @@ export async function POST(req: NextRequest) {
 
     // All non-webhook actions require a verified Firebase Auth ID token
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 1048576);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const action = String(body.action || 'create_render');
 
     if (action === 'simulate_stripe_webhook') {
