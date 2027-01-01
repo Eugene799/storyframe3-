@@ -429,16 +429,19 @@ export async function persistSceneImageToR2(params: {
   } else if (cleanUrl.startsWith('https://')) {
     const safeCheck = validateSafeExternalUrl(cleanUrl);
     if (safeCheck.valid) {
-      const dlRes = await fetch(cleanUrl, { signal: AbortSignal.timeout(10000) }).catch(() => null);
+      const dlRes = await fetch(cleanUrl, {
+        signal: AbortSignal.timeout(10000),
+        redirect: 'error',
+      }).catch(() => null);
       if (dlRes?.ok) {
         const ct = (dlRes.headers.get('content-type') || 'image/jpeg')
           .split(';')[0]
           .trim()
           .toLowerCase();
         if (ct.startsWith('image/')) {
-          const ab = await dlRes.arrayBuffer();
-          if (ab.byteLength > 256) {
-            imageBuffer = Buffer.from(ab);
+          const imageBytes = await readResponseBodyWithLimit(dlRes, 25 * 1024 * 1024);
+          if (imageBytes && imageBytes.byteLength > 256) {
+            imageBuffer = imageBytes;
             mimeType = ct;
             ext = ct.includes('png') ? 'png' : ct.includes('webp') ? 'webp' : 'jpg';
           }
