@@ -24,4 +24,5 @@ test('Cloudflare renderer URL validation rejects private and special-use IPv6 ad
 
 test('Cloudflare renderer URL validation permits ordinary public IPv6 addresses', () => {
   assert.equal(validateSafeExternalUrl('https://[2606:4700:4700::1111]/media.mp4').valid, true);
+  assert.equal(validateSafeExternalUrl('https://[::ffff:8.8.8.8]/media.mp4').valid, true);
 });
