@@ -6,8 +6,7 @@ import {
 } from '@/src/lib/firebase-admin.ts';
 import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
 import { assertProjectQualityGate, QualityGateError } from '@/src/lib/production-quality-gate.ts';
-import { createSignedOAuthState   readJsonRequestBodyWithLimit,
-} from '@/src/lib/crypto-and-storage.ts';
+import { createSignedOAuthState, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import {
   STORYFRAME_COMPOSIO_TOOLKITS,
