@@ -159,6 +159,7 @@ test('apply-migrations baselines a legacy database and applies only new migratio
       '0002_oauth_state_nonces.sql',
       '0003_provider_tasks.sql',
       '0004_provider_task_asset_idempotency.sql',
+      '0005_publish_submission_claims.sql',
     ]);
     const table = await pglite.query<{ table_name: string | null }>(
       "SELECT to_regclass('public.oauth_state_nonces')::text AS table_name"
