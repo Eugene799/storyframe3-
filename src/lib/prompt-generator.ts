@@ -1,5 +1,5 @@
 import { getServerEnvConfig } from './env-config.ts';
-import { validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import { CREATE_VIDEO_BUDGET, CREATE_VIDEO_FORM_DEFAULTS } from './create-video-form.ts';
 import type { VideoGenVisualPacing, VideoRoutingMode } from './smart-video-router.ts';
 
@@ -274,12 +274,11 @@ async function fetchSafeText(
       throw new Error('The URL must point to an HTML, text, Markdown, or JSON page.');
     }
 
-    const declaredLength = Number(res.headers.get('content-length') || '0');
-    if (Number.isFinite(declaredLength) && declaredLength > URL_FETCH_MAX_BYTES * 4) {
-      throw new Error('The page is too large to read.');
+    const bodyBytes = await readResponseBodyWithLimit(res, URL_FETCH_MAX_BYTES);
+    if (!bodyBytes) {
+      throw new Error('The page is empty or exceeds the maximum size allowed for URL extraction.');
     }
-    const body = await res.text();
-    return { finalUrl: currentUrl, html: body.slice(0, URL_FETCH_MAX_BYTES), contentType };
+    return { finalUrl: currentUrl, html: bodyBytes.toString('utf8'), contentType };
   }
   throw new Error('The URL redirected too many times.');
 }
