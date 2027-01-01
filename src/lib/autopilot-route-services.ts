@@ -7,7 +7,8 @@ import {
 import { executeMultiAgentProductionPipeline } from './production-pipeline.ts';
 
 export const autopilotRouteServices = {
-  runProductionPipeline: executeMultiAgentProductionPipeline,
+  runProductionPipeline: (input: Parameters<typeof executeMultiAgentProductionPipeline>[0]) =>
+    executeMultiAgentProductionPipeline(input, { executionMode: 'background_worker' }),
   compileMaster: (params: CompileRealMp4MasterParams & { outputMode: 'file' }) =>
     compileRealMp4MasterFromScenes(params),
   uploadMaster: uploadMediaFileToR2,
