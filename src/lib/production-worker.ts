@@ -109,7 +109,13 @@ export async function runProductionWorker(
           category: 'worker.retention',
           message,
           success: true,
-          metadata: retention,
+          metadata: {
+            purgedReferences: retention.purgedReferences,
+            purgedCacheRuns: retention.purgedCacheRuns,
+            purgedObservations: retention.purgedObservations,
+            retentionWindowDays: retention.retentionWindowDays,
+            executedAt: retention.executedAt,
+          },
         }).catch(() => undefined);
         nextRetentionCleanupAt = Date.now() + retentionCleanupIntervalMs;
       } catch (error) {
