@@ -6,6 +6,8 @@ import { pipeline } from 'node:stream/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isIP } from 'node:net';
+import { lookup as dnsLookup } from 'node:dns';
+import { Agent, fetch as undiciFetch } from 'undici';
 import {
   r2Storage,
   CloudflareR2StorageAdapter,
@@ -189,6 +191,86 @@ export async function readResponseBodyWithLimit(
  * Validates external URLs and rejects private, loopback, link-local, and metadata addresses.
  * Callers that fetch the URL must also reject redirects or validate each redirect target.
  */
+type SafeDnsAddress = { address: string; family: number };
+type SafeDnsCallback = (
+  error: NodeJS.ErrnoException | null,
+  address: string | SafeDnsAddress[],
+  family?: number
+) => void;
+
+/**
+ * Resolves every DNS answer at socket-connect time and rejects the entire
+ * hostname if any answer is private or special-use. The returned address is
+ * the address used by Undici for that same connection, avoiding a separate
+ * preflight lookup / connection-time DNS race.
+ */
+export function createSafeExternalDnsLookup(
+  resolver: (
+    hostname: string,
+    options: { all: true; verbatim: true },
+    callback: (error: NodeJS.ErrnoException | null, addresses: SafeDnsAddress[]) => void
+  ) => void = dnsLookup as unknown as (
+    hostname: string,
+    options: { all: true; verbatim: true },
+    callback: (error: NodeJS.ErrnoException | null, addresses: SafeDnsAddress[]) => void
+  ) => void
+) {
+  return (
+    hostname: string,
+    options: { all?: boolean } | number,
+    callback: SafeDnsCallback
+  ) => {
+    resolver(hostname, { all: true, verbatim: true }, (error, addresses) => {
+      if (error) return callback(error, '');
+      if (!addresses.length || addresses.some(({ address }) => {
+        const version = isIP(address);
+        return version === 0 ||
+          (version === 4 && isBlockedIpv4Address(address)) ||
+          (version === 6 && isBlockedIpv6Address(address));
+      })) {
+        const blocked = new Error('DNS resolution returned a private or special-use address.') as NodeJS.ErrnoException;
+        blocked.code = 'EACCES';
+        return callback(blocked, '');
+      }
+      const all = typeof options === 'object' && options.all === true;
+      if (all) return callback(null, addresses);
+      const selected = addresses[0];
+      return callback(null, selected.address, selected.family);
+    });
+  };
+}
+
+const safeExternalDispatcher = new Agent({
+  connections: 4,
+  maxOrigins: 128,
+  connect: { lookup: createSafeExternalDnsLookup() },
+});
+
+/**
+ * Fetch an untrusted external URL with DNS validation bound to the actual
+ * socket connection. Callers handling redirects must use redirect='manual'
+ * and invoke this helper again for each Location; automatic following is
+ * deliberately rejected.
+ */
+export async function fetchSafeExternalUrl(
+  rawUrl: string | URL,
+  init: RequestInit = {}
+): Promise<Response> {
+  const url = rawUrl instanceof URL ? rawUrl : new URL(rawUrl);
+  const validation = validateSafeExternalUrl(url.toString());
+  if (!validation.valid) {
+    throw new Error(`URL is not allowed: ${validation.reason || 'unsafe address'}`);
+  }
+  if (init.redirect === 'follow') {
+    throw new Error('Automatic redirects are not permitted for safe external fetches.');
+  }
+  return undiciFetch(url, {
+    ...init,
+    redirect: init.redirect ?? 'error',
+    dispatcher: safeExternalDispatcher,
+  } as RequestInit & { dispatcher: Agent }) as Promise<Response>;
+}
+
 export function validateSafeExternalUrl(rawUrl: string): { valid: boolean; reason?: string } {
   try {
     const parsed = new URL(rawUrl);
