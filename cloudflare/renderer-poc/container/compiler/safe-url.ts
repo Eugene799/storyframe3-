@@ -16,7 +16,7 @@ function isBlockedIpv4Address(address: string): boolean {
 
 function ipv6Words(address: string): number[] | null {
   let normalized = address.toLowerCase();
-  const dottedTail = normalized.match(/(\\d{1,3}(?:\\.\\d{1,3}){3})$/);
+  const dottedTail = normalized.match(/([0-9]{1,3}(?:[.][0-9]{1,3}){3})$/);
   if (dottedTail) {
     const octets = dottedTail[1].split('.').map(Number);
     if (octets.some((part) => part < 0 || part > 255)) return null;
