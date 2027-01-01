@@ -619,7 +619,8 @@ export async function executeAdapterWithRetryAndIdempotency(
   // Preserve idempotency for posts recorded by the previous short-key implementation.
   // Match the complete stored title and platform metadata as well as the legacy key,
   // so an old four-byte prefix collision cannot suppress a different title.
-  const legacyKey = `sf_idem_u${input.user_uid.slice(0, 8)}_p${input.project_id}_${adapter.platform}_${Buffer.from(input.title).toString('hex').slice(0, 8)}`;
+  const legacyTitlePrefix = Buffer.from(input.title).toString('hex').slice(0, 8);
+  const legacyKey = `sf_idem_u${input.user_uid.slice(0, 8)}_p${input.project_id}_${adapter.platform}_${legacyTitlePrefix}`;
   const legacyRows = await db
     .select()
     .from(publishingJobs)
@@ -631,6 +632,7 @@ export async function executeAdapterWithRetryAndIdempotency(
         inArray(publishingJobs.status, ['published', 'scheduled'])
       )
     )
+    .orderBy(desc(publishingJobs.createdAt))
     .limit(10);
   const legacyRow = legacyRows.find((row) => {
     const meta = (row.tagsJson || {}) as { platform_id?: string };
