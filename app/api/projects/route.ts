@@ -18,7 +18,8 @@ import { projects } from '@/src/db/schema.ts';
 import { eq, and } from 'drizzle-orm';
 import { linkDiscoverIdeaToProject } from '@/src/lib/discover-repository.ts';
 import { isValidDiscoverIdeaId } from '@/src/lib/discover-handoff.ts';
-import { validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
+import { validateSafeExternalUrl   readJsonRequestBodyWithLimit,
+} from '@/src/lib/crypto-and-storage.ts';
 
 export async function POST(req: NextRequest) {
   try {
@@ -37,7 +38,11 @@ export async function POST(req: NextRequest) {
       decoded.name
     );
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 524288);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const title = String(body.title || '').trim();
     const prompt = String(body.prompt || '').trim();
 
