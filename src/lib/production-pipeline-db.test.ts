@@ -828,9 +828,10 @@ test('lease heartbeat skips a tick while the previous renewal is still in flight
 
   release?.();
   await first;
-  await heartbeat();
+  const second = heartbeat();
   assert.equal(calls, 2);
   release?.();
+  await second;
 });
 
 test('lease heartbeat renewal extends a running stage lease in PostgreSQL', async () => {
