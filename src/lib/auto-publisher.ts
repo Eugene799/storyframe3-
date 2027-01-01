@@ -659,7 +659,9 @@ export async function executeAdapterWithRetryAndIdempotency(
       await finishClaim('blocked_oauth', output);
       return { output, attempts: attempt };
     }
-    if (!isRetryablePublishFailure(output)) {
+    // Immediate submissions retry only when an adapter explicitly certifies the
+    // failure as safe to replay. Unknown/ambiguous failures remain terminal.
+    if (output.retryable !== true) {
       await finishClaim('failed', output);
       return { output, attempts: attempt };
     }

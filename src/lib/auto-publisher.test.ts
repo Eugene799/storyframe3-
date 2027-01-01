@@ -953,7 +953,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
     });
 
     assert.equal(first.job.status, 'failed');
-    assert.equal(uploadInitCalls, 3);
+    assert.equal(uploadInitCalls, 1);
 
     const [failedRow] = await db
       .select()
@@ -1792,7 +1792,7 @@ test('immediate publishing atomically claims a key so concurrent requests submit
 
   const firstPromise = autoPublisher.executeAdapterWithRetryAndIdempotency(adapter, input);
   await started;
-  const second = await executeAdapterWithRetryAndIdempotency(adapter, input);
+  const second = await autoPublisher.executeAdapterWithRetryAndIdempotency(adapter, input);
   assert.equal(second.output.status, 'failed');
   assert.match(second.output.error || '', /already in progress|uncertain outcome/i);
   assert.equal(calls, 1);
@@ -1801,7 +1801,7 @@ test('immediate publishing atomically claims a key so concurrent requests submit
   assert.equal(first.output.status, 'published');
   assert.equal(calls, 1);
 
-  const replay = await executeAdapterWithRetryAndIdempotency(adapter, input);
+  const replay = await autoPublisher.executeAdapterWithRetryAndIdempotency(adapter, input);
   assert.equal(replay.output.status, 'published');
   assert.equal(replay.output.post_id, 'tt-claim-once');
   assert.equal(calls, 1);
@@ -1829,12 +1829,12 @@ test('immediate publishing records thrown provider errors as uncertain and suppr
       throw new Error('socket closed after request was sent');
     },
   };
-  const first = await executeAdapterWithRetryAndIdempotency(adapter, input);
+  const first = await autoPublisher.executeAdapterWithRetryAndIdempotency(adapter, input);
   assert.equal(first.output.status, 'failed');
   assert.match(first.output.error || '', /outcome is uncertain/i);
   assert.equal(first.attempts, 1);
 
-  const replay = await executeAdapterWithRetryAndIdempotency({
+  const replay = await autoPublisher.executeAdapterWithRetryAndIdempotency({
     platform: 'tiktok',
     async publish() {
       calls++;
