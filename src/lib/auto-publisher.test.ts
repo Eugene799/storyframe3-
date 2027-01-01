@@ -451,6 +451,10 @@ test('expired YouTube token refresh persists the new token before direct upload'
     assert.ok(uploadInit, 'Expected a YouTube upload init request');
     const uploadHeaders = uploadInit.init?.headers as Record<string, string>;
     assert.equal(uploadHeaders.Authorization, 'Bearer fresh-access-token');
+    const uploadMedia = fetchCalls.find((call) => call.url.includes('upload_id=abc'));
+    assert.ok(uploadMedia, 'Expected the resumable media upload request');
+    const mediaHeaders = uploadMedia.init?.headers as Record<string, string>;
+    assert.equal(mediaHeaders.Authorization, 'Bearer fresh-access-token');
     const uploadBody = JSON.parse(String(uploadInit.init?.body)) as {
       status?: { privacyStatus?: string; containsSyntheticMedia?: boolean };
     };
