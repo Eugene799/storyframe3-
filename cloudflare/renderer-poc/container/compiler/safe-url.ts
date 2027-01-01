@@ -22,7 +22,10 @@ export function validateSafeExternalUrl(rawUrl: string) {
     if (parsed.username || parsed.password || parsed.port) {
       return { valid: false, reason: "Embedded credentials and custom ports are not permitted." };
     }
-    const hostname = parsed.hostname.toLowerCase().replace(/^\\[|\\]$/g, "").replace(/\\.$/, "");
+    const rawHostname = parsed.hostname.toLowerCase();
+    const hostname = (rawHostname.startsWith("[") && rawHostname.endsWith("]")
+      ? rawHostname.slice(1, -1)
+      : rawHostname).replace(/\.$/, "");
     if (hostname === "localhost" || hostname.endsWith(".localhost") ||
         hostname.endsWith(".local") || hostname.endsWith(".internal") ||
         hostname === "metadata" || hostname === "metadata.google.internal") {
