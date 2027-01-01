@@ -17,7 +17,7 @@ import {
 import { enforceRateLimit, withUserConcurrencyLock } from '@/src/lib/rate-limit.ts';
 import { db } from '@/src/db/index.ts';
 import { scenes, renderJobs, providerUsage, assets, userSettings, projects } from '@/src/db/schema.ts';
-import { uploadMediaBufferToR2 } from '@/src/lib/crypto-and-storage.ts';
+import { uploadMediaBufferToR2, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
 import { assertProjectQualityGate, QualityGateError } from '@/src/lib/production-quality-gate.ts';
 import {
@@ -51,7 +51,11 @@ export async function POST(req: NextRequest) {
       decoded.name
     );
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 1048576);
+      if (!parsedBody.ok) {
+        return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+      }
+      const body = parsedBody.body;
     const action = String(body.action || '');
 
     // ------------------------------------------------------------------------
