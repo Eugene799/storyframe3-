@@ -718,6 +718,33 @@ test('viral planner API requires auth and returns a deterministic plan', async (
   assert.ok(body.viralPlan.beats.length >= 3);
 });
 
+test('provider task output asset uniqueness prevents duplicate concurrent persistence rows', async () => {
+  const objectKey = `vault/${userUid}/videos/videogen_task_12345.mp4`;
+  const values = {
+    userUid,
+    projectId,
+    sceneId: null,
+    title: 'VideoGen AI Video',
+    assetType: 'video',
+    storageProvider: 'cloudflare_r2',
+    objectKey,
+    mediaUrl: 'https://storage.example/signed-video',
+    mimeType: 'video/mp4',
+    aspectRatio: '16:9',
+    sizeBytes: 1024,
+    promptUsed: 'VideoGen workflow test',
+    providerName: 'videogen',
+  };
+  const attempts = await Promise.all(
+    Array.from({ length: 4 }, () =>
+      db.insert(schema.assets).values(values).onConflictDoNothing().returning({ id: schema.assets.id })
+    )
+  );
+  assert.equal(attempts.flat().length, 1);
+  const rows = await db.select({ id: schema.assets.id }).from(schema.assets).where(eq(schema.assets.objectKey, objectKey));
+  assert.equal(rows.length, 1);
+});
+
 test('queued provider tasks remain pending when a fallback video URL is returned', () => {
   assert.equal(providerTaskStatus.getInitialProviderTaskStatus('videogen_queued', 'https://fallback.example/video.mp4'), 'pending');
   assert.equal(providerTaskStatus.getInitialProviderTaskStatus('everypixel_queued', 'https://fallback.example/video.mp4'), 'pending');

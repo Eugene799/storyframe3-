@@ -14,6 +14,21 @@ CREATE TABLE profiles (uid text PRIMARY KEY);
 CREATE TABLE user_settings (id serial PRIMARY KEY);
 CREATE TABLE projects (id serial PRIMARY KEY);
 CREATE TABLE scenes (id serial PRIMARY KEY);
+CREATE TABLE assets (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  title text NOT NULL,
+  asset_type text NOT NULL,
+  storage_provider text DEFAULT 'cloudflare_r2' NOT NULL,
+  object_key text NOT NULL,
+  media_url text NOT NULL,
+  mime_type text DEFAULT 'image/jpeg' NOT NULL,
+  aspect_ratio text DEFAULT '16:9' NOT NULL,
+  size_bytes integer DEFAULT 245000 NOT NULL,
+  provider_name text DEFAULT 'gemini' NOT NULL,
+  created_at timestamp DEFAULT now() NOT NULL
+);
+
 CREATE TABLE publishing_jobs (id serial PRIMARY KEY);
 CREATE TABLE studio_brand_kits (id serial PRIMARY KEY);
 CREATE TABLE publishing_presets (id serial PRIMARY KEY);
@@ -93,11 +108,13 @@ test('apply-migrations applies every SQL file on a fresh database and is idempot
     assert.match(first.stdout, /Applied: 0001_studio_workflow\.sql/);
     assert.match(first.stdout, /Applied: 0002_oauth_state_nonces\.sql/);
     assert.match(first.stdout, /Applied: 0003_provider_tasks\.sql/);
+    assert.match(first.stdout, /Applied: 0004_provider_task_asset_idempotency\.sql/);
     assert.deepEqual(await appliedMigrationNames(pglite), [
       '0000_release_schema.sql',
       '0001_studio_workflow.sql',
       '0002_oauth_state_nonces.sql',
       '0003_provider_tasks.sql',
+      '0004_provider_task_asset_idempotency.sql',
     ]);
 
     const table = await pglite.query<{ table_name: string | null }>(
@@ -118,6 +135,7 @@ test('apply-migrations applies every SQL file on a fresh database and is idempot
       '0001_studio_workflow.sql',
       '0002_oauth_state_nonces.sql',
       '0003_provider_tasks.sql',
+      '0004_provider_task_asset_idempotency.sql',
     ]);
   });
 });
@@ -130,6 +148,7 @@ test('apply-migrations baselines a legacy database and applies only new migratio
     assert.match(result.stdout, /Marked existing schema as applied: 0001_studio_workflow\.sql/);
     assert.match(result.stdout, /Applied: 0002_oauth_state_nonces\.sql/);
     assert.match(result.stdout, /Applied: 0003_provider_tasks\.sql/);
+    assert.match(result.stdout, /Applied: 0004_provider_task_asset_idempotency\.sql/);
     assert.doesNotMatch(result.stdout, /Applied: 0000_release_schema\.sql/);
 
     assert.deepEqual(await appliedMigrationNames(pglite), [
@@ -137,6 +156,7 @@ test('apply-migrations baselines a legacy database and applies only new migratio
       '0001_studio_workflow.sql',
       '0002_oauth_state_nonces.sql',
       '0003_provider_tasks.sql',
+      '0004_provider_task_asset_idempotency.sql',
     ]);
     const table = await pglite.query<{ table_name: string | null }>(
       "SELECT to_regclass('public.oauth_state_nonces')::text AS table_name"
@@ -169,6 +189,7 @@ CREATE TABLE provider_tasks (
     assert.equal(result.code, 0, result.stderr || result.stdout);
     assert.match(result.stdout, /Marked existing schema as applied: 0003_provider_tasks\.sql/);
     assert.doesNotMatch(result.stdout, /Applied: 0003_provider_tasks\.sql/);
+    assert.match(result.stdout, /Applied: 0004_provider_task_asset_idempotency\.sql/);
     assert.ok((await appliedMigrationNames(pglite)).includes('0003_provider_tasks.sql'));
     const table = await pglite.query<{ table_name: string | null }>(
       "SELECT to_regclass('public.provider_tasks')::text AS table_name"

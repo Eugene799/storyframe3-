@@ -200,6 +200,9 @@ export const assets = pgTable('assets', {
 }, (table) => [
   index('idx_assets_user_created').on(table.userUid, table.createdAt),
   index('idx_assets_project_id').on(table.projectId),
+  uniqueIndex('uq_assets_provider_task_output')
+    .on(table.userUid, table.providerName, table.objectKey)
+    .where(sql`${table.providerName} IN ('videogen', 'everypixel_video') AND ${table.objectKey} LIKE 'vault/%/videos/%'`),
 ]);
 
 // 9. generation_jobs

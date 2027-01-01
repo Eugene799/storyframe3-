@@ -18,7 +18,7 @@ import {
   executeVideoGenScriptToVideo,
   pollVideoGenWorkflowRun,
 } from '@/src/lib/provider-registry.ts';
-import { downloadAndStoreExternalVideoToR2, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
+import { downloadAndStoreExternalVideoToR2, readJsonRequestBodyWithLimit, renewStoredMediaUrl } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, providerTasks, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
 import { getInitialProviderTaskStatus } from '@/src/lib/provider-task-status.ts';
@@ -47,6 +47,32 @@ async function downloadAndStoreGeneratedVideo(params: {
   };
 }
 
+ 
+async function getPersistedProviderTaskOutputUrl(params: {
+  userUid: string;
+  providerName: 'videogen' | 'everypixel_video';
+  objectKey: string;
+}): Promise<string | null> {
+  const [asset] = await db
+    .select()
+    .from(assets)
+    .where(and(
+      eq(assets.userUid, params.userUid),
+      eq(assets.providerName, params.providerName),
+      eq(assets.objectKey, params.objectKey)
+    ))
+    .limit(1);
+  if (!asset) return null;
+  if (asset.storageProvider !== 'cloudflare_r2' && asset.storageProvider !== 'local_signed') {
+    throw new Error('Stored provider-task output has an unsupported storage provider.');
+  }
+  return renewStoredMediaUrl({
+    objectKey: asset.objectKey,
+    storageProvider: asset.storageProvider,
+    contentType: asset.mimeType,
+  });
+}
+
 export async function GET(req: NextRequest) {
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
@@ -72,6 +98,25 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
       }
 
+      const videoGenObjectKey = `vault/${decoded.uid}/videos/videogen_task_${task.id}.mp4`;
+      const existingVideoGenUrl = await getPersistedProviderTaskOutputUrl({
+        userUid: decoded.uid,
+        providerName: 'videogen',
+        objectKey: videoGenObjectKey,
+      });
+      if (existingVideoGenUrl) {
+        await db.update(providerTasks).set({ status: 'completed', updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
+        if (task.sceneId !== null) {
+          await db.update(scenes).set({ videoClipUrl: existingVideoGenUrl }).where(eq(scenes.id, task.sceneId));
+        }
+        return NextResponse.json({
+          videoGenRunId,
+          status: 'succeeded',
+          downloadUrl: existingVideoGenUrl,
+          note: 'VideoGen output was already persisted; renewed its signed URL.',
+        });
+      }
+
       const vgPoll = await pollVideoGenWorkflowRun(videoGenRunId);
       const taskStatus = vgPoll.status === 'succeeded' ? 'completed' : vgPoll.status === 'failed' ? 'failed' : 'pending';
       await db.update(providerTasks).set({ status: taskStatus, updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
@@ -85,7 +130,7 @@ export async function GET(req: NextRequest) {
         }
         const stored = await downloadAndStoreGeneratedVideo({
           sourceUrl: vgPoll.downloadUrl,
-          objectKey: `vault/${decoded.uid}/videos/videogen_task_${task.id}.mp4`,
+          objectKey: videoGenObjectKey,
         });
         persistedUrl = stored.signedUrl;
         if (task.sceneId !== null) {
@@ -105,7 +150,7 @@ export async function GET(req: NextRequest) {
           sizeBytes: stored.sizeBytes,
           promptUsed: `VideoGen workflow ${videoGenRunId}`,
           providerName: 'videogen',
-        });
+        }).onConflictDoNothing();
       }
       return NextResponse.json({
         videoGenRunId,
@@ -139,6 +184,25 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
     }
 
+    const everypixelObjectKey = `vault/${decoded.uid}/videos/everypixel_task_${task.id}.mp4`;
+    const existingEverypixelUrl = await getPersistedProviderTaskOutputUrl({
+      userUid: decoded.uid,
+      providerName: 'everypixel_video',
+      objectKey: everypixelObjectKey,
+    });
+    if (existingEverypixelUrl) {
+      await db.update(providerTasks).set({ status: 'completed', updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
+      if (task.sceneId !== null) {
+        await db.update(scenes).set({ videoClipUrl: existingEverypixelUrl }).where(eq(scenes.id, task.sceneId));
+      }
+      return NextResponse.json({
+        taskId,
+        status: 'succeeded',
+        videoUrl: existingEverypixelUrl,
+        note: 'Everypixel output was already persisted; renewed its signed URL.',
+      });
+    }
+
     const poll = await pollEverypixelVideoStatus(taskId);
     const taskStatus = poll.status === 'succeeded' ? 'completed' : poll.status === 'failed' ? 'failed' : 'pending';
     await db.update(providerTasks).set({ status: taskStatus, updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
@@ -146,7 +210,7 @@ export async function GET(req: NextRequest) {
     if (poll.status === 'succeeded' && poll.videoUrl) {
       const stored = await downloadAndStoreGeneratedVideo({
         sourceUrl: poll.videoUrl,
-        objectKey: `vault/${decoded.uid}/videos/everypixel_task_${task.id}.mp4`,
+        objectKey: everypixelObjectKey,
       });
       persistedVideoUrl = stored.signedUrl;
       if (task.sceneId !== null) {
@@ -166,7 +230,7 @@ export async function GET(req: NextRequest) {
         sizeBytes: stored.sizeBytes,
         promptUsed: `Everypixel task ${taskId}`,
         providerName: 'everypixel_video',
-      });
+      }).onConflictDoNothing();
     }
 
     return NextResponse.json({

@@ -143,6 +143,11 @@ CREATE TABLE assets (
   created_at timestamp DEFAULT now() NOT NULL
 );
 
+CREATE UNIQUE INDEX uq_assets_provider_task_output
+  ON assets (user_uid, provider_name, object_key)
+  WHERE provider_name IN ('videogen', 'everypixel_video')
+    AND object_key LIKE 'vault/%/videos/%';
+
 CREATE TABLE generation_jobs (
   id serial PRIMARY KEY,
   user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
