@@ -864,6 +864,52 @@ export async function probeCompiledMp4(filePath: string): Promise<{
   };
 }
 
+export function extendSceneDurations(params: {
+  segments: Array<{
+    dur: number;
+    voiceDurationSec: number;
+    hasProbedAudio: boolean;
+    maxPerScene: number;
+    cameraMovement?: string | null;
+    videoFilePath: string | null;
+  }>;
+  crossfadeSec: number;
+  voiceDelaySec: number;
+  minimumOutputDurationSec: number;
+  enableMusicBed: boolean;
+}): void {
+  const { segments, crossfadeSec, voiceDelaySec, minimumOutputDurationSec, enableMusicBed } = params;
+  const initialDurationSec = segments.reduce((sum, seg) => sum + seg.dur, 0)
+    - crossfadeSec * (segments.length - 1);
+  let remainingExtensionMs = Math.max(0, Math.round((minimumOutputDurationSec - initialDurationSec) * 1000));
+  for (let i = 0; i < segments.length && remainingExtensionMs > 0; i++) {
+    const seg = segments[i];
+    const isStaticHold = !seg.videoFilePath && /static|hold/i.test(seg.cameraMovement || '');
+    let maxDuration = isStaticHold ? Math.min(seg.maxPerScene, 7) : seg.maxPerScene;
+    if (!enableMusicBed) {
+      if (!seg.hasProbedAudio) {
+        maxDuration = seg.dur;
+      } else {
+        let gapSec = seg.dur - voiceDelaySec - seg.voiceDurationSec;
+        let next = i + 1;
+        while (next < segments.length && !segments[next].hasProbedAudio) {
+          gapSec += segments[next].dur - crossfadeSec;
+          next++;
+        }
+        if (next < segments.length) gapSec += voiceDelaySec - crossfadeSec;
+        maxDuration = Math.min(maxDuration, seg.dur + Math.max(0, 1.8 - gapSec));
+      }
+    }
+    const availableMs = Math.max(0, Math.round((maxDuration - seg.dur) * 1000));
+    const extensionMs = Math.min(remainingExtensionMs, availableMs);
+    seg.dur = Number((seg.dur + extensionMs / 1000).toFixed(3));
+    remainingExtensionMs -= extensionMs;
+  }
+  if (remainingExtensionMs > 0) {
+    throw new Error('Cannot reach the requested minimum duration within scene timing and audio limits; add scenes or enable music.');
+  }
+}
+
 /**
  * Compiles a broadcast-grade H.264 High Profile (30 fps, CRF 18, +faststart) + 48kHz/160k AAC MP4 master
  * with audio-driven scene durations (+0.35s breathing room), 0.05s voice fades, visual QA gating,
@@ -989,41 +1035,7 @@ export async function compileRealMp4MasterFromScenes(
           ? Math.min(effectiveAudioSec, Math.max(0.4, dur - voiceDelaySec - 0.12))
           : Math.max(0.8, dur - voiceDelaySec - safePauseAfterSec);
 
-      return { audioFilePath, hasProbedAudio: effectiveAudioSec > 0.2, dur, voiceDurationSec, safeVoicePace, maxPerScene };
-    };
-
-    const preparedSegments: Array<Awaited<ReturnType<typeof prepareSingleSegment>>> = [];
-    for (let i = 0; i < inputScenes.length; i++) {
-      preparedSegments.push(await prepareSingleSegment(i));
-    }
-
-    const initialDurationSec = preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
-      - crossfadeSec * (preparedSegments.length - 1);
-    let remainingExtensionMs = Math.max(0, Math.round((minimumOutputDurationSec - initialDurationSec) * 1000));
-    for (let i = 0; i < preparedSegments.length && remainingExtensionMs > 0; i++) {
-      const seg = preparedSegments[i];
-      const isStaticHold = /static|hold/i.test(inputScenes[i].cameraMovement || '');
-      let maxDuration = isStaticHold ? Math.min(seg.maxPerScene, 7) : seg.maxPerScene;
-      if (!enableMusicBed) {
-        // Leave headroom for the existing pause and the next scene's voice delay.
-        maxDuration = seg.hasProbedAudio
-          ? Math.min(maxDuration, voiceDelaySec + seg.voiceDurationSec + 1.8)
-          : seg.dur;
-      }
-      const availableMs = Math.max(0, Math.floor((maxDuration - seg.dur) * 1000));
-      const extensionMs = Math.min(remainingExtensionMs, availableMs);
-      seg.dur = Number((seg.dur + extensionMs / 1000).toFixed(3));
-      remainingExtensionMs -= extensionMs;
-    }
-    if (remainingExtensionMs > 0) {
-      throw new Error('Cannot reach the requested minimum duration within scene timing and audio limits; add scenes or enable music.');
-    }
-
-    const renderSingleSegment = async (i: number) => {
-      const sc = inputScenes[i];
-      const { audioFilePath, dur, voiceDurationSec, safeVoicePace } = preparedSegments[i];
-
-      // 2. Resolve & QA-gate visual input (remote MP4 clip OR animated still keyframe)
+      // Resolve and QA-gate visual input before allocating scene extensions (remote MP4 clip OR animated still keyframe)
       let videoFilePath: string | null = null;
       let autoCropFilter: string | undefined;
 
@@ -1081,6 +1093,30 @@ export async function compileRealMp4MasterFromScenes(
           imageFilePath = DEFAULT_FALLBACK_IMAGE;
         }
       }
+
+      return { audioFilePath, hasProbedAudio: effectiveAudioSec > 0.2, dur, voiceDurationSec, safeVoicePace, maxPerScene, videoFilePath, imageFilePath, autoCropFilter, cameraMovement: sc.cameraMovement };
+    };
+
+    const preparedSegments: Array<Awaited<ReturnType<typeof prepareSingleSegment>>> = [];
+    for (let i = 0; i < inputScenes.length; i++) {
+      preparedSegments.push(await prepareSingleSegment(i));
+    }
+
+    extendSceneDurations({ segments: preparedSegments, crossfadeSec, voiceDelaySec, minimumOutputDurationSec, enableMusicBed });
+    const plannedDurationSec = Number((preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
+      - crossfadeSec * (preparedSegments.length - 1)).toFixed(3));
+    const maximumOutputDurationSec = targetDurationSec
+      ? targetDurationSec <= 60
+        ? Math.min(58.5, Number((targetDurationSec * 0.975).toFixed(3)))
+        : Number((targetDurationSec * 1.05).toFixed(3))
+      : Number((plannedDurationSec + 0.5).toFixed(3));
+    if (plannedDurationSec > maximumOutputDurationSec) {
+      throw new Error(`Assembled timeline exceeds production duration cap (${maximumOutputDurationSec}s): ${plannedDurationSec}s.`);
+    }
+
+    const renderSingleSegment = async (i: number) => {
+      const sc = inputScenes[i];
+      const { audioFilePath, dur, voiceDurationSec, safeVoicePace, videoFilePath, imageFilePath, autoCropFilter } = preparedSegments[i];
 
       const segmentOut = path.join(tmpDir, `segment_${String(i).padStart(3, '0')}.mp4`);
 
@@ -1208,12 +1244,7 @@ export async function compileRealMp4MasterFromScenes(
       timelineCursor = sceneStartSec + seg.dur;
     }
     const masterDurationSec = Number(Math.max(1, timelineCursor).toFixed(3));
-    const maximumOutputDurationSec = targetDurationSec
-      ? targetDurationSec <= 60
-        ? Math.min(58.5, Number((targetDurationSec * 0.975).toFixed(3)))
-        : Number((targetDurationSec * 1.05).toFixed(3))
-      : Number((masterDurationSec + 0.5).toFixed(3));
-    const outputDurationSec = Math.min(masterDurationSec, maximumOutputDurationSec);
+    const outputDurationSec = masterDurationSec;
 
     // 4. Optional Burned-In Subtitles (.ass) synced to sanitized spoken timestamps
     const shouldBurnSubtitles = params.burnSubtitles !== false;

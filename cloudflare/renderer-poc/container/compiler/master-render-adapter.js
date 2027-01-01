@@ -66,7 +66,7 @@ export function toCompilerMasterParams(manifest) {
     resolution: output.resolution,
     fps: output.fps,
     ...(output.targetDurationSec !== undefined ? { targetDurationSec: output.targetDurationSec } : {}),
-    maxDurationPerSceneSec: 120,
+    maxDurationPerSceneSec: 25,
     globalStyle,
     enableMusicBed: preferences.enableMusicBed,
     burnSubtitles: preferences.burnSubtitles,

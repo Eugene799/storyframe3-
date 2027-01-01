@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { toCompilerMasterParams } from "../src/master-render-adapter.js";
+import { toCompilerMasterParams as containerAdapter } from "../container/compiler/master-render-adapter.js";
 
 function manifest(overrides = {}) {
   return {
@@ -51,6 +52,7 @@ test("maps v1 manifest fields into the Render compiler input contract", () => {
   assert.equal(result.resolution, "1080p");
   assert.equal(result.fps, 30);
   assert.equal(result.targetDurationSec, 60);
+  assert.equal(result.maxDurationPerSceneSec, 25);
   assert.equal(result.outputMode, "file");
   assert.equal(result.enableMusicBed, true);
   assert.equal(result.burnSubtitles, true);
@@ -63,6 +65,12 @@ test("maps v1 manifest fields into the Render compiler input contract", () => {
   assert.deepEqual(result.scenes[0].captionCues, [
     { text: "A new story begins.", startSec: 0, endSec: 3 }
   ]);
+});
+
+test("both production adapters use the Render per-scene cap", () => {
+  for (const adapt of [toCompilerMasterParams, containerAdapter]) {
+    assert.equal(adapt(manifest()).maxDurationPerSceneSec, 25);
+  }
 });
 
 test("applies compiler defaults for omitted camera and transition controls", () => {
