@@ -68,7 +68,8 @@ export function decodeVisualDataUri(dataUri: string): { mime: string; bytes: Buf
   const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUri);
   if (!match) return null;
   const encoded = match[2].replace(/\s+/g, '');
-  if (!encoded || encoded.length > Math.ceil(MAX_VISUAL_ASSET_BYTES * 4 / 3)) return null;
+  if (!encoded || encoded.length > Math.ceil(MAX_VISUAL_ASSET_BYTES * 4 / 3) || encoded.length % 4 !== 0) return null;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) return null;
   const bytes = Buffer.from(encoded, 'base64');
   if (bytes.byteLength < 512 || bytes.byteLength > MAX_VISUAL_ASSET_BYTES) return null;
   return { mime: match[1].toLowerCase(), bytes };
@@ -1686,7 +1687,12 @@ export async function generateSceneImageAsset(params: {
               let fallbackUri: string | null = null;
               const fallbackBytes = await readResponseBodyWithLimit(fallbackRes, MAX_VISUAL_ASSET_BYTES);
               if (fallbackBytes && fallbackType.includes('application/json')) {
-                const data = JSON.parse(fallbackBytes.toString('utf8')) as { result?: { image?: unknown } };
+                let data: { result?: { image?: unknown } } | null = null;
+                try {
+                  data = JSON.parse(fallbackBytes.toString('utf8')) as { result?: { image?: unknown } };
+                } catch {
+                  // Malformed provider JSON is a rejected fallback, not a pipeline crash.
+                }
                 const image = data?.result?.image;
                 if (typeof image === 'string' && image.length > 64) {
                   const candidate = `data:image/jpeg;base64,${image}`;
