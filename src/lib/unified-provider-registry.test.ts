@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { getServerEnvConfig } from './env-config.ts';
-import { decodeVisualDataUri, MAX_VISUAL_ASSET_BYTES, generateSceneImageAsset, unifiedProviderRegistry } from './provider-registry.ts';
+import { decodeVisualDataUri, MAX_VISUAL_ASSET_BYTES, readTtsAudioResponse, generateSceneImageAsset, unifiedProviderRegistry } from './provider-registry.ts';
 import { buildGlobalStyleBible } from './script-sanitizer-and-bible.ts';
 import {
   FailoverExhaustedError,
@@ -49,6 +49,24 @@ test('visual QA data URI decoder rejects oversized payloads before decoding', ()
   assert.equal(decodeVisualDataUri(`data:image/jpeg;base64,${oversizedEncoded}`), null);
   assert.equal(decodeVisualDataUri('data:image/jpeg;base64,not-valid!'), null);
   assert.equal(decodeVisualDataUri('data:video/mp4;base64,AAAA'), null);
+});
+
+test('TTS response reader enforces a byte limit and rejects non-audio bodies', async () => {
+  const valid = await readTtsAudioResponse(
+    new Response(Buffer.alloc(512, 3), { headers: { 'content-type': 'audio/mpeg' } })
+  );
+  assert.equal(valid?.byteLength, 512);
+
+  const oversized = await readTtsAudioResponse(
+    new Response(Buffer.alloc(257, 4), { headers: { 'content-type': 'audio/mpeg' } }),
+    256
+  );
+  assert.equal(oversized, null);
+
+  const nonAudio = await readTtsAudioResponse(
+    new Response(Buffer.alloc(512, 5), { headers: { 'content-type': 'application/octet-stream' } })
+  );
+  assert.equal(nonAudio, null);
 });
 
 test('UnifiedProviderRegistry resolves capability chains by quality tier, budget cap, and speed preference', () => {
