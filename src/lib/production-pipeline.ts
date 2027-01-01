@@ -714,8 +714,19 @@ async function getJobStatus(jobId: number): Promise<string | undefined> {
 async function requeueStageJob(
   job: typeof generationJobs.$inferSelect,
   checkpoint: StageCheckpoint,
-  options: { retryIncrement: boolean; errorInfo: string | null }
+  options: {
+    retryIncrement: boolean;
+    errorInfo: string | null;
+    requireExpiredLease?: boolean;
+  }
 ): Promise<boolean> {
+  const nowIso = new Date().toISOString();
+  const expiredLeaseGuard = options.requireExpiredLease
+    ? sql<boolean>`(
+        ${generationJobs.checkpointJson} -> 'lease' ->> 'expiresAt' IS NULL
+        OR (${generationJobs.checkpointJson} -> 'lease' ->> 'expiresAt') <= ${nowIso}
+      )`
+    : undefined;
   const [requeued] = await db
     .update(generationJobs)
     .set({
@@ -725,7 +736,13 @@ async function requeueStageJob(
       checkpointJson: { ...checkpoint, lease: null, error: null },
       updatedAt: new Date(),
     })
-    .where(and(eq(generationJobs.id, job.id), eq(generationJobs.status, job.status)))
+    .where(
+      and(
+        eq(generationJobs.id, job.id),
+        eq(generationJobs.status, job.status),
+        ...(expiredLeaseGuard ? [expiredLeaseGuard] : [])
+      )
+    )
     .returning({ id: generationJobs.id });
   return Boolean(requeued);
 }
@@ -3500,6 +3517,7 @@ export async function resumeProductionPipeline(params: {
       const requeued = await requeueStageJob(job, checkpoint, {
         retryIncrement: true,
         errorInfo: 'Recovered after worker lease expired.',
+        requireExpiredLease: true,
       });
       if (!requeued) {
         throw new PipelineBusyError(`Stage "${job.stage}" changed state while resuming.`);
@@ -3727,6 +3745,7 @@ export async function recoverExpiredPipelineLeases(
     const requeued = await requeueStageJob(job, checkpoint, {
       retryIncrement: true,
       errorInfo: 'Recovered after worker lease expired.',
+      requireExpiredLease: true,
     });
     if (requeued) {
       recovered.push({
