@@ -802,7 +802,7 @@ test('YouTube upload 401 refreshes the token and completes upload on retry', asy
         headers: { 'content-type': 'video/mp4' },
       });
     }
-    if (url.startsWith(YOUTUBE_UPLOAD_URL)) {
+    if (url.startsWith(YOUTUBE_UPLOAD_URL) && init?.method === 'POST') {
       const headers = init?.headers as Record<string, string>;
       uploadAuthHeaders.push(headers?.Authorization || '');
       if (uploadAuthHeaders.length === 1) {
@@ -813,7 +813,7 @@ test('YouTube upload 401 refreshes the token and completes upload on retry', asy
       }
       return new Response(null, {
         status: 200,
-        headers: { location: 'https://upload.example.com/session/yt-401-retry' },
+        headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos' },
       });
     }
     if (url === 'https://upload.example.com/session/yt-401-retry') {
@@ -910,7 +910,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
         headers: { 'content-type': 'video/mp4' },
       });
     }
-    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos') && init?.method === 'POST') {
       uploadInitCalls++;
       if (!uploadHealthy) {
         return new Response(JSON.stringify({ error: { message: 'temporary youtube outage' } }), {
@@ -920,7 +920,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
       }
       return new Response(null, {
         status: 200,
-        headers: { location: 'https://upload.example.com/session/yt-e2e' },
+        headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos' },
       });
     }
     if (url === 'https://upload.example.com/session/yt-e2e') {

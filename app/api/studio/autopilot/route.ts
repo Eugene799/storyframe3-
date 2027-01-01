@@ -28,8 +28,7 @@ import {
   type AutopilotStageId,
 } from '@/src/lib/autopilot-engine.ts';
 import { autopilotRouteServices } from '@/src/lib/autopilot-route-services.ts';
-import { validateSafeExternalUrl   readJsonRequestBodyWithLimit,
-} from '@/src/lib/crypto-and-storage.ts';
+import { readJsonRequestBodyWithLimit, validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
 import { ALL_VIRAL_PLATFORMS, cuesToSrt } from '@/src/lib/viral-metadata.ts';
 import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
 import { linkDiscoverIdeaToProject } from '@/src/lib/discover-repository.ts';
