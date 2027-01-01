@@ -73,7 +73,7 @@ export function getServerEnvConfig() {
       accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
       r2AccessKeyId: process.env.CLOUDFLARE_R2_ACCESS_KEY_ID,
       r2SecretAccessKey: process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY,
-      r2BucketName: process.env.CLOUDFLARE_R2_BUCKET_NAME || 'storyframe-media',
+      r2BucketName: process.env.CLOUDFLARE_R2_BUCKET_NAME || 'story-frames',
       r2Endpoint: process.env.CLOUDFLARE_R2_ENDPOINT,
       r2PublicUrl: process.env.CLOUDFLARE_R2_PUBLIC_URL,
       r2Configured:
