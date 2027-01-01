@@ -797,7 +797,8 @@ export async function runOrchestrationReasoning(params: {
  * 3) Standalone EVERYPIXEL_API_KEY token (Bearer, with Basic fallback)
  */
 export function buildEverypixelAuthHeaders(cfg: ReturnType<typeof getServerEnvConfig>): string[] {
-  const headers: string[] = [];  if (cfg.everypixel.clientId && cfg.everypixel.clientSecret) {
+  const headers: string[] = [];
+  if (cfg.everypixel.clientId && cfg.everypixel.clientSecret) {
     headers.push(
       `Basic ${Buffer.from(`${cfg.everypixel.clientId.trim()}:${cfg.everypixel.clientSecret.trim()}`).toString('base64')}`
     );
@@ -902,7 +903,7 @@ export function extractFirstVisionQaJsonObject(rawDescription: string): string |
     const char = rawDescription[index];
     if (inString) {
       if (escaped) escaped = false;
-      else if (char === '\\\\') escaped = true;
+      else if (char === '\\') escaped = true;
       else if (char === '"') inString = false;
       continue;
     }
@@ -1048,8 +1049,7 @@ async function checkImageWithVisionModel(params: {
       logImageProviderDiagnostic('vision_http_error', { statusCode: first.status, detail: first.detail });
       return { passed: false, reason: `Vision QA request failed with HTTP ${first.status}.` };
     }
-    let rawDesc = first.answer;
-    let decision = evaluateVisionQaDescription(rawDesc, { requireStyle: Boolean(params.expectedStyle) });
+    let decision = evaluateVisionQaDescription(first.answer, { requireStyle: Boolean(params.expectedStyle) });
 
     // Moondream sometimes answers the first query in prose despite the JSON instruction.
     // Retry once with a shorter, schema-explicit prompt; never infer approval from prose.
@@ -1059,8 +1059,7 @@ async function checkImageWithVisionModel(params: {
     )) {
       const retry = await invokeVision(true);
       if (retry.ok) {
-        rawDesc = retry.answer;
-        decision = evaluateVisionQaDescription(rawDesc, { requireStyle: Boolean(params.expectedStyle) });
+        decision = evaluateVisionQaDescription(retry.answer, { requireStyle: Boolean(params.expectedStyle) });
       } else {
         logImageProviderDiagnostic('vision_retry_http_error', { statusCode: retry.status, detail: retry.detail });
       }
@@ -1650,7 +1649,8 @@ export async function generateSceneImageAsset(params: {
               console.warn(`[StoryFrame Visual QA] verdict=REJECT provider=cloudflare-sdxl attempt=${fallbackAttempt + 1} reasons=${qa.reasons.join('; ')}`);
             }
           }
-          break;        }
+          break;
+        }
 
         throw new ProviderInvocationError(failureReason, { retryable: false });
       }
@@ -2449,7 +2449,8 @@ export async function generateSceneVideoClip(params: {
               const qa = await runQaGateOnRemoteOrDataVisual({
                 sourceUrl: String(immediateUrl),
                 targetAspectRatio: validAspect,
-                globalStyle: params.globalStyle,              });
+                globalStyle: params.globalStyle,
+              });
               if (qa.passed) {
                 return {
                   videoUrl: String(immediateUrl),
@@ -3248,7 +3249,8 @@ export async function generateViralProductionPlan(params: {
           Authorization: `Bearer ${cfg.ollama.apiKey}`,
         },
         signal: AbortSignal.timeout(16000),
-        body: JSON.stringify({          model: modelId,
+        body: JSON.stringify({
+          model: modelId,
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: VIRAL_PLANNER_SYSTEM_PROMPT },
@@ -3371,3 +3373,4 @@ export async function generateViralMetadataPackage(params: {
     latencyMs: Date.now() - start,
   };
 }
+
