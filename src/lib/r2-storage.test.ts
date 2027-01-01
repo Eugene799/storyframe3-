@@ -299,6 +299,89 @@ test('CloudflareR2StorageAdapter uses R2 S3 client + presigner, caches client, a
   }
 });
 
+test('getObject enforces its byte limit before buffering local and R2 objects', async () => {
+  const tmpVault = await fs.mkdtemp(path.join(os.tmpdir(), 'r2-read-limit-test-'));
+  try {
+    const localKey = 'projects/limit/local.mp4';
+    const localPath = resolveConfinedVaultPath(localKey, tmpVault);
+    await fs.mkdir(path.dirname(localPath), { recursive: true });
+    await fs.writeFile(localPath, Buffer.alloc(8, 0x41));
+
+    const localAdapter = new CloudflareR2StorageAdapter({
+      vaultRoot: tmpVault,
+      configProvider: () => ({ configured: false, bucketName: 'storyframe-edge' }),
+    });
+    await assert.rejects(
+      localAdapter.getObject(localKey, 4),
+      (error: unknown) => error instanceof R2StorageError &&
+        error.code === 'R2_OBJECT_TOO_LARGE' && error.statusCode === 413
+    );
+
+    const r2Adapter = new CloudflareR2StorageAdapter({
+      vaultRoot: path.join(tmpVault, 'empty-vault'),
+      configProvider: () => ({
+        configured: true,
+        endpoint: 'https://acct123.r2.cloudflarestorage.com',
+        accessKeyId: 'ak',
+        secretAccessKey: 'sk',
+        bucketName: 'storyframe-edge',
+      }),
+      s3ClientFactory: () => ({
+        async send(command: unknown) {
+          assert.ok(command instanceof GetObjectCommand);
+          return {
+            Body: Buffer.alloc(8, 0x42),
+            ContentLength: 8,
+            ContentType: 'video/mp4',
+          };
+        },
+      }),
+    });
+    await assert.rejects(
+      r2Adapter.getObject('projects/limit/r2.mp4', 4),
+      (error: unknown) => error instanceof R2StorageError &&
+        error.code === 'R2_OBJECT_TOO_LARGE' && error.statusCode === 413
+    );
+  } finally {
+    await fs.rm(tmpVault, { recursive: true, force: true });
+  }
+});
+
+test('getObject enforces its byte limit while consuming an R2 stream without ContentLength', async () => {
+  const tmpVault = await fs.mkdtemp(path.join(os.tmpdir(), 'r2-stream-limit-test-'));
+  try {
+    const r2Adapter = new CloudflareR2StorageAdapter({
+      vaultRoot: tmpVault,
+      configProvider: () => ({
+        configured: true,
+        endpoint: 'https://acct123.r2.cloudflarestorage.com',
+        accessKeyId: 'ak',
+        secretAccessKey: 'sk',
+        bucketName: 'storyframe-edge',
+      }),
+      s3ClientFactory: () => ({
+        async send(command: unknown) {
+          assert.ok(command instanceof GetObjectCommand);
+          return {
+            Body: (async function* () {
+              yield Buffer.alloc(3, 0x43);
+              yield Buffer.alloc(3, 0x44);
+            })(),
+          };
+        },
+      }),
+    });
+
+    await assert.rejects(
+      r2Adapter.getObject('projects/limit/stream.mp4', 4),
+      (error: unknown) => error instanceof R2StorageError &&
+        error.code === 'R2_OBJECT_TOO_LARGE' && error.statusCode === 413
+    );
+  } finally {
+    await fs.rm(tmpVault, { recursive: true, force: true });
+  }
+});
+
 test('production video uploads require verified durable Cloudflare R2 storage', async () => {
   const previousNodeEnv = process.env.NODE_ENV;
   Reflect.set(process.env, 'NODE_ENV', 'production');
