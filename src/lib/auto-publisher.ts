@@ -499,6 +499,7 @@ async function tryDirectYouTubeOAuthUpload(
     const putRes = await fetch(uploadLocation, {
       method: 'PUT',
       headers: {
+        Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'video/mp4',
         'Content-Length': String(videoBuffer.byteLength),
       },
