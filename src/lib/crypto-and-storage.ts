@@ -191,6 +191,66 @@ export async function readResponseBodyWithLimit(
 }
 
 /**
+ * Reads and parses a JSON request body under a strict byte budget.
+ * Content-Length is an early rejection only; streamed bytes are authoritative.
+ */
+export async function readJsonRequestBodyWithLimit<T = Record<string, unknown>>(
+  request: Request,
+  maxBytes: number
+): Promise<
+  | { ok: true; body: T }
+  | { ok: false; status: 400 | 413; error: string }
+> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new Error('JSON request body limit must be a positive safe integer.');
+  }
+  const declaredHeader = request.headers.get('content-length');
+  if (declaredHeader !== null) {
+    if (!/^\d+$/.test(declaredHeader.trim())) {
+      return { ok: false, status: 400, error: 'Invalid request body length.' };
+    }
+    const declared = Number(declaredHeader);
+    if (!Number.isSafeInteger(declared) || declared > maxBytes) {
+      await request.body?.cancel().catch(() => undefined);
+      return { ok: false, status: 413, error: 'Request body is too large.' };
+    }
+  }
+  if (!request.body) {
+    return { ok: false, status: 400, error: 'Request body must contain valid JSON.' };
+  }
+  const reader = request.body.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, status: 413, error: 'Request body is too large.' };
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return { ok: false, status: 400, error: 'Unable to read request body.' };
+  }
+  if (totalBytes === 0) {
+    return { ok: false, status: 400, error: 'Request body must contain valid JSON.' };
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks, totalBytes).toString('utf8')) as T;
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      return { ok: false, status: 400, error: 'Request body must be a JSON object.' };
+    }
+    return { ok: true, body };
+  } catch {
+    return { ok: false, status: 400, error: 'Request body contains malformed JSON.' };
+  }
+}
+
+/**
  * Validates external URLs and rejects private, loopback, link-local, and metadata addresses.
  * Callers that fetch the URL must also reject redirects or validate each redirect target.
  */
