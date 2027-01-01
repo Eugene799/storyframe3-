@@ -79,6 +79,39 @@ export interface R2GetObjectResult {
   sizeBytes: number;
 }
 
+async function readR2BodyWithLimit(body: unknown, maxBytes: number): Promise<Buffer> {
+  if (Buffer.isBuffer(body)) {
+    if (body.byteLength > maxBytes) {
+      throw new R2StorageError('Stored object exceeds the configured read limit.', 'R2_OBJECT_TOO_LARGE', 413);
+    }
+    return body;
+  }
+  if (body instanceof Uint8Array) {
+    if (body.byteLength > maxBytes) {
+      throw new R2StorageError('Stored object exceeds the configured read limit.', 'R2_OBJECT_TOO_LARGE', 413);
+    }
+    return Buffer.from(body);
+  }
+
+  if (!body || typeof (body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator] !== 'function') {
+    throw new R2StorageError('Stored object response body is not stream-readable.', 'R2_OBJECT_READ_FAILED', 502);
+  }
+
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const chunk of body as AsyncIterable<Uint8Array>) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += bytes.byteLength;
+    if (totalBytes > maxBytes) {
+      const stream = body as { destroy?: (error?: Error) => void };
+      stream.destroy?.();
+      throw new R2StorageError('Stored object exceeds the configured read limit.', 'R2_OBJECT_TOO_LARGE', 413);
+    }
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks, totalBytes);
+}
+
 export interface R2HeadObjectResult {
   exists: boolean;
   objectKey: string;
@@ -655,12 +688,24 @@ export class CloudflareR2StorageAdapter {
     };
   }
 
-  public async getObject(objectKey: string): Promise<R2GetObjectResult | null> {
+  public async getObject(
+    objectKey: string,
+    maxBytes = 512 * 1024 * 1024
+  ): Promise<R2GetObjectResult | null> {
     const cleanKey = normalizeAndValidateObjectKey(objectKey, { allowStripLeadingSlash: true });
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+      throw new R2StorageError('Object read limit must be a positive safe integer.', 'R2_INVALID_READ_LIMIT');
+    }
 
-    // 1. Check confined local vault first for objects buffered during local/hybrid renders
+    // 1. Check confined local vault first for objects buffered during local/hybrid renders.
+    // Check metadata before allocating a potentially large Buffer.
     try {
       const localPath = resolveConfinedVaultPath(cleanKey, this.vaultRoot);
+      const stat = await fs.stat(localPath);
+      if (!stat.isFile()) return null;
+      if (stat.size > maxBytes) {
+        throw new R2StorageError('Stored object exceeds the configured read limit.', 'R2_OBJECT_TOO_LARGE', 413);
+      }
       const buf = await fs.readFile(localPath);
       return {
         buffer: buf,
@@ -668,8 +713,9 @@ export class CloudflareR2StorageAdapter {
         source: 'local_vault',
         sizeBytes: buf.byteLength,
       };
-    } catch {
-      // Not in local vault; try R2
+    } catch (error) {
+      if (error instanceof R2StorageError) throw error;
+      // Not in local vault; try R2.
     }
 
     const r2 = this.getOrCreateS3Client();
@@ -682,22 +728,19 @@ export class CloudflareR2StorageAdapter {
           Key: cleanKey,
         })
       )) as {
-        Body?: { transformToByteArray?: () => Promise<Uint8Array> } | Buffer | Uint8Array;
+        Body?: unknown;
+        ContentLength?: number;
         ContentType?: string;
         ETag?: string;
       };
 
       if (!res?.Body) return null;
-      let buffer: Buffer;
-      if (Buffer.isBuffer(res.Body)) {
-        buffer = res.Body;
-      } else if (res.Body instanceof Uint8Array) {
-        buffer = Buffer.from(res.Body);
-      } else if (typeof res.Body.transformToByteArray === 'function') {
-        buffer = Buffer.from(await res.Body.transformToByteArray());
-      } else {
-        return null;
+      if (typeof res.ContentLength === 'number' && res.ContentLength > maxBytes) {
+        const stream = res.Body as { destroy?: (error?: Error) => void };
+        stream.destroy?.();
+        throw new R2StorageError('Stored object exceeds the configured read limit.', 'R2_OBJECT_TOO_LARGE', 413);
       }
+      const buffer = await readR2BodyWithLimit(res.Body, maxBytes);
 
       return {
         buffer,
@@ -706,7 +749,8 @@ export class CloudflareR2StorageAdapter {
         etag: res.ETag,
         sizeBytes: buffer.byteLength,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof R2StorageError) throw error;
       return null;
     }
   }
