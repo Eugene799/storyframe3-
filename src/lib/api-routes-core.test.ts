@@ -1248,6 +1248,62 @@ test('studio upgrades API exposes public metadata and enforces auth, ownership, 
   );
 });
 
+test('JSON request body reader rejects malformed, empty, and oversized payloads', async () => {
+  const valid = await cryptoStorage.readJsonRequestBodyWithLimit<{ action: string }>(
+    new Request('https://studio.example.com/api/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'create' }),
+    }),
+    128
+  );
+  assert.equal(valid.ok, true);
+  if (valid.ok) assert.equal(valid.body.action, 'create');
+
+  const malformed = await cryptoStorage.readJsonRequestBodyWithLimit(
+    new Request('https://studio.example.com/api/test', { method: 'POST', body: '{bad' }),
+    128
+  );
+  assert.equal(malformed.ok, false);
+  if (!malformed.ok) assert.equal(malformed.status, 400);
+
+  const empty = await cryptoStorage.readJsonRequestBodyWithLimit(
+    new Request('https://studio.example.com/api/test', { method: 'POST' }),
+    128
+  );
+  assert.equal(empty.ok, false);
+  if (!empty.ok) assert.equal(empty.status, 400);
+
+  const declaredOversized = await cryptoStorage.readJsonRequestBodyWithLimit(
+    new Request('https://studio.example.com/api/test', {
+      method: 'POST',
+      headers: { 'content-length': '129' },
+      body: '{}',
+    }),
+    128
+  );
+  assert.equal(declaredOversized.ok, false);
+  if (!declaredOversized.ok) assert.equal(declaredOversized.status, 413);
+
+  const streamedOversized = await cryptoStorage.readJsonRequestBodyWithLimit(
+    new Request('https://studio.example.com/api/test', {
+      method: 'POST',
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"payload":"'));
+          controller.enqueue(new Uint8Array(256).fill(120));
+          controller.enqueue(new TextEncoder().encode('"}'));
+          controller.close();
+        },
+      }),
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' }),
+    128
+  );
+  assert.equal(streamedOversized.ok, false);
+  if (!streamedOversized.ok) assert.equal(streamedOversized.status, 413);
+});
+
 test('Stripe webhook rejects oversized request bodies before signature verification', async () => {
   const oversizedPayload = 'x'.repeat(1024 * 1024 + 1);
   const response = await renderRoute.POST(
