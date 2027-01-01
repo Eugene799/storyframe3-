@@ -20,8 +20,7 @@ import {
   validateCompleteNarrationSentence,
 } from '@/src/lib/script-sanitizer-and-bible.ts';
 import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
-import { uploadMediaBufferToR2   readJsonRequestBodyWithLimit,
-} from '@/src/lib/crypto-and-storage.ts';
+import { uploadMediaBufferToR2, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, scenes, providerUsage } from '@/src/db/schema.ts';
