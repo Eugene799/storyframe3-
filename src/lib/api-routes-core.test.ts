@@ -1248,6 +1248,18 @@ test('studio upgrades API exposes public metadata and enforces auth, ownership, 
   );
 });
 
+test('Stripe webhook rejects oversized request bodies before signature verification', async () => {
+  const oversizedPayload = 'x'.repeat(1024 * 1024 + 1);
+  const response = await renderRoute.POST(
+    request('/api/render', {
+      method: 'POST',
+      body: oversizedPayload,
+      headers: { 'stripe-signature': 't=1,v1=invalid' },
+    })
+  );
+  assert.equal(response.status, 413);
+});
+
 test('Stripe catalog API is public for reads and admin-only for sync', async () => {
   setEnv('STRIPE_SECRET_KEY', undefined);
   setEnv('STRIPE_PUBLISHABLE_KEY', undefined);
