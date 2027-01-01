@@ -910,6 +910,28 @@ export function extendSceneDurations(params: {
   }
 }
 
+export function fitSceneDurationsToBudget(params: {
+  segments: Array<{ dur: number; voiceDurationSec: number; hasProbedAudio: boolean }>;
+  crossfadeSec: number;
+  voiceDelaySec: number;
+  maximumOutputDurationSec: number;
+}): void {
+  const { segments, crossfadeSec, voiceDelaySec, maximumOutputDurationSec } = params;
+  const plannedDurationSec = segments.reduce((sum, seg) => sum + seg.dur, 0)
+    - crossfadeSec * (segments.length - 1);
+  let remainingTrimMs = Math.max(0, Math.round((plannedDurationSec - maximumOutputDurationSec) * 1000));
+  for (let i = segments.length - 1; i >= 0 && remainingTrimMs > 0; i--) {
+    const seg = segments[i];
+    const minimumDurationSec = seg.hasProbedAudio
+      ? voiceDelaySec + seg.voiceDurationSec + 0.12
+      : 1.8;
+    const availableTrimMs = Math.max(0, Math.round((seg.dur - minimumDurationSec) * 1000));
+    const trimMs = Math.min(remainingTrimMs, availableTrimMs);
+    seg.dur = Number((seg.dur - trimMs / 1000).toFixed(3));
+    remainingTrimMs -= trimMs;
+  }
+}
+
 /**
  * Compiles a broadcast-grade H.264 High Profile (30 fps, CRF 18, +faststart) + 48kHz/160k AAC MP4 master
  * with audio-driven scene durations (+0.35s breathing room), 0.05s voice fades, visual QA gating,
@@ -1103,13 +1125,20 @@ export async function compileRealMp4MasterFromScenes(
     }
 
     extendSceneDurations({ segments: preparedSegments, crossfadeSec, voiceDelaySec, minimumOutputDurationSec, enableMusicBed });
-    const plannedDurationSec = Number((preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
-      - crossfadeSec * (preparedSegments.length - 1)).toFixed(3));
     const maximumOutputDurationSec = targetDurationSec
       ? targetDurationSec <= 60
         ? Math.min(58.5, Number((targetDurationSec * 0.975).toFixed(3)))
         : Number((targetDurationSec * 1.05).toFixed(3))
-      : Number((plannedDurationSec + 0.5).toFixed(3));
+      : Number((preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
+        - crossfadeSec * (preparedSegments.length - 1) + 0.5).toFixed(3));
+    fitSceneDurationsToBudget({
+      segments: preparedSegments,
+      crossfadeSec,
+      voiceDelaySec,
+      maximumOutputDurationSec,
+    });
+    const plannedDurationSec = Number((preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
+      - crossfadeSec * (preparedSegments.length - 1)).toFixed(3));
     if (plannedDurationSec > maximumOutputDurationSec) {
       throw new Error(`Assembled timeline exceeds production duration cap (${maximumOutputDurationSec}s): ${plannedDurationSec}s.`);
     }

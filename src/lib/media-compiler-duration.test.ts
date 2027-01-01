@@ -3,10 +3,12 @@ import test from 'node:test';
 import {
   compileRealMp4MasterFromScenes as compileRender,
   extendSceneDurations as extendRender,
+  fitSceneDurationsToBudget as fitRender,
 } from './media-compiler.ts';
 import {
   compileRealMp4MasterFromScenes as compileCloudflare,
   extendSceneDurations as extendCloudflare,
+  fitSceneDurationsToBudget as fitCloudflare,
 } from '../../cloudflare/renderer-poc/container/compiler/media-compiler.ts';
 
 function wavDataUrl(seconds: number): string {
@@ -42,8 +44,20 @@ test('rejects an oversized narrated timeline before encoding scenes', {
   for (const compile of [compileRender, compileCloudflare]) {
     await assert.rejects(
       compile({ scenes, targetDurationSec: 60, outputMode: 'file' }),
-      /Assembled timeline exceeds production duration cap \(58\.5s\): 63\.5s/
+      /Assembled timeline exceeds production duration cap \(58\.5s\): 62s/
     );
+  }
+});
+
+test('fits a production duration cap by trimming only post-voice padding', () => {
+  for (const fit of [fitRender, fitCloudflare]) {
+    const segments = [
+      { dur: 6.35, voiceDurationSec: 6, hasProbedAudio: true },
+      { dur: 6.35, voiceDurationSec: 6, hasProbedAudio: true },
+    ];
+    fit({ segments, crossfadeSec: 0, voiceDelaySec: 0.08, maximumOutputDurationSec: 12.5 });
+    assert.equal(segments.reduce((sum, segment) => sum + segment.dur, 0), 12.5);
+    assert.ok(segments.every((segment) => segment.dur >= 0.08 + segment.voiceDurationSec + 0.12));
   }
 });
 
