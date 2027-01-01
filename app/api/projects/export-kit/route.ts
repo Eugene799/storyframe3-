@@ -27,10 +27,34 @@ import {
 import { analyzeScriptRetention } from '@/src/lib/retention-and-publish-diagnostics.ts';
 
 const PUBLIC_ROOT = path.resolve(process.cwd(), 'public');
+const LOCAL_MEDIA_ROOT = path.resolve(process.cwd(), '.studio-local-r2');
+const MAX_EXPORT_MEDIA_BYTES = 120 * 1024 * 1024;
 const FALLBACK_HERO = path.resolve(
   PUBLIC_ROOT,
   'assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'
 );
+
+async function readConfinedLocalMedia(root: string, relativePath: string): Promise<Buffer | null> {
+  if (!relativePath || path.isAbsolute(relativePath) || relativePath.includes('\\') ||
+      relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..')) {
+    return null;
+  }
+
+  try {
+    const realRoot = await fs.realpath(root);
+    const candidate = path.resolve(realRoot, relativePath);
+    if (!candidate.startsWith(realRoot + path.sep)) return null;
+
+    const realPath = await fs.realpath(candidate);
+    if (!realPath.startsWith(realRoot + path.sep)) return null;
+
+    const stat = await fs.stat(realPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_EXPORT_MEDIA_BYTES) return null;
+    return await fs.readFile(realPath);
+  } catch {
+    return null;
+  }
+}
 
 async function fetchMediaBuffer(urlOrPath: string | null | undefined): Promise<Buffer | null> {
   if (!urlOrPath) return null;
@@ -45,31 +69,15 @@ async function fetchMediaBuffer(urlOrPath: string | null | undefined): Promise<B
   }
 
   if (urlOrPath.startsWith('/assets/')) {
-    const cleaned = urlOrPath.split('?')[0].replace(/^\/+/, '');
-    if (!cleaned.includes('..') && !cleaned.includes('\\')) {
-      const resolved = path.resolve(PUBLIC_ROOT, cleaned);
-      if (resolved.startsWith(PUBLIC_ROOT + path.sep)) {
-        try {
-          return await fs.readFile(resolved);
-        } catch {
-          return null;
-        }
-      }
-    }
+    const cleaned = urlOrPath.split('?')[0].replace(/^\\/+/, '');
+    return await readConfinedLocalMedia(PUBLIC_ROOT, cleaned);
   }
 
   if (urlOrPath.startsWith('/api/studio/media?')) {
     // Local fallback media proxy stored under .studio-local-r2
     const parsed = new URL(urlOrPath, 'http://127.0.0.1:3000');
     const key = parsed.searchParams.get('key');
-    if (key && !key.includes('..')) {
-      const localPath = path.resolve(process.cwd(), '.studio-local-r2', key);
-      try {
-        return await fs.readFile(localPath);
-      } catch {
-        return null;
-      }
-    }
+    return key ? await readConfinedLocalMedia(LOCAL_MEDIA_ROOT, key) : null;
   }
 
   if (urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://')) {
