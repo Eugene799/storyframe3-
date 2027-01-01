@@ -874,6 +874,9 @@ test('lease heartbeat renewal extends a running stage lease in PostgreSQL', asyn
   const refreshedJob = await getStageJob(queued.project.id, 'script');
   const refreshedCheckpoint = refreshedJob.checkpointJson as {
     attempt: number;
+    progress: number;
+    costUsd: number;
+    sceneCheckpoints: Array<{ sceneIndex: number; status: string; assetId: string }>;
     lease: { workerId: string; attempt: number; expiresAt: string };
   };
   assert.equal(refreshedJob.status, 'running');

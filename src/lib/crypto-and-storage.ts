@@ -194,7 +194,7 @@ export async function readResponseBodyWithLimit(
  * Reads and parses a JSON request body under a strict byte budget.
  * Content-Length is an early rejection only; streamed bytes are authoritative.
  */
-export async function readJsonRequestBodyWithLimit<T = Record<string, unknown>>(
+export async function readJsonRequestBodyWithLimit<T = Record<string, any>>(
   request: Request,
   maxBytes: number
 ): Promise<
