@@ -17,7 +17,7 @@ export const YOUTUBE_WATCH_BASE = 'https://www.youtube.com/watch?v=';
 // Revalidation windows (cache freshness) vs. retention purge ceiling (strictly < 30 days per YouTube Developer Policies)
 export const CHART_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 export const SEARCH_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
-export const YOUTUBE_RETENTION_MAX_MS = 14 * 24 * 60 * 60 * 1000; // 14 days (strictly <= 30-day policy cap)
+export const YOUTUBE_RETENTION_MAX_MS = 13 * 24 * 60 * 60 * 1000; // 13-day TTL + daily purge = <=14-day maximum retention
 export const MIN_GROWTH_COMPARISON_WINDOW_MS = 60 * 60 * 1000; // 60 minutes minimum between comparable observations
 export const RECENT_PUBLICATION_WINDOW_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 
