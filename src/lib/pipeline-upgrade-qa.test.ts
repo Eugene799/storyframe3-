@@ -45,6 +45,7 @@ import {
   alignAudioWithDeepgramNova2,
   getSafeAiImageDimensions,
   evaluateVisionQaDescription,
+  extractFirstVisionQaJsonObject,
   buildCloudflareVisionQaRequest,
   extractCloudflareVisionQaAnswer,
   CLOUDFLARE_VISION_QA_MODEL_ID,
@@ -1682,6 +1683,18 @@ test('Cloudflare vision QA uses the supported Moondream query schema', () => {
     '{"isSceneRelevant":true}'
   );
   assert.equal(extractCloudflareVisionQaAnswer({ result: { response: 'fallback answer' } }), 'fallback answer');
+  const strictRetry = buildCloudflareVisionQaRequest({
+    dataUri,
+    expectedScenePrompt: 'A lighthouse keeper stands on a stormy cliff.',
+  }, { strictFormat: true });
+  assert.equal(strictRetry.max_tokens, 256);
+  assert.match(strictRetry.question, /Output exactly one JSON object/);
+  assert.equal(
+    extractFirstVisionQaJsonObject('Here is the result: ```json\n{"isSceneRelevant":true,"reason":"brace } inside string"}\n```'),
+    '{"isSceneRelevant":true,"reason":"brace } inside string"}'
+  );
+  assert.equal(extractFirstVisionQaJsonObject('No machine-readable verdict was returned.'), null);
+  assert.equal(extractFirstVisionQaJsonObject('{"partial":true'), null);
 });
 
 test('Vision QA fails closed unless the model explicitly confirms scene relevance', () => {

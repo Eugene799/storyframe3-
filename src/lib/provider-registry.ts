@@ -893,12 +893,36 @@ function describeCloudflareFetchFailure(
   };
 }
 
+export function extractFirstVisionQaJsonObject(rawDescription: string): string | null {
+  const start = rawDescription.indexOf('{');
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < rawDescription.length; index += 1) {
+    const char = rawDescription[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return rawDescription.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
 export function evaluateVisionQaDescription(
   rawDescription: string,
   options: { requireStyle?: boolean } = {}
 ): { passed: boolean; reason?: string } {
-  const jsonMatch = rawDescription.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) return { passed: false, reason: 'Vision QA returned no structured verdict.' };
+  const jsonObject = extractFirstVisionQaJsonObject(rawDescription);
+  if (!jsonObject) return { passed: false, reason: 'Vision QA returned no structured verdict.' };
 
   let verdict: {
     isCollageOrGrid?: boolean;
@@ -910,7 +934,7 @@ export function evaluateVisionQaDescription(
     reason?: string;
   };
   try {
-    verdict = JSON.parse(jsonMatch[0]);
+    verdict = JSON.parse(jsonObject);
   } catch {
     return { passed: false, reason: 'Vision QA returned malformed JSON.' };
   }
@@ -939,25 +963,35 @@ export function evaluateVisionQaDescription(
 
 export const CLOUDFLARE_VISION_QA_MODEL_ID = '@cf/moondream/moondream3.1-9B-A2B';
 
-export function buildCloudflareVisionQaRequest(params: {
-  dataUri: string;
-  protagonistHint?: string;
-  expectedScenePrompt?: string;
-  narrationText?: string;
-  expectedStyle?: string;
-}): {
+export function buildCloudflareVisionQaRequest(
+  params: {
+    dataUri: string;
+    protagonistHint?: string;
+    expectedScenePrompt?: string;
+    narrationText?: string;
+    expectedStyle?: string;
+  },
+  options: { strictFormat?: boolean } = {}
+): {
   task: 'query';
   image: string;
   question: string;
   reasoning: false;
   max_tokens: number;
 } {
+  const scene = (params.expectedScenePrompt || '').slice(0, options.strictFormat ? 420 : 700);
+  const narration = (params.narrationText || '').slice(0, options.strictFormat ? 220 : 350);
+  const style = (params.expectedStyle || '').slice(0, options.strictFormat ? 180 : 300);
+  const schema = '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true,"isStyleConsistent":true,"detectedSubjects":"short list","reason":"short explanation"}';
+  const question = options.strictFormat
+    ? `Inspect this image for the requested scene. Scene: "${scene}". Narration: "${narration}". Style: "${style}". Check for collage/grid, floating text/logo, duplicate ${params.protagonistHint || 'main hero'}, scene mismatch, and style mismatch. Output exactly one JSON object with boolean fields isCollageOrGrid, hasFloatingLogoOrText, hasDuplicateHero, isSceneRelevant, isStyleConsistent, plus detectedSubjects and reason. No markdown or other text. Example shape: ${schema}. Never guess: set isSceneRelevant=false if the image does not clearly match.`
+    : `Compare the image to this exact intended scene. SCENE PROMPT: "${scene}". NARRATION: "${narration}". LOCKED VISUAL STYLE: "${style}". Reply ONLY valid JSON: {"isCollageOrGrid":boolean,"hasFloatingLogoOrText":boolean,"hasDuplicateHero":boolean,"isSceneRelevant":boolean,"isStyleConsistent":boolean,"detectedSubjects":"short list","reason":"short explanation"}. Set isSceneRelevant=false when the main visible subject/action does not clearly match the scene prompt and narration, including unrelated sports, football players, vehicles, professions, settings, or random stock imagery not requested. Set isStyleConsistent=false when the image visibly changes the locked medium or art direction; when no locked style is provided, set it true. Do not reject merely for a different camera angle or reasonable visual metaphor. Also check for collage/grid, floating sticker/logo/garbled text, and duplicate ${params.protagonistHint || 'main hero'}.`;
   return {
     task: 'query',
     image: params.dataUri,
-    question: `Compare the image to this exact intended scene. SCENE PROMPT: "${(params.expectedScenePrompt || '').slice(0, 700)}". NARRATION: "${(params.narrationText || '').slice(0, 350)}". LOCKED VISUAL STYLE: "${(params.expectedStyle || '').slice(0, 300)}". Reply ONLY valid JSON: {"isCollageOrGrid":boolean,"hasFloatingLogoOrText":boolean,"hasDuplicateHero":boolean,"isSceneRelevant":boolean,"isStyleConsistent":boolean,"detectedSubjects":"short list","reason":"short explanation"}. Set isSceneRelevant=false when the main visible subject/action does not clearly match the scene prompt and narration, including unrelated sports, football players, vehicles, professions, settings, or random stock imagery not requested. Set isStyleConsistent=false when the image visibly changes the locked medium or art direction; when no locked style is provided, set it true. Do not reject merely for a different camera angle or reasonable visual metaphor. Also check for collage/grid, floating sticker/logo/garbled text, and duplicate ${params.protagonistHint || 'main hero'}.`,
+    question,
     reasoning: false,
-    max_tokens: 192,
+    max_tokens: options.strictFormat ? 256 : 192,
   };
 }
 
@@ -993,25 +1027,43 @@ async function checkImageWithVisionModel(params: {
   try {
     const accountId = cfg.cloudflare.accountId.trim();
     const apiToken = cfg.cloudflare.apiToken.trim();
-    const res = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_VISION_QA_MODEL_ID}`,
-      {
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_VISION_QA_MODEL_ID}`;
+    const invokeVision = async (strictFormat: boolean): Promise<{ ok: boolean; status: number; answer: string; detail?: string }> => {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiToken}`,
           'Content-Type': 'application/json',
         },
         signal: AbortSignal.timeout(4500),
-        body: JSON.stringify(buildCloudflareVisionQaRequest(params)),
+        body: JSON.stringify(buildCloudflareVisionQaRequest(params, { strictFormat })),
+      });
+      if (!response.ok) {
+        return { ok: false, status: response.status, answer: '', detail: await safeProviderErrorDetail(response) };
       }
-    );
-    if (!res.ok) {
-      logImageProviderDiagnostic('vision_http_error', { statusCode: res.status, detail: await safeProviderErrorDetail(res) });
-      return { passed: false, reason: `Vision QA request failed with HTTP ${res.status}.` };
+      return { ok: true, status: response.status, answer: extractCloudflareVisionQaAnswer(await response.json().catch(() => null)) };
+    };
+
+    const first = await invokeVision(false);
+    if (!first.ok) {
+      logImageProviderDiagnostic('vision_http_error', { statusCode: first.status, detail: first.detail });
+      return { passed: false, reason: `Vision QA request failed with HTTP ${first.status}.` };
     }
-    const json = await res.json().catch(() => null);
-    const rawDesc = extractCloudflareVisionQaAnswer(json);
-    const decision = evaluateVisionQaDescription(rawDesc, { requireStyle: Boolean(params.expectedStyle) });
+    let decision = evaluateVisionQaDescription(first.answer, { requireStyle: Boolean(params.expectedStyle) });
+
+    // Moondream sometimes answers the first query in prose despite the JSON instruction.
+    // Retry once with a shorter, schema-explicit prompt; never infer approval from prose.
+    if (!decision.passed && (
+      decision.reason === 'Vision QA returned no structured verdict.' ||
+      decision.reason === 'Vision QA returned malformed JSON.'
+    )) {
+      const retry = await invokeVision(true);
+      if (retry.ok) {
+        decision = evaluateVisionQaDescription(retry.answer, { requireStyle: Boolean(params.expectedStyle) });
+      } else {
+        logImageProviderDiagnostic('vision_retry_http_error', { statusCode: retry.status, detail: retry.detail });
+      }
+    }
     if (!decision.passed) {
       logImageProviderDiagnostic('vision_invalid_or_rejected_verdict', { reason: decision.reason });
     }
@@ -3321,3 +3373,4 @@ export async function generateViralMetadataPackage(params: {
     latencyMs: Date.now() - start,
   };
 }
+
