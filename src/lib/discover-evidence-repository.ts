@@ -201,8 +201,9 @@ export interface PublicYouTubeRetentionPurgeResult {
 }
 
 /**
- * Purges public YouTube data after its 13-day TTL so the daily worker removes it within 14 days.
- * Enforces strict compliance with YouTube API Services Developer Policies (< 30 days)
+ * Physically purges public YouTube data after its 13-day TTL (normally on the daily worker cycle).
+ * Read paths exclude records after retentionPurgeAt even if physical cleanup is delayed by an outage.
+ * Enforces the configured retention target and remains below YouTube API Services' 30-day cap
  * and never touches private user rows.
  */
 export async function purgeExpiredPublicYouTubeEvidenceDetailed(
@@ -432,7 +433,7 @@ async function persistFreshPublicCacheTx(
         }))
       );
 
-      // Append comparable metric observations (13-day TTL; daily purge guarantees a 14-day maximum)
+      // Append comparable metric observations with the same 13-day expiry; physical deletion is best-effort.
       await tx.insert(discoverEvidenceObservations).values(
         enrichedItems.map((item) => ({
           id: createStableDiscoverId('dobs'),
