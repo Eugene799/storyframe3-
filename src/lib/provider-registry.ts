@@ -858,7 +858,8 @@ function summarizeCloudflareEnvelopeMessages(value: unknown): Array<{ code?: num
 }
 
 async function safeProviderErrorDetail(res: Response): Promise<string> {
-  return (await res.text().catch(() => ''))
+  const bytes = await readResponseBodyWithLimit(res, 4096);
+  return (bytes?.toString('utf8') || '')
     .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
     .replace(/(?:api[_ -]?key|token|secret)\s*[:=]\s*[^,\s"']+/gi, '[credential redacted]')
     .replace(/https?:\/\/[^\s"']+/gi, '[url]')
