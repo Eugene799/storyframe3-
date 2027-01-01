@@ -1827,7 +1827,7 @@ export async function runDiscoverRetentionCleanupForUser(
   const staleDays = Math.max(1, Math.min(365, Math.round(options.staleDays ?? 30)));
   const staleCutoff = new Date(now.getTime() - staleDays * 24 * 60 * 60 * 1000);
 
-  // 1. Always enforce YouTube's <30-day retention cap (our 14-day ceiling) on public cache
+  // 1. Always enforce YouTube's <30-day retention cap (our 13-day TTL and daily purge (14-day maximum)) on public cache
   const purgedExpiredYouTubeEvidenceCount = await purgeExpiredPublicYouTubeEvidence(userUid, now);
 
   // 2. Run private user cleanup strictly inside RLS transaction, NEVER deleting saved/linked ideas
