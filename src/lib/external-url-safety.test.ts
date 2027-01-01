@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  decodeDataUriImage,
+  MAX_SCENE_IMAGE_DATA_URI_BYTES,
   readResponseBodyWithLimit,
   validateSafeExternalUrl,
 } from './crypto-and-storage.ts';
@@ -97,4 +99,20 @@ test('safe DNS lookup returns only the addresses validated for the connection', 
       resolve();
     });
   });
+});
+
+test('data URI image decoding accepts bounded valid images', () => {
+  const decoded = decodeDataUriImage('data:image/png;base64,aGVsbG8=');
+  assert.equal(decoded?.mimeType, 'image/png');
+  assert.equal(decoded?.buffer.toString('utf8'), 'hello');
+});
+
+test('data URI image decoding rejects payloads above the decoded byte limit', () => {
+  const oversized = Buffer.alloc(MAX_SCENE_IMAGE_DATA_URI_BYTES + 1).toString('base64');
+  assert.equal(decodeDataUriImage(`data:image/png;base64,${oversized}`), null);
+});
+
+test('data URI image decoding rejects encoded input above the pre-decode limit', () => {
+  const oversized = 'A'.repeat(Math.ceil(MAX_SCENE_IMAGE_DATA_URI_BYTES / 3) * 4 + 129);
+  assert.equal(decodeDataUriImage(`data:image/png;base64,${oversized}`), null);
 });
