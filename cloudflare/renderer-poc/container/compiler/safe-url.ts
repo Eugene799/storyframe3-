@@ -1,20 +1,45 @@
+import { isIP } from 'node:net';
+
+function isBlockedIpv4(host: string): boolean {
+  const [a, b, c] = host.split('.').map(Number);
+  return (
+    a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 0 || b === 168)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 203 && b === 0 && c === 113)
+  );
+}
+
 export function validateSafeExternalUrl(rawUrl: string) {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
       return { valid: false, reason: "Only HTTP/HTTPS protocols are permitted." };
     }
-    const hostname = parsed.hostname.toLowerCase();
-    const blockedHosts = new Set([
-      "localhost", "127.0.0.1", "0.0.0.0", "::1",
-      "169.254.169.254", "metadata.google.internal", "metadata"
-    ]);
-    if (blockedHosts.has(hostname)) {
+    if (parsed.username || parsed.password || parsed.port) {
+      return { valid: false, reason: "Embedded credentials and custom ports are not permitted." };
+    }
+    const hostname = parsed.hostname.toLowerCase().replace(/^\\[|\\]$/g, "").replace(/\\.$/, "");
+    if (hostname === "localhost" || hostname.endsWith(".localhost") ||
+        hostname.endsWith(".local") || hostname.endsWith(".internal") ||
+        hostname === "metadata" || hostname === "metadata.google.internal") {
       return { valid: false, reason: "Internal or metadata host is not permitted." };
     }
-    if (hostname.startsWith("10.") || hostname.startsWith("192.168.") ||
-        hostname.startsWith("169.254.") || /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname)) {
-      return { valid: false, reason: "Private network IP range is not permitted." };
+    const ipVersion = isIP(hostname);
+    if (ipVersion === 4 && isBlockedIpv4(hostname)) {
+      return { valid: false, reason: "Private or special-use IP address is not permitted." };
+    }
+    if (ipVersion === 6 && (
+      hostname === "::" || hostname === "::1" ||
+      hostname.startsWith("fc") || hostname.startsWith("fd") ||
+      /^fe[89ab]/.test(hostname) || hostname.startsWith("ff") ||
+      hostname.startsWith("::ffff:") || hostname.startsWith("2001:db8:") ||
+      hostname.startsWith("2001:0:") || hostname.startsWith("2002:")
+    )) {
+      return { valid: false, reason: "Private or special-use IP address is not permitted." };
     }
     return { valid: true };
   } catch {
