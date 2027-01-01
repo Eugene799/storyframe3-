@@ -400,7 +400,7 @@ test('expired YouTube token refresh persists the new token before direct upload'
         headers: { 'content-type': 'video/mp4' },
       });
     }
-    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos') && !url.includes('upload_id=')) {
       return new Response(null, {
         status: 200,
         headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc' },
