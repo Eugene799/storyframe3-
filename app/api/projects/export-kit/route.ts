@@ -35,8 +35,9 @@ async function fetchMediaBuffer(urlOrPath: string | null | undefined): Promise<B
 
   if (urlOrPath.startsWith('data:')) {
     const match = urlOrPath.match(/^data:[^;]+;base64,([A-Za-z0-9+/=\s]+)$/);
-    if (match) {
-      return Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+    if (match && match[1].length <= Math.ceil((120 * 1024 * 1024 * 4) / 3)) {
+      const bytes = Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+      return bytes.byteLength > 0 && bytes.byteLength <= 120 * 1024 * 1024 ? bytes : null;
     }
     return null;
   }
