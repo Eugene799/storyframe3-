@@ -305,7 +305,7 @@ export function readDefaultR2Config(): R2ConfigSnapshot {
     endpoint: cfg.cloudflare.r2Endpoint?.trim(),
     accessKeyId: cfg.cloudflare.r2AccessKeyId?.trim(),
     secretAccessKey: cfg.cloudflare.r2SecretAccessKey?.trim(),
-    bucketName: (cfg.cloudflare.r2BucketName || 'storyframe-media-assets').trim(),
+    bucketName: (cfg.cloudflare.r2BucketName || 'story-frames').trim(),
     publicUrl: cfg.cloudflare.r2PublicUrl?.trim(),
   };
 }
@@ -357,7 +357,7 @@ export class CloudflareR2StorageAdapter {
   }
 
   public getBucketName(): string {
-    return this.getConfig().bucketName || 'storyframe-media-assets';
+    return this.getConfig().bucketName || 'story-frames';
   }
 
   private getOrCreateS3Client(): { client: R2S3ClientLike; config: R2ConfigSnapshot } | null {
