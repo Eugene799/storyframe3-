@@ -651,40 +651,42 @@ export async function inspectVisualAssetQuality(params: {
       : 10;
 
   let hasTemporalMotion = false;
-  try {
-    const { stdout: motionFrames } = await execFileAsync(
-      'ffmpeg',
-      [
-        '-hide_banner',
-        '-loglevel',
-        'error',
-        '-i',
-        params.filePath,
-        '-vf',
-        'fps=2,scale=64:64:flags=area,format=gray',
-        '-frames:v',
-        '3',
-        '-f',
-        'rawvideo',
-        'pipe:1',
-      ],
-      { timeout: 10000, encoding: 'buffer', maxBuffer: 32 * 1024 }
-    );
-    if (Buffer.isBuffer(motionFrames) && motionFrames.byteLength >= 64 * 64 * 2) {
-      const frameSize = 64 * 64;
-      let changedPixels = 0;
-      for (let offset = frameSize; offset + frameSize <= motionFrames.byteLength; offset += frameSize) {
-        for (let pixel = 0; pixel < frameSize; pixel++) {
-          if (Math.abs(motionFrames[offset + pixel] - motionFrames[offset - frameSize + pixel]) > 12) {
-            changedPixels++;
+  if (['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi'].includes(path.extname(params.filePath).toLowerCase())) {
+    try {
+      const { stdout: motionFrames } = await execFileAsync(
+        'ffmpeg',
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-i',
+          params.filePath,
+          '-vf',
+          'fps=2,scale=64:64:flags=area,format=gray',
+          '-frames:v',
+          '3',
+          '-f',
+          'rawvideo',
+          'pipe:1',
+        ],
+        { timeout: 10000, encoding: 'buffer', maxBuffer: 32 * 1024 }
+      );
+      if (Buffer.isBuffer(motionFrames) && motionFrames.byteLength >= 64 * 64 * 2) {
+        const frameSize = 64 * 64;
+        let changedPixels = 0;
+        for (let offset = frameSize; offset + frameSize <= motionFrames.byteLength; offset += frameSize) {
+          for (let pixel = 0; pixel < frameSize; pixel++) {
+            if (Math.abs(motionFrames[offset + pixel] - motionFrames[offset - frameSize + pixel]) > 12) {
+              changedPixels++;
+            }
           }
         }
+        const comparedPixels = frameSize * Math.floor(motionFrames.byteLength / frameSize - 1);
+        hasTemporalMotion = comparedPixels > 0 && changedPixels / comparedPixels > 0.015;
       }
-      const comparedPixels = frameSize * Math.floor(motionFrames.byteLength / frameSize - 1);
-      hasTemporalMotion = comparedPixels > 0 && changedPixels / comparedPixels > 0.015;
+    } catch {
+      // Unknown temporal motion is not evidence of motion.
     }
-  } catch {
-    // Unknown temporal motion is not evidence of motion.
   }
 
   let blackBorderRatio = 0;

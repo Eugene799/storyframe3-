@@ -1176,11 +1176,6 @@ export async function compileRealMp4MasterFromScenes(
         : Number((targetDurationSec * 1.05).toFixed(3))
       : Number((preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
         - crossfadeSec * (preparedSegments.length - 1) + 0.5).toFixed(3));
-    const preFitDurationSec = Number((preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
-      - crossfadeSec * (preparedSegments.length - 1)).toFixed(3));
-    if (preFitDurationSec > maximumOutputDurationSec) {
-      throw new Error(`Assembled timeline exceeds production duration cap (${maximumOutputDurationSec}s): ${preFitDurationSec}s.`);
-    }
     fitSceneDurationsToBudget({
       segments: preparedSegments,
       crossfadeSec,

@@ -30,7 +30,7 @@ function wavDataUrl(seconds: number): string {
   return `data:audio/wav;base64,${wav.toString('base64')}`;
 }
 
-test('rejects an oversized narrated timeline before encoding scenes', {
+test('rejects an oversized narrated timeline when post-voice padding cannot fit', {
   timeout: 240_000,
 }, async () => {
   const audioClipUrl = wavDataUrl(6);
@@ -44,7 +44,7 @@ test('rejects an oversized narrated timeline before encoding scenes', {
   for (const compile of [compileRender, compileCloudflare]) {
     await assert.rejects(
       compile({ scenes, targetDurationSec: 60, outputMode: 'file' }),
-      /Assembled timeline exceeds production duration cap \(58\.5s\): 63\.5s/
+      /Cannot fit the requested duration while preserving voiced narration/
     );
   }
 });
