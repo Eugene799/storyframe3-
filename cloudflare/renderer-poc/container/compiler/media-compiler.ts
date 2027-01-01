@@ -177,23 +177,9 @@ async function downloadSafeRemoteFile(
       redirect: 'error',
     });
     if (!res.ok || !res.body) return false;
-    const declaredLength = res.headers.get('content-length');
-    if (declaredLength !== null && Number(declaredLength) > MAX_REMOTE_MEDIA_BYTES) return false;
-    const reader = res.body.getReader();
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > MAX_REMOTE_MEDIA_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        return false;
-      }
-      chunks.push(Buffer.from(value));
-    }
-    if (totalBytes === 0) return false;
-    await fs.writeFile(destPath, Buffer.concat(chunks, totalBytes));
+    const body = await readResponseBodyWithLimit(res, MAX_REMOTE_MEDIA_BYTES);
+    if (!body) return false;
+    await fs.writeFile(destPath, body);
     return true;
   } catch {
     return false;
