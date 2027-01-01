@@ -841,6 +841,9 @@ test('lease heartbeat renewal extends a running stage lease in PostgreSQL', asyn
   const initialCheckpoint = {
     ...(scriptJob.checkpointJson as Record<string, unknown>),
     attempt: 1,
+    progress: 42,
+    costUsd: 1.23,
+    sceneCheckpoints: [{ sceneIndex: 2, status: 'completed', assetId: 'preserve-me' }],
     lease: {
       workerId: 'heartbeat-worker',
       attempt: 1,
@@ -874,6 +877,11 @@ test('lease heartbeat renewal extends a running stage lease in PostgreSQL', asyn
   };
   assert.equal(refreshedJob.status, 'running');
   assert.equal(refreshedCheckpoint.attempt, 1);
+  assert.equal(refreshedCheckpoint.progress, 42);
+  assert.equal(refreshedCheckpoint.costUsd, 1.23);
+  assert.deepEqual(refreshedCheckpoint.sceneCheckpoints, [
+    { sceneIndex: 2, status: 'completed', assetId: 'preserve-me' },
+  ]);
   assert.equal(refreshedCheckpoint.lease.workerId, 'heartbeat-worker');
   assert.equal(refreshedCheckpoint.lease.attempt, 1);
   const renewedExpiresAt = Date.parse(refreshedCheckpoint.lease.expiresAt);
