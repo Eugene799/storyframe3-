@@ -505,7 +505,8 @@ async function tryDirectYouTubeOAuthUpload(
       },
       signal: AbortSignal.timeout(300_000),
       redirect: 'error',
-      body: new Uint8Array(videoBuffer),
+      // Buffer is already a Uint8Array; avoid copying up to 512 MB for the fetch body.
+      body: videoBuffer,
     });
 
     const videoData = await putRes.json().catch(() => ({}));
