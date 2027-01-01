@@ -87,7 +87,9 @@ export async function POST(req: NextRequest) {
           id: body.id ? Number(body.id) : null,
           name: body.name ? String(body.name) : null,
           brandKit: pickBrandKitFields(
-            body.brandKit && typeof body.brandKit === 'object' ? body.brandKit : body
+            body.brandKit && typeof body.brandKit === 'object'
+              ? (body.brandKit as Record<string, unknown>)
+              : body
           ),
           isDefault: body.isDefault !== false,
         });

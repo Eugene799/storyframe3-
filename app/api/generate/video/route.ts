@@ -22,6 +22,16 @@ import { downloadAndStoreExternalVideoToR2, readJsonRequestBodyWithLimit } from 
 import { db } from '@/src/db/index.ts';
 import { assets, providerTasks, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
 
+export function getInitialProviderTaskStatus(
+  providerUsed: string,
+  videoUrl: string | null | undefined
+): 'pending' | 'completed' {
+  if (providerUsed.includes('videogen_queued') || providerUsed.includes('everypixel_queued')) {
+    return 'pending';
+  }
+  return videoUrl ? 'completed' : 'pending';
+}
+
 async function downloadAndStoreGeneratedVideo(params: {
   sourceUrl: string;
   objectKey: string;
@@ -424,7 +434,7 @@ export async function POST(req: NextRequest) {
           externalTaskId: result.videoGenRunId,
           projectId: verifiedProjectId,
           sceneId,
-          status: result.videoUrl ? 'completed' : 'pending',
+          status: getInitialProviderTaskStatus(result.providerUsed, result.videoUrl),
         }).onConflictDoNothing();
       }
       if (result.everypixelTaskId) {
