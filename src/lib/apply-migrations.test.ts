@@ -108,6 +108,10 @@ test('apply-migrations applies every SQL file on a fresh database and is idempot
       "SELECT to_regclass('public.provider_tasks')::text AS table_name"
     );
     assert.equal(providerTasks.rows[0]?.table_name, 'provider_tasks');
+    const providerTasks = await pglite.query<{ table_name: string | null }>(
+      "SELECT to_regclass('public.provider_tasks')::text AS table_name"
+    );
+    assert.equal(providerTasks.rows[0]?.table_name, 'provider_tasks');
 
     const second = await runMigrationScript(env);
     assert.equal(second.code, 0, second.stderr || second.stdout);
@@ -117,6 +121,7 @@ test('apply-migrations applies every SQL file on a fresh database and is idempot
       '0000_release_schema.sql',
       '0001_studio_workflow.sql',
       '0002_oauth_state_nonces.sql',
+      '0003_provider_tasks.sql',
     ]);
   });
 });
@@ -128,17 +133,23 @@ test('apply-migrations baselines a legacy database and applies only new migratio
     assert.match(result.stdout, /Marked existing schema as applied: 0000_release_schema\.sql/);
     assert.match(result.stdout, /Marked existing schema as applied: 0001_studio_workflow\.sql/);
     assert.match(result.stdout, /Applied: 0002_oauth_state_nonces\.sql/);
+    assert.match(result.stdout, /Applied: 0003_provider_tasks\.sql/);
     assert.doesNotMatch(result.stdout, /Applied: 0000_release_schema\.sql/);
 
     assert.deepEqual(await appliedMigrationNames(pglite), [
       '0000_release_schema.sql',
       '0001_studio_workflow.sql',
       '0002_oauth_state_nonces.sql',
+      '0003_provider_tasks.sql',
     ]);
     const table = await pglite.query<{ table_name: string | null }>(
       "SELECT to_regclass('public.oauth_state_nonces')::text AS table_name"
     );
     assert.equal(table.rows[0]?.table_name, 'oauth_state_nonces');
+    const providerTasks = await pglite.query<{ table_name: string | null }>(
+      "SELECT to_regclass('public.provider_tasks')::text AS table_name"
+    );
+    assert.equal(providerTasks.rows[0]?.table_name, 'provider_tasks');
   });
 });
 
