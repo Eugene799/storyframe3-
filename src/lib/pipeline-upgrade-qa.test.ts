@@ -1673,7 +1673,7 @@ test('Cloudflare vision QA uses the supported Moondream query schema', () => {
   assert.equal(request.task, 'query');
   assert.equal(request.image, dataUri);
   assert.equal(request.reasoning, false);
-  assert.equal(request.max_tokens, 192);
+  assert.equal(request.max_tokens, 512);
   assert.match(request.question, /A lighthouse keeper stands on a stormy cliff/);
   assert.match(request.question, /The keeper watches the storm/);
   assert.match(request.question, /duplicate the lighthouse keeper/);
@@ -1687,7 +1687,7 @@ test('Cloudflare vision QA uses the supported Moondream query schema', () => {
     dataUri,
     expectedScenePrompt: 'A lighthouse keeper stands on a stormy cliff.',
   }, { strictFormat: true });
-  assert.equal(strictRetry.max_tokens, 256);
+  assert.equal(strictRetry.max_tokens, 512);
   assert.match(strictRetry.question, /Output exactly one JSON object/);
   assert.equal(
     extractFirstVisionQaJsonObject('Here is the result: ```json\n{"isSceneRelevant":true,"reason":"brace } inside string"}\n```'),
