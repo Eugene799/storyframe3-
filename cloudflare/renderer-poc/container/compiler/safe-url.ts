@@ -178,7 +178,6 @@ export function createSafeExternalDnsLookup(
 
 const safeExternalDispatcher = new Agent({
   connections: 4,
-  maxOrigins: 128,
   connect: { lookup: createSafeExternalDnsLookup() },
 });
 
@@ -194,9 +193,13 @@ export async function fetchSafeExternalUrl(
   if (init.redirect === 'follow') {
     throw new Error('Automatic redirects are not permitted for safe external fetches.');
   }
-  return undiciFetch(url, {
+  const safeFetch = undiciFetch as unknown as (
+    input: URL,
+    options: RequestInit & { dispatcher: Agent }
+  ) => Promise<Response>;
+  return safeFetch(url, {
     ...init,
     redirect: init.redirect ?? 'error',
     dispatcher: safeExternalDispatcher,
-  } as RequestInit & { dispatcher: Agent }) as Promise<Response>;
+  } as RequestInit & { dispatcher: Agent });
 }
