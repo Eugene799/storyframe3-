@@ -367,12 +367,15 @@ export function validateSafeExternalUrl(rawUrl: string): { valid: boolean; reaso
   }
 }
 
-export async function readObjectFromR2OrLocalVault(objectKey: string): Promise<{
+export async function readObjectFromR2OrLocalVault(
+  objectKey: string,
+  maxBytes = 512 * 1024 * 1024
+): Promise<{
   buffer: Buffer;
   contentType: string;
   source: 'cloudflare_r2' | 'local_vault';
 } | null> {
-  const result = await r2Storage.getObject(objectKey);
+  const result = await r2Storage.getObject(objectKey, maxBytes);
   if (!result) return null;
   return {
     buffer: result.buffer,
