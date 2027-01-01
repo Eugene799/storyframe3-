@@ -504,6 +504,7 @@ async function tryDirectYouTubeOAuthUpload(
         'Content-Length': String(videoBuffer.byteLength),
       },
       signal: AbortSignal.timeout(300_000),
+      redirect: 'error',
       body: new Uint8Array(videoBuffer),
     });
 
