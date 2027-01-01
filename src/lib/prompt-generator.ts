@@ -1,5 +1,5 @@
 import { getServerEnvConfig } from './env-config.ts';
-import { readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import { CREATE_VIDEO_BUDGET, CREATE_VIDEO_FORM_DEFAULTS } from './create-video-form.ts';
 import type { VideoGenVisualPacing, VideoRoutingMode } from './smart-video-router.ts';
 
@@ -228,7 +228,7 @@ function parseYouTubeVideoId(rawUrl: string): string | null {
 
 async function fetchSafeText(
   rawUrl: string,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike = fetchSafeExternalUrl as FetchLike
 ): Promise<{ finalUrl: string; html: string; contentType: string }> {
   let currentUrl = rawUrl;
   for (let hop = 0; hop <= 3; hop++) {
