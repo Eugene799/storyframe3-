@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.ts';
 import { ensureDirectorProfileAndSeed } from '@/src/lib/studio-repository.ts';
 import {
@@ -52,7 +53,11 @@ export async function POST(req: NextRequest) {
       decoded.name
     );
 
-    const body = (await req.json().catch(() => ({}))) as {
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 65536);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body as {
       resetFeedbackHistory?: boolean;
       pruneStaleInactiveProposals?: boolean;
     };
