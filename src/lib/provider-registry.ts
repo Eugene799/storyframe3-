@@ -998,6 +998,7 @@ export function buildCloudflareVisionQaRequest(
   question: string;
   reasoning: false;
   max_tokens: number;
+  stream: false;
 } {
   const scene = (params.expectedScenePrompt || '').slice(0, options.strictFormat ? 420 : 700);
   const narration = (params.narrationText || '').slice(0, options.strictFormat ? 220 : 350);
@@ -1013,6 +1014,8 @@ export function buildCloudflareVisionQaRequest(
     reasoning: false,
     // Leave room for a complete structured verdict; truncated JSON cannot pass QA.
     max_tokens: 512,
+    // Workers AI defaults Moondream query responses to streaming; QA needs a complete JSON envelope.
+    stream: false,
   };
 }
 
