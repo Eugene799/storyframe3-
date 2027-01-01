@@ -616,6 +616,46 @@ export async function executeAdapterWithRetryAndIdempotency(
     };
   }
 
+  // Preserve idempotency for posts recorded by the previous short-key implementation.
+  // Match the complete stored title and platform metadata as well as the legacy key,
+  // so an old four-byte prefix collision cannot suppress a different title.
+  const legacyKey = `sf_idem_u${input.user_uid.slice(0, 8)}_p${input.project_id}_${adapter.platform}_${Buffer.from(input.title).toString('hex').slice(0, 8)}`;
+  const legacyRows = await db
+    .select()
+    .from(publishingJobs)
+    .where(
+      and(
+        eq(publishingJobs.userUid, input.user_uid),
+        eq(publishingJobs.projectId, input.project_id),
+        eq(publishingJobs.idempotencyKey, legacyKey),
+        inArray(publishingJobs.status, ['published', 'scheduled'])
+      )
+    )
+    .limit(10);
+  const legacyRow = legacyRows.find((row) => {
+    const meta = (row.tagsJson || {}) as { platform_id?: string };
+    return row.title === input.title && meta.platform_id === adapter.platform;
+  });
+  if (legacyRow) {
+    const meta = (legacyRow.tagsJson || {}) as { post_id?: string; ai_label_applied?: boolean };
+    const legacyOutput: PlatformAdapterPublishOutput = {
+      post_id: meta.post_id || `job_${legacyRow.id}`,
+      url: legacyRow.publishedUrl || '',
+      status: legacyRow.status === 'scheduled' ? 'scheduled_staggered' : 'published',
+      ai_label_applied: Boolean(meta.ai_label_applied ?? input.ai_disclosure),
+    };
+    await db
+      .update(publishSubmissionClaims)
+      .set({
+        status: legacyRow.status === 'scheduled' ? 'scheduled' : 'published',
+        postId: legacyOutput.post_id,
+        publishedUrl: legacyOutput.url || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(publishSubmissionClaims.id, claim.id));
+    return { output: legacyOutput, attempts: 0 };
+  }
+
   const finishClaim = async (
     status: 'published' | 'scheduled' | 'blocked_oauth' | 'failed' | 'uncertain',
     output: PlatformAdapterPublishOutput

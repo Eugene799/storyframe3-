@@ -1755,6 +1755,60 @@ test('requeue resolves Composio platform labels and rejects unresolved quality-g
 });
 
 
+
+test('immediate publishing migrates a matching legacy published record into the claim ledger', async () => {
+  const project = await seedPublishableProject();
+  const title = 'Previously published title';
+  const legacyKey = `sf_idem_u${TEST_UID.slice(0, 8)}_p${project.id}_tiktok_${Buffer.from(title).toString('hex').slice(0, 8)}`;
+  await db.insert(schema.publishingJobs).values({
+    userUid: TEST_UID,
+    projectId: project.id,
+    platform: 'TikTok',
+    title,
+    description: 'Legacy published record.',
+    status: 'published',
+    publishedUrl: 'https://www.tiktok.com/@storyframe/video/legacy-existing',
+    idempotencyKey: legacyKey,
+    tagsJson: { platform_id: 'tiktok', post_id: 'legacy-existing', ai_label_applied: true },
+  });
+
+  const input: PlatformAdapterPublishInput = {
+    user_uid: TEST_UID,
+    project_id: project.id,
+    video_url: VIDEO_URL,
+    thumbnail_url: THUMBNAIL_URL,
+    title,
+    description: 'Legacy published record.',
+    subtitles_srt: '',
+    ai_disclosure: true,
+    idempotency_key: autoPublisher.createImmediatePublishIdempotencyKey(project.id, 'tiktok', title),
+    scheduled_delay_min: 0,
+  };
+  let calls = 0;
+  const result = await autoPublisher.executeAdapterWithRetryAndIdempotency({
+    platform: 'tiktok',
+    async publish() {
+      calls++;
+      return {
+        post_id: 'duplicate-should-not-happen',
+        url: 'https://example.com/duplicate',
+        status: 'published',
+        ai_label_applied: true,
+      };
+    },
+  }, input);
+  assert.equal(result.output.status, 'published');
+  assert.equal(result.output.post_id, 'legacy-existing');
+  assert.equal(result.output.url, 'https://www.tiktok.com/@storyframe/video/legacy-existing');
+  assert.equal(calls, 0);
+
+  const [claim] = await db
+    .select()
+    .from(schema.publishSubmissionClaims)
+    .where(eq(schema.publishSubmissionClaims.idempotencyKey, input.idempotency_key));
+  assert.equal(claim.status, 'published');
+});
+
 // Immediate publishing claims are acquired before any external adapter call.
 test('immediate publishing atomically claims a key so concurrent requests submit only once', async () => {
   const project = await seedPublishableProject();
