@@ -479,19 +479,27 @@ export async function uploadMediaFileToR2(params: {
   return r2Storage.putFileObject(params);
 }
 
+export const MAX_SCENE_IMAGE_DATA_URI_BYTES = 25 * 1024 * 1024;
+
 export function decodeDataUriImage(
   dataUri: string
 ): { buffer: Buffer; mimeType: string; ext: string } | null {
-  const match = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUri.trim());
+  // Bound the encoded input before regex matching/base64 allocation, then verify
+  // the decoded size because base64 padding and malformed payloads vary.
+  const maxEncodedLength = Math.ceil(MAX_SCENE_IMAGE_DATA_URI_BYTES / 3) * 4;
+  if (typeof dataUri !== 'string' || dataUri.length > maxEncodedLength + 128) return null;
+  const match = /^data:(image\\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUri.trim());
   if (!match) return null;
   const mimeType = match[1].toLowerCase();
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_SCENE_IMAGE_DATA_URI_BYTES) return null;
   const ext =
     mimeType.includes('jpeg') || mimeType.includes('jpg')
       ? 'jpg'
       : mimeType.includes('webp')
       ? 'webp'
       : 'png';
-  return { buffer: Buffer.from(match[2], 'base64'), mimeType, ext };
+  return { buffer, mimeType, ext };
 }
 
 /**
