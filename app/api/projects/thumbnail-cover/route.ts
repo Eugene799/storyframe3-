@@ -33,11 +33,14 @@ async function resolveImageToTempPath(
 
   if (rawUrl.startsWith('data:image/')) {
     const match = rawUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\s]+)$/);
-    if (match) {
-      const ext = match[1].includes('png') ? 'png' : match[1].includes('webp') ? 'webp' : 'jpg';
-      const dest = path.join(tmpDir, `source.${ext}`);
-      await fs.writeFile(dest, Buffer.from(match[2].replace(/\s+/g, ''), 'base64'));
-      return dest;
+    if (match && match[2].length <= Math.ceil((20 * 1024 * 1024 * 4) / 3)) {
+      const bytes = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+      if (bytes.byteLength > 0 && bytes.byteLength <= 20 * 1024 * 1024) {
+        const ext = match[1].includes('png') ? 'png' : match[1].includes('webp') ? 'webp' : 'jpg';
+        const dest = path.join(tmpDir, `source.${ext}`);
+        await fs.writeFile(dest, bytes);
+        return dest;
+      }
     }
   }
 
