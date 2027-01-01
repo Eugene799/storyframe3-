@@ -835,6 +835,10 @@ test('successful provider task polls reuse the persisted asset and do not poll t
     assert.equal(everypixelBody.status, 'succeeded');
     assert.match(everypixelBody.videoUrl || '', /^\/api\/storage\/signed\?/);
     assert.equal(providerFetchCalls, 0);
+    const [refreshedVideoGenAsset] = await db.select().from(schema.assets).where(eq(schema.assets.objectKey, videoGenKey)).limit(1);
+    const [refreshedEverypixelAsset] = await db.select().from(schema.assets).where(eq(schema.assets.objectKey, everypixelKey)).limit(1);
+    assert.equal(refreshedVideoGenAsset.mediaUrl, videoGenBody.downloadUrl);
+    assert.equal(refreshedEverypixelAsset.mediaUrl, everypixelBody.videoUrl);
 
     const [updatedScene] = await db.select().from(schema.scenes).where(eq(schema.scenes.id, scene.id)).limit(1);
     assert.equal(updatedScene.videoClipUrl, everypixelBody.videoUrl);

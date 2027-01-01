@@ -66,11 +66,13 @@ async function getPersistedProviderTaskOutputUrl(params: {
   if (asset.storageProvider !== 'cloudflare_r2' && asset.storageProvider !== 'local_signed') {
     throw new Error('Stored provider-task output has an unsupported storage provider.');
   }
-  return renewStoredMediaUrl({
+  const signedUrl = await renewStoredMediaUrl({
     objectKey: asset.objectKey,
     storageProvider: asset.storageProvider,
     contentType: asset.mimeType,
   });
+  await db.update(assets).set({ mediaUrl: signedUrl }).where(eq(assets.id, asset.id));
+  return signedUrl;
 }
 
 export async function GET(req: NextRequest) {
