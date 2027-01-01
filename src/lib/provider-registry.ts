@@ -2821,6 +2821,21 @@ function deepgramAuraModelForVoice(voiceName?: string): string {
  * Agent 7 — Voiceover and Narration Generation via ElevenLabs with Deepgram Aura-2
  * as a real spoken-audio failover. Stage directions are removed before either provider.
  */
+export const MAX_TTS_AUDIO_BYTES = 25 * 1024 * 1024;
+
+export async function readTtsAudioResponse(
+  response: Response,
+  maxBytes = MAX_TTS_AUDIO_BYTES
+): Promise<Buffer | null> {
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('audio/')) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  const audio = await readResponseBodyWithLimit(response, maxBytes);
+  return audio && audio.byteLength >= 128 ? audio : null;
+}
+
 export async function generateVoiceoverNarration(params: {
   text: string;
   voiceName?: string;
@@ -2977,9 +2992,10 @@ export async function generateVoiceoverNarration(params: {
               }
             );
           }
-          const audio = Buffer.from(await res.arrayBuffer());
-          if (audio.byteLength < 128 || !String(res.headers.get('content-type') || '').toLowerCase().includes('audio')) {
-            throw new ProviderInvocationError('Deepgram TTS returned an empty or non-audio response.', {
+          const remainingAudioBytes = MAX_TTS_AUDIO_BYTES - audioParts.reduce((total, part) => total + part.byteLength, 0);
+          const audio = await readTtsAudioResponse(res, remainingAudioBytes);
+          if (!audio) {
+            throw new ProviderInvocationError('Deepgram TTS returned an empty, non-audio, or oversized response.', {
               retryable: true,
             });
           }
@@ -3015,8 +3031,9 @@ export async function generateVoiceoverNarration(params: {
             }),
           });
           if (res.ok) {
-            const arrBuf = await res.arrayBuffer();
-            const b64 = Buffer.from(arrBuf).toString('base64');
+            const audio = await readTtsAudioResponse(res);
+            if (!audio) return null;
+            const b64 = audio.toString('base64');
             return {
               audioDataUrl: `data:audio/mpeg;base64,${b64}`,
               sanitizedText,
