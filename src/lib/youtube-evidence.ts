@@ -1,4 +1,4 @@
-import { readJsonResponseWithLimit } from './crypto-and-storage.ts';
+import { readJsonResponseWithLimit } from './safe-json-response.ts';
 import { createStableDiscoverId } from './discover-ideas.ts';
 
 /**

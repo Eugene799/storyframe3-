@@ -8,6 +8,8 @@ import path from 'node:path';
 import { isIP } from 'node:net';
 import { lookup as dnsLookup } from 'node:dns';
 import { Agent } from 'undici';
+export { readJsonResponseWithLimit } from './safe-json-response.ts';
+
 import {
   r2Storage,
   CloudflareR2StorageAdapter,
@@ -191,22 +193,6 @@ export async function readResponseBodyWithLimit(
 }
 
 
-/**
- * Reads and parses an upstream JSON response under a strict byte budget.
- * Oversized, empty, unreadable, and malformed responses return null; JSON is never truncated.
- */
-export async function readJsonResponseWithLimit<T = unknown>(
-  response: Response,
-  maxBytes: number
-): Promise<T | null> {
-  const bytes = await readResponseBodyWithLimit(response, maxBytes);
-  if (!bytes) return null;
-  try {
-    return JSON.parse(bytes.toString('utf8')) as T;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Reads and parses a JSON request body under a strict byte budget.

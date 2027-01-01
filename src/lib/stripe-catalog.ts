@@ -1,4 +1,4 @@
-import { readJsonResponseWithLimit } from './crypto-and-storage.ts';
+import { readJsonResponseWithLimit } from './safe-json-response.ts';
 import { getServerEnvConfig } from './env-config.ts';
 import {
   QUALITY_TRACK_CATALOG,
