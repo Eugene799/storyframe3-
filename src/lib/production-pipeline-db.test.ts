@@ -811,6 +811,28 @@ test('stage lease guard prevents stale work after lease ownership is lost', () =
   assert.throws(() => guard.assertOwned(), /lost its worker lease; stopping stale work/);
 });
 
+test('lease heartbeat skips a tick while the previous renewal is still in flight', async () => {
+  let calls = 0;
+  let release: (() => void) | undefined;
+  const heartbeat = pipeline.createNonOverlappingLeaseHeartbeat(
+    () => new Promise<void>((resolve) => {
+      calls += 1;
+      release = resolve;
+    })
+  );
+
+  const first = heartbeat();
+  await Promise.resolve();
+  await heartbeat();
+  assert.equal(calls, 1);
+
+  release?.();
+  await first;
+  await heartbeat();
+  assert.equal(calls, 2);
+  release?.();
+});
+
 test('lease heartbeat renewal extends a running stage lease in PostgreSQL', async () => {
   const queued = await pipeline.queueProductionPipeline(baseInput());
   const scriptJob = await getStageJob(queued.project.id, 'script');
