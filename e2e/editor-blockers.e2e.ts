@@ -112,7 +112,7 @@ async function expectBlockerPanelToShowEveryBlocker(
   }
 }
 
-async function saveSceneAndWaitForGateRefresh(page: Page): Promise<void> {
+async function saveSceneAndWaitForGateRefresh(page: Page): Promise<Record<string, unknown>> {
   const patchDone = page.waitForResponse((res) => {
     return new URL(res.url()).pathname === '/api/scenes' && res.request().method() === 'PATCH';
   });
@@ -120,8 +120,12 @@ async function saveSceneAndWaitForGateRefresh(page: Page): Promise<void> {
     return new URL(res.url()).pathname === '/api/projects/pipeline' && res.request().method() === 'GET' && res.ok();
   });
   await page.getByRole('button', { name: 'Save Scene Changes & Update Captions' }).click();
-  expect((await patchDone).status()).toBe(200);
+  const patchResponse = await patchDone;
+  expect(patchResponse.status()).toBe(200);
+  const patchPayload = (await patchResponse.json()) as { scene?: Record<string, unknown> };
+  expect(patchPayload.scene, 'Scene PATCH must return the persisted scene row').toBeTruthy();
   await gateRefreshed;
+  return patchPayload.scene!;
 }
 
 test('editor shows every quality gate blocker with its scene number on first open and after title-only and visual-only scene edits', async ({
@@ -164,7 +168,11 @@ test('editor shows every quality gate blocker with its scene number on first ope
   const sceneLabel = page.getByRole('textbox', { name: 'Scene Label' });
   await expect(sceneLabel).toHaveValue('Ready scene');
   await sceneLabel.fill('');
-  await saveSceneAndWaitForGateRefresh(page);
+  const titleEditScene = await saveSceneAndWaitForGateRefresh(page);
+  expect(titleEditScene.sceneNumber).toBe(1);
+  expect(titleEditScene.title).toBe('');
+  expect(titleEditScene.visualDescription).toBe('Browser test scene visual');
+  expect(titleEditScene.imageUrl).toBe('/assets/images/scene_alpine_expedition_1796698005532.jpg');
   await expect(page.getByText(/Saved Scene 1 updates/)).toBeVisible();
 
   // After the title-only edit: the quality gate response and the panel both
@@ -178,7 +186,11 @@ test('editor shows every quality gate blocker with its scene number on first ope
   const visualDescription = page.getByRole('textbox', { name: 'Visual Description' });
   await expect(visualDescription).toHaveValue('Browser test scene visual');
   await visualDescription.fill('');
-  await saveSceneAndWaitForGateRefresh(page);
+  const visualEditScene = await saveSceneAndWaitForGateRefresh(page);
+  expect(visualEditScene.sceneNumber).toBe(1);
+  expect(visualEditScene.title).toBe('');
+  expect(visualEditScene.visualDescription).toBe('');
+  expect(visualEditScene.imageUrl).toBe('/assets/images/scene_alpine_expedition_1796698005532.jpg');
 
   // After the visual-only edit: the panel adds the missing visual description
   // blocker for Scene 1.
