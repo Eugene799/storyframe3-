@@ -62,7 +62,8 @@ import {
 } from './unified-provider-registry.ts';
 
 export function getSafeAiImageDimensions(aspectRatio: string): { width: number; height: number } {
-  if (aspectRatio === '9:16') return { width: 768, height: 1024 };
+  if (aspectRatio === '9:16') return { width: 576, height: 1024 };
+  if (aspectRatio === '4:5') return { width: 768, height: 960 };
   if (aspectRatio === '1:1') return { width: 768, height: 768 };
   return { width: 1024, height: 576 };
 }
