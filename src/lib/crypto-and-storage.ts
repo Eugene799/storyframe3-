@@ -159,7 +159,10 @@ export async function readResponseBodyWithLimit(
   const declaredLength = response.headers.get('content-length');
   if (declaredLength !== null) {
     const declared = Number(declaredLength);
-    if (!Number.isSafeInteger(declared) || declared < 0 || declared > maxBytes) return null;
+    if (!Number.isSafeInteger(declared) || declared < 0 || declared > maxBytes) {
+      await response.body.cancel().catch(() => undefined);
+      return null;
+    }
   }
   const reader = response.body.getReader();
   const chunks: Buffer[] = [];
