@@ -95,7 +95,15 @@ export async function GET(req: NextRequest) {
   }
 
   if (rawMediaValue.startsWith('/')) {
-    return NextResponse.redirect(new URL(rawMediaValue, req.url));
+    if (rawMediaValue.startsWith('//') || rawMediaValue.startsWith('/\\')) {
+      return NextResponse.json({ error: 'Unsupported media URI.' }, { status: 400 });
+    }
+    const requestOrigin = new URL(req.url).origin;
+    const target = new URL(rawMediaValue, requestOrigin);
+    if (target.origin !== requestOrigin) {
+      return NextResponse.json({ error: 'Unsupported media URI.' }, { status: 400 });
+    }
+    return NextResponse.redirect(target);
   }
 
   if (validateSafeExternalUrl(rawMediaValue).valid) {
