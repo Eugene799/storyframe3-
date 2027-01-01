@@ -257,7 +257,7 @@ test('long extensions without music are rejected before scene encoding', async (
   }
 });
 
-test('the final fade follows the capped runtime', { timeout: 240_000 }, async () => {
+test('the final fade follows the full runtime within the cap', { timeout: 240_000 }, async () => {
   const image = await readFile(path.join(projectRoot, 'public/assets/images/scene_oceanic_observatory_1796698006023.jpg'));
   const result = await compileRenderMaster({
     scenes: [{
@@ -269,7 +269,7 @@ test('the final fade follows the capped runtime', { timeout: 240_000 }, async ()
       audioClipUrl: makeWavDataUrl(),
     }],
     aspectRatio: '16:9',
-    targetDurationSec: 2,
+    targetDurationSec: 2.5,
     burnSubtitles: false,
     outputMode: 'file',
   });
@@ -283,8 +283,8 @@ test('the final fade follows the capped runtime', { timeout: 240_000 }, async ()
       assert.equal(frame.stdout.length, 1);
       return frame.stdout[0];
     };
-    assert.ok(result.exactDurationSec <= 2);
-    assert.ok(await readLuma('1.90') < (await readLuma('1.30')) / 2);
+    assert.ok(result.exactDurationSec <= 2.5);
+    assert.ok(await readLuma('2.25') < (await readLuma('1.60')) / 2);
   } finally {
     await result.cleanup();
   }
