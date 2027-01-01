@@ -62,3 +62,39 @@ test('bounded response reader rejects an oversized declared Content-Length befor
   });
   assert.equal(await readResponseBodyWithLimit(response, 10), null);
 });
+
+test('safe DNS lookup rejects mixed public and private DNS answers', async () => {
+  const { createSafeExternalDnsLookup } = await import('./crypto-and-storage.ts');
+  const lookup = createSafeExternalDnsLookup((_hostname, _options, callback) => {
+    callback(null, [
+      { address: '8.8.8.8', family: 4 },
+      { address: '10.0.0.8', family: 4 },
+    ]);
+  });
+  await new Promise<void>((resolve) => {
+    lookup('rebind.example', {}, (error) => {
+      assert.equal(error?.code, 'EACCES');
+      resolve();
+    });
+  });
+});
+
+test('safe DNS lookup returns only the addresses validated for the connection', async () => {
+  const { createSafeExternalDnsLookup } = await import('./crypto-and-storage.ts');
+  const lookup = createSafeExternalDnsLookup((_hostname, _options, callback) => {
+    callback(null, [
+      { address: '8.8.8.8', family: 4 },
+      { address: '1.1.1.1', family: 4 },
+    ]);
+  });
+  await new Promise<void>((resolve, reject) => {
+    lookup('public.example', { all: true }, (error, addresses) => {
+      if (error) return reject(error);
+      assert.deepEqual(addresses, [
+        { address: '8.8.8.8', family: 4 },
+        { address: '1.1.1.1', family: 4 },
+      ]);
+      resolve();
+    });
+  });
+});
