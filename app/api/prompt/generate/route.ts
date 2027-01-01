@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
 import {
@@ -28,7 +29,11 @@ export async function POST(req: NextRequest) {
       label: 'AI prompt generation',
     });
 
-    const body = (await req.json().catch(() => ({}))) as { input?: unknown };
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 131072);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body as { input?: unknown };
     const input = typeof body.input === 'string' ? body.input : '';
     if (!input.trim()) {
       return NextResponse.json(
