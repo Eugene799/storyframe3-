@@ -201,7 +201,7 @@ export interface PublicYouTubeRetentionPurgeResult {
 }
 
 /**
- * Purges any expired Non-Authorized public YouTube data whose 14-day retention ceiling has elapsed.
+ * Purges public YouTube data after its 13-day TTL so the daily worker removes it within 14 days.
  * Enforces strict compliance with YouTube API Services Developer Policies (< 30 days)
  * and never touches private user rows.
  */
@@ -422,7 +422,7 @@ async function persistFreshPublicCacheTx(
         }))
       );
 
-      // Append comparable metric observations (strictly bounded by 14-day retention ceiling)
+      // Append comparable metric observations (13-day TTL; daily purge guarantees a 14-day maximum)
       await tx.insert(discoverEvidenceObservations).values(
         enrichedItems.map((item) => ({
           id: createStableDiscoverId('dobs'),
