@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.ts';
 import { generateViralProductionPlan } from '@/src/lib/provider-registry.ts';
 import { enforceRateLimit } from '@/src/lib/rate-limit.ts';
+import { readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 
 export async function POST(req: NextRequest) {
   try {
@@ -13,7 +14,11 @@ export async function POST(req: NextRequest) {
       windowMs: 60_000,
       label: 'Viral Beat Map generation',
     });
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 262144);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
 
     const title = String(body.title || 'Untitled Viral Production').trim().slice(0, 180);
     const prompt = String(body.prompt || title).trim().slice(0, 5000);
