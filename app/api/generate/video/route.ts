@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   verifyBearerToken,
   toApiErrorResponse,
@@ -20,7 +20,7 @@ import {
 } from '@/src/lib/provider-registry.ts';
 import { downloadAndStoreExternalVideoToR2, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
-import { assets, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
+import { assets, providerTasks, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
 
 async function downloadAndStoreGeneratedVideo(params: {
   sourceUrl: string;
@@ -52,10 +52,28 @@ export async function GET(req: NextRequest) {
     const videoGenRunId = req.nextUrl.searchParams.get('videoGenRunId')?.trim() || '';
     const taskId = req.nextUrl.searchParams.get('taskId')?.trim() || '';
     const sceneIdRaw = req.nextUrl.searchParams.get('sceneId');
-    const sceneId = sceneIdRaw ? Number(sceneIdRaw) : null;
+    const requestedSceneId = sceneIdRaw === null ? null : Number(sceneIdRaw);
 
     if (videoGenRunId) {
+      const [task] = await db
+        .select()
+        .from(providerTasks)
+        .where(and(
+          eq(providerTasks.providerName, 'videogen'),
+          eq(providerTasks.externalTaskId, videoGenRunId),
+          eq(providerTasks.userUid, decoded.uid)
+        ))
+        .limit(1);
+      if (!task) {
+        return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
+      }
+      if (sceneIdRaw !== null && (!Number.isSafeInteger(requestedSceneId) || task.sceneId !== requestedSceneId)) {
+        return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
+      }
+
       const vgPoll = await pollVideoGenWorkflowRun(videoGenRunId);
+      const taskStatus = vgPoll.status === 'succeeded' ? 'completed' : vgPoll.status === 'failed' ? 'failed' : 'pending';
+      await db.update(providerTasks).set({ status: taskStatus, updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
       let persistedUrl: string | null = null;
       if (vgPoll.status === 'succeeded') {
         if (!vgPoll.downloadUrl) {
@@ -66,9 +84,27 @@ export async function GET(req: NextRequest) {
         }
         const stored = await downloadAndStoreGeneratedVideo({
           sourceUrl: vgPoll.downloadUrl,
-          objectKey: `vault/${decoded.uid}/videos/videogen_${videoGenRunId}.mp4`,
+          objectKey: `vault/${decoded.uid}/videos/videogen_task_${task.id}.mp4`,
         });
         persistedUrl = stored.signedUrl;
+        if (task.sceneId !== null) {
+          await db.update(scenes).set({ videoClipUrl: stored.signedUrl }).where(eq(scenes.id, task.sceneId));
+        }
+        await db.insert(assets).values({
+          userUid: decoded.uid,
+          projectId: task.projectId,
+          sceneId: task.sceneId,
+          title: 'VideoGen AI Video',
+          assetType: 'video',
+          storageProvider: stored.storageProvider,
+          objectKey: stored.objectKey,
+          mediaUrl: stored.signedUrl,
+          mimeType: 'video/mp4',
+          aspectRatio: '16:9',
+          sizeBytes: stored.sizeBytes,
+          promptUsed: `VideoGen workflow ${videoGenRunId}`,
+          providerName: 'videogen',
+        });
       }
       return NextResponse.json({
         videoGenRunId,
@@ -86,33 +122,40 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    let verifiedProjectId: number | null = null;
-    if (sceneId) {
-      const [existingScene] = await db.select().from(scenes).where(eq(scenes.id, sceneId));
-      if (!existingScene || !(await verifyProjectOwnership(existingScene.projectId, decoded.uid))) {
-        throw new ForbiddenError('You do not have permission to access this scene.');
-      }
-      verifiedProjectId = existingScene.projectId;
+    const [task] = await db
+      .select()
+      .from(providerTasks)
+      .where(and(
+        eq(providerTasks.providerName, 'everypixel_video'),
+        eq(providerTasks.externalTaskId, taskId),
+        eq(providerTasks.userUid, decoded.uid)
+      ))
+      .limit(1);
+    if (!task) {
+      return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
+    }
+    if (sceneIdRaw !== null && (!Number.isSafeInteger(requestedSceneId) || task.sceneId !== requestedSceneId)) {
+      return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
     }
 
     const poll = await pollEverypixelVideoStatus(taskId);
+    const taskStatus = poll.status === 'succeeded' ? 'completed' : poll.status === 'failed' ? 'failed' : 'pending';
+    await db.update(providerTasks).set({ status: taskStatus, updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
     let persistedVideoUrl = poll.videoUrl;
-    if (poll.status === 'succeeded' && poll.videoUrl && sceneId) {
+    if (poll.status === 'succeeded' && poll.videoUrl) {
       const stored = await downloadAndStoreGeneratedVideo({
         sourceUrl: poll.videoUrl,
-        objectKey: `vault/${decoded.uid}/videos/everypixel_${sceneId}_${Date.now()}.mp4`,
+        objectKey: `vault/${decoded.uid}/videos/everypixel_task_${task.id}.mp4`,
       });
       persistedVideoUrl = stored.signedUrl;
-      await db
-        .update(scenes)
-        .set({ videoClipUrl: stored.signedUrl })
-        .where(eq(scenes.id, sceneId));
-
+      if (task.sceneId !== null) {
+        await db.update(scenes).set({ videoClipUrl: stored.signedUrl }).where(eq(scenes.id, task.sceneId));
+      }
       await db.insert(assets).values({
         userUid: decoded.uid,
-        projectId: verifiedProjectId,
-        sceneId,
-        title: `Everypixel AI Video Clip #${sceneId}`,
+        projectId: task.projectId,
+        sceneId: task.sceneId,
+        title: task.sceneId === null ? 'Everypixel AI Video Clip' : `Everypixel AI Video Clip #${task.sceneId}`,
         assetType: 'video',
         storageProvider: stored.storageProvider,
         objectKey: stored.objectKey,
@@ -202,6 +245,18 @@ export async function POST(req: NextRequest) {
           maxPolls: 4,
           pollIntervalMs: 2500,
         });
+
+
+        if (vg.workflowRunId) {
+          await db.insert(providerTasks).values({
+            userUid: decoded.uid,
+            providerName: 'videogen',
+            externalTaskId: vg.workflowRunId,
+            projectId,
+            sceneId: null,
+            status: vg.status === 'succeeded' ? 'completed' : vg.status === 'failed' ? 'failed' : 'pending',
+          }).onConflictDoNothing();
+        }
 
         if (vg.status === 'unconfigured' || vg.status === 'failed') {
           await refundCreditsOnFailure({
@@ -361,6 +416,27 @@ export async function POST(req: NextRequest) {
         visualPacing: body.visualPacing || 'MEDIUM',
         convertImagesToVideos: body.convertImagesToVideos !== false,
       });
+
+      if (result.videoGenRunId) {
+        await db.insert(providerTasks).values({
+          userUid: decoded.uid,
+          providerName: 'videogen',
+          externalTaskId: result.videoGenRunId,
+          projectId: verifiedProjectId,
+          sceneId,
+          status: result.videoUrl ? 'completed' : 'pending',
+        }).onConflictDoNothing();
+      }
+      if (result.everypixelTaskId) {
+        await db.insert(providerTasks).values({
+          userUid: decoded.uid,
+          providerName: 'everypixel_video',
+          externalTaskId: result.everypixelTaskId,
+          projectId: verifiedProjectId,
+          sceneId,
+          status: result.videoUrl ? 'completed' : 'pending',
+        }).onConflictDoNothing();
+      }
 
       let persistedVideoUrl = result.videoUrl;
       if (sceneId && result.videoUrl) {

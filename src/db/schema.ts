@@ -301,7 +301,25 @@ export const renderJobs = pgTable('render_jobs', {
   index('idx_render_jobs_project_id').on(table.projectId),
 ]);
 
-// 13. publishing_jobs
+// 13. provider_tasks (Owner-bound registry for asynchronous external provider jobs)
+export const providerTasks = pgTable('provider_tasks', {
+  id: serial('id').primaryKey(),
+  userUid: text('user_uid')
+    .references(() => profiles.uid, { onDelete: 'cascade' })
+    .notNull(),
+  providerName: text('provider_name').notNull(), // videogen | everypixel_video
+  externalTaskId: text('external_task_id').notNull(),
+  projectId: integer('project_id').references(() => projects.id, { onDelete: 'cascade' }),
+  sceneId: integer('scene_id').references(() => scenes.id, { onDelete: 'cascade' }),
+  status: text('status').default('pending').notNull(), // pending | completed | failed
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('uq_provider_tasks_provider_external_id').on(table.providerName, table.externalTaskId),
+  index('idx_provider_tasks_user_created').on(table.userUid, table.createdAt),
+]);
+
+// 14. publishing_jobs
 export const publishingJobs = pgTable('publishing_jobs', {
   id: serial('id').primaryKey(),
   userUid: text('user_uid')

@@ -529,9 +529,24 @@ CREATE TABLE "discover_saved_ideas" (
 	"saved_at" timestamp DEFAULT now() NOT NULL,
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
+
+CREATE TABLE provider_tasks (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  provider_name text NOT NULL,
+  external_task_id text NOT NULL,
+  project_id integer REFERENCES projects(id) ON DELETE CASCADE,
+  scene_id integer REFERENCES scenes(id) ON DELETE CASCADE,
+  status text DEFAULT 'pending' NOT NULL,
+  created_at timestamp DEFAULT now() NOT NULL,
+  updated_at timestamp DEFAULT now() NOT NULL,
+  UNIQUE(provider_name, external_task_id)
+);
+
 `;
 
 const TABLE_NAMES = [
+  'provider_tasks',
   'oauth_state_nonces',
   'discover_evidence_cache_runs',
   'discover_evidence_observations',

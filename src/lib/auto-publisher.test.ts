@@ -816,7 +816,7 @@ test('YouTube upload 401 refreshes the token and completes upload on retry', asy
         headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos' },
       });
     }
-    if (url === 'https://upload.example.com/session/yt-401-retry') {
+    if (url === 'https://www.googleapis.com/upload/youtube/v3/videos' && init?.method === 'PUT') {
       uploadPutCalls++;
       return new Response(JSON.stringify({ id: 'yt-upload-retry-123' }), {
         status: 200,
@@ -923,7 +923,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
         headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos' },
       });
     }
-    if (url === 'https://upload.example.com/session/yt-e2e') {
+    if (url === 'https://www.googleapis.com/upload/youtube/v3/videos' && init?.method === 'PUT') {
       uploadPutCalls++;
       return new Response(JSON.stringify({ id: 'yt-e2e-video-123' }), {
         status: 200,
@@ -992,7 +992,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
     assert.equal(publishedMeta.post_id, 'yt-e2e-video-123');
 
     const successfulUploadInit = fetchCalls
-      .filter((call) => call.url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos'))
+      .filter((call) => call.url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos') && call.init?.method === 'POST')
       .at(-1);
     assert.ok(successfulUploadInit);
     const uploadHeaders = successfulUploadInit.init?.headers as Record<string, string>;

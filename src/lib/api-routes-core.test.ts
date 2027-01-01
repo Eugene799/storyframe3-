@@ -790,13 +790,34 @@ test('generate image, voice, and video APIs enforce auth, ownership, and prompt 
       durationSec: 6,
     })
     .returning();
+  await db.insert(schema.providerTasks).values({
+    userUid: otherUid,
+    providerName: 'everypixel_video',
+    externalTaskId: 'task_123',
+    projectId: otherProjectId,
+    sceneId: otherScene.id,
+  });
+  await db.insert(schema.providerTasks).values({
+    userUid: otherUid,
+    providerName: 'videogen',
+    externalTaskId: 'vg_foreign_123',
+    projectId: otherProjectId,
+  });
   assert.equal(
     (
       await generateVideoRoute.GET(
         request(`/api/generate/video?taskId=task_123&sceneId=${otherScene.id}`, { token })
       )
     ).status,
-    403
+    404
+  );
+  assert.equal(
+    (await generateVideoRoute.GET(request('/api/generate/video?videoGenRunId=vg_foreign_123', { token }))).status,
+    404
+  );
+  assert.equal(
+    (await generateVideoRoute.GET(request('/api/generate/video?taskId=unknown_task', { token }))).status,
+    404
   );
 
   assert.equal(
