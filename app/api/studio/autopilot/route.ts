@@ -28,7 +28,8 @@ import {
   type AutopilotStageId,
 } from '@/src/lib/autopilot-engine.ts';
 import { autopilotRouteServices } from '@/src/lib/autopilot-route-services.ts';
-import { validateSafeExternalUrl } from '@/src/lib/crypto-and-storage.ts';
+import { validateSafeExternalUrl   readJsonRequestBodyWithLimit,
+} from '@/src/lib/crypto-and-storage.ts';
 import { ALL_VIRAL_PLATFORMS, cuesToSrt } from '@/src/lib/viral-metadata.ts';
 import { sendStudioEmailAlert } from '@/src/lib/provider-registry.ts';
 import { linkDiscoverIdeaToProject } from '@/src/lib/discover-repository.ts';
@@ -146,7 +147,11 @@ export async function POST(req: NextRequest) {
       label: 'automated video production',
     });
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 524288);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const rawPrompt = String(body.prompt || '');
     const rawSourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl.trim() : '';
     let sourceUrl: string | undefined;
