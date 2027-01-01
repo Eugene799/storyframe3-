@@ -209,9 +209,9 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
     }),
   ]);
 
-  const existingProductsJson = await readJsonResponseWithLimit<any>(existingProductsRes, 1024 * 1024) ?? {}.catch(() => ({ data: [] }));
-  const existingPricesJson = await readJsonResponseWithLimit<any>(existingPricesRes, 1024 * 1024) ?? {}.catch(() => ({ data: [] }));
-  const existingWebhooksJson = await readJsonResponseWithLimit<any>(existingWebhooksRes, 1024 * 1024) ?? {}.catch(() => ({ data: [] }));
+  const existingProductsJson = await readJsonResponseWithLimit<any>(existingProductsRes, 1024 * 1024) ?? { data: [] };
+  const existingPricesJson = await readJsonResponseWithLimit<any>(existingPricesRes, 1024 * 1024) ?? { data: [] };
+  const existingWebhooksJson = await readJsonResponseWithLimit<any>(existingWebhooksRes, 1024 * 1024) ?? { data: [] };
 
   const existingProducts: Array<{
     id: string;
