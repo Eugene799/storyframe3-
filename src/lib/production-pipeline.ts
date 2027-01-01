@@ -906,6 +906,19 @@ function makeLease(workerId: string, attempt: number, startedAtMs: number): Leas
   };
 }
 
+export function createNonOverlappingLeaseHeartbeat(task: () => Promise<void>): () => Promise<void> {
+  let inFlight = false;
+  return async () => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      await task();
+    } finally {
+      inFlight = false;
+    }
+  };
+}
+
 export function createStageLeaseGuard(stage: PipelineStageName): {
   markLost: () => void;
   assertOwned: () => void;
@@ -3019,8 +3032,9 @@ async function executeStageJob(
         );
       }
     };
+    const renewLeaseWithoutOverlap = createNonOverlappingLeaseHeartbeat(renewLease);
     heartbeat = setInterval(() => {
-      void renewLease().catch((heartbeatError) => {
+      void renewLeaseWithoutOverlap().catch((heartbeatError) => {
         console.error(
           `Failed to renew lease for project ${project.id} stage ${stage}:`,
           heartbeatError
