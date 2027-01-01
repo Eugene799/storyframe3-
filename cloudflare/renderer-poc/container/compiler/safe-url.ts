@@ -1,5 +1,7 @@
 import { isIP } from 'node:net';
 import { Buffer } from 'node:buffer';
+import { lookup as dnsLookup } from 'node:dns';
+import { Agent, fetch as undiciFetch } from 'undici';
 
 function isBlockedIpv4Address(address: string): boolean {
   const [a, b, c] = address.split('.').map(Number);
@@ -128,4 +130,73 @@ export function validateSafeExternalUrl(rawUrl: string) {
   } catch {
     return { valid: false, reason: 'Malformed URL.' };
   }
+}
+
+type SafeDnsAddress = { address: string; family: number };
+type SafeDnsCallback = (
+  error: NodeJS.ErrnoException | null,
+  address: string | SafeDnsAddress[],
+  family?: number
+) => void;
+
+export function createSafeExternalDnsLookup(
+  resolver: (
+    hostname: string,
+    options: { all: true; verbatim: true },
+    callback: (error: NodeJS.ErrnoException | null, addresses: SafeDnsAddress[]) => void
+  ) => void = dnsLookup as unknown as (
+    hostname: string,
+    options: { all: true; verbatim: true },
+    callback: (error: NodeJS.ErrnoException | null, addresses: SafeDnsAddress[]) => void
+  ) => void
+) {
+  return (
+    hostname: string,
+    options: { all?: boolean } | number,
+    callback: SafeDnsCallback
+  ) => {
+    resolver(hostname, { all: true, verbatim: true }, (error, addresses) => {
+      if (error) return callback(error, '');
+      if (!addresses.length || addresses.some(({ address }) => {
+        const version = isIP(address);
+        return version === 0 ||
+          (version === 4 && isBlockedIpv4Address(address)) ||
+          (version === 6 && isBlockedIpv6Address(address));
+      })) {
+        const blocked = new Error('DNS resolution returned a private or special-use address.') as NodeJS.ErrnoException;
+        blocked.code = 'EACCES';
+        return callback(blocked, '');
+      }
+      if (typeof options === 'object' && options.all === true) {
+        return callback(null, addresses);
+      }
+      const selected = addresses[0];
+      return callback(null, selected.address, selected.family);
+    });
+  };
+}
+
+const safeExternalDispatcher = new Agent({
+  connections: 4,
+  maxOrigins: 128,
+  connect: { lookup: createSafeExternalDnsLookup() },
+});
+
+export async function fetchSafeExternalUrl(
+  rawUrl: string | URL,
+  init: RequestInit = {}
+): Promise<Response> {
+  const url = rawUrl instanceof URL ? rawUrl : new URL(rawUrl);
+  const validation = validateSafeExternalUrl(url.toString());
+  if (!validation.valid) {
+    throw new Error(`URL is not allowed: ${validation.reason || 'unsafe address'}`);
+  }
+  if (init.redirect === 'follow') {
+    throw new Error('Automatic redirects are not permitted for safe external fetches.');
+  }
+  return undiciFetch(url, {
+    ...init,
+    redirect: init.redirect ?? 'error',
+    dispatcher: safeExternalDispatcher,
+  } as RequestInit & { dispatcher: Agent }) as Promise<Response>;
 }
