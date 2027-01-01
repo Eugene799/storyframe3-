@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  readResponseBodyWithLimit,
+  validateSafeExternalUrl,
+} from './crypto-and-storage.ts';
+
+test('external URL validation rejects private, loopback, link-local, and special-use addresses', () => {
+  const blocked = [
+    'http://127.0.0.1/',
+    'http://10.0.0.8/',
+    'http://172.16.0.1/',
+    'http://192.168.1.10/',
+    'http://169.254.169.254/',
+    'http://100.64.0.1/',
+    'http://localhost./',
+    'http://service.localhost/',
+    'http://[::1]/',
+    'http://[fc00::1]/',
+    'http://[fd12::1]/',
+    'http://[fe80::1]/',
+    'http://[ff02::1]/',
+    'http://[::ffff:127.0.0.1]/',
+    'http://[2001:db8::1]/',
+  ];
+
+  for (const url of blocked) {
+    assert.equal(validateSafeExternalUrl(url).valid, false, url);
+  }
+
+  assert.equal(validateSafeExternalUrl('https://example.com/video.mp4').valid, true);
+  assert.equal(validateSafeExternalUrl('https://8.8.8.8/image.png').valid, true);
+});
+
+test('external URL validation rejects embedded credentials and custom ports', () => {
+  assert.equal(validateSafeExternalUrl('https://user:pass@example.com/video.mp4').valid, false);
+  assert.equal(validateSafeExternalUrl('https://example.com:8443/video.mp4').valid, false);
+});
+
+test('bounded response reader rejects a streamed body after the configured byte limit', async () => {
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('abc'));
+      controller.enqueue(new TextEncoder().encode('de'));
+      controller.close();
+    },
+  }));
+
+  assert.equal(await readResponseBodyWithLimit(response, 4), null);
+});
+
+test('bounded response reader returns bytes for a response within its byte limit', async () => {
+  const response = new Response('safe image bytes');
+  const result = await readResponseBodyWithLimit(response, 64);
+  assert.equal(result?.toString('utf8'), 'safe image bytes');
+});
+
+test('bounded response reader rejects an oversized declared Content-Length before reading', async () => {
+  const response = new Response('small body', {
+    headers: { 'content-length': '100' },
+  });
+  assert.equal(await readResponseBodyWithLimit(response, 10), null);
+});
