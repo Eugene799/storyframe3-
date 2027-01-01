@@ -1,6 +1,6 @@
 import { getServerEnvConfig } from './env-config.ts';
 import { generateVoiceoverNarration } from './provider-registry.ts';
-import { readResponseBodyWithLimit, validateSafeExternalUrl, uploadMediaFileToR2 } from './crypto-and-storage.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, validateSafeExternalUrl, uploadMediaFileToR2 } from './crypto-and-storage.ts';
 import { compileRealMp4MasterFromScenes } from './media-compiler.ts';
 import { buildCaptionCues } from './scene-planner.ts';
 
@@ -760,7 +760,7 @@ export async function repurposeExternalUrlToVideoBrief(params: {
   // 2. If article/blog URL (or YouTube fallback), fetch public HTML title & meta description safely
   if (!params.skipLiveApis && !rawTitle) {
     try {
-      const res = await fetch(params.sourceUrl, {
+      const res = await fetchSafeExternalUrl(params.sourceUrl, {
         headers: { 'User-Agent': 'StoryFrame-AI-Studio-Ingestor/1.0' },
         signal: AbortSignal.timeout(4500),
         redirect: 'error',
