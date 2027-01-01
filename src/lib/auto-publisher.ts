@@ -7,6 +7,7 @@ import {
   encryptOAuthToken,
   generateSignedMediaUrl,
   readObjectFromR2OrLocalVault,
+  readResponseBodyWithLimit,
   validateSafeExternalUrl,
 } from './crypto-and-storage.ts';
 import {
@@ -255,7 +256,7 @@ async function uploadYouTubeThumbnail(
       if (!safeCheck.valid) {
         return { ok: false, error: `Thumbnail URL rejected: ${safeCheck.reason}` };
       }
-      const dl = await fetch(fetchUrl, { signal: AbortSignal.timeout(12_000) });
+      const dl = await fetch(fetchUrl, { signal: AbortSignal.timeout(12_000), redirect: 'error' });
       if (!dl.ok) {
         return { ok: false, error: `Thumbnail download returned HTTP ${dl.status}` };
       }
@@ -263,7 +264,7 @@ async function uploadYouTubeThumbnail(
         .split(';')[0]
         .trim();
       contentType = headerType.startsWith('image/') ? headerType : 'image/jpeg';
-      bytes = Buffer.from(await dl.arrayBuffer());
+      bytes = (await readResponseBodyWithLimit(dl, 2 * 1024 * 1024)) || Buffer.alloc(0);
     }
 
     if (!bytes || bytes.byteLength === 0) {
@@ -398,10 +399,10 @@ async function tryDirectYouTubeOAuthUpload(
   if (!videoBuffer && input.video_url.startsWith('http')) {
     const safeCheck = validateSafeExternalUrl(input.video_url);
     if (safeCheck.valid) {
-      const dl = await fetch(input.video_url, { signal: AbortSignal.timeout(45_000) }).catch(() => null);
+      const dl = await fetch(input.video_url, { signal: AbortSignal.timeout(45_000), redirect: 'error' }).catch(() => null);
       if (dl?.ok) {
-        const ab = await dl.arrayBuffer();
-        if (ab.byteLength > 1024) videoBuffer = Buffer.from(ab);
+        const bytes = await readResponseBodyWithLimit(dl, 512 * 1024 * 1024);
+        if (bytes && bytes.byteLength > 1024) videoBuffer = bytes;
       }
     }
   }
