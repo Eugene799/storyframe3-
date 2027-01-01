@@ -28,6 +28,11 @@ test('external URL validation rejects private, loopback, link-local, and special
     'http://[2001:2::1]/',
     'http://[2001:10::1]/',
     'http://[2001:20::1]/',
+    'http://[64:ff9b::a00:1]/',
+    'http://[64:ff9b:1::a00:1]/',
+    'http://[100::1]/',
+    'http://[3fff::1]/',
+    'http://[5f00::1]/',
   ];
 
   for (const url of blocked) {
