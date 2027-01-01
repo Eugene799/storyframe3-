@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { readResponseBodyWithLimit, validateSafeExternalUrl } from './safe-url.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, validateSafeExternalUrl } from './safe-url.ts';
 import {
   sanitizeNarrationForTts,
   splitTextIntoSubtitlePhrases,
@@ -171,7 +171,7 @@ async function downloadSafeRemoteFile(
   const check = validateSafeExternalUrl(rawUrl);
   if (!check.valid) return false;
   try {
-    const res = await fetch(rawUrl, {
+    const res = await fetchSafeExternalUrl(rawUrl, {
       headers: { 'User-Agent': 'StoryFrame-MediaCompiler/2.0' },
       signal: AbortSignal.timeout(timeoutMs),
       redirect: 'error',
