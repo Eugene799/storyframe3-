@@ -122,6 +122,7 @@ test('Render and Cloudflare compilers preserve output parity for the same projec
       },
     ],
   });
+
   assert.equal(params.targetDurationSec, 6);
   assert.deepEqual(params.scenes.map((scene: { title: string }) => scene.title), [
     'Observatory at dawn',
@@ -200,5 +201,91 @@ test('Render and Cloudflare compilers preserve output parity for the same projec
   } finally {
     await render.cleanup();
     await cloudflare?.cleanup();
+  }
+});
+
+test('long target extensions retain motion and music until the final fade', {
+  timeout: 240_000,
+}, async () => {
+  const image = await readFile(path.join(projectRoot, 'public/assets/images/scene_oceanic_observatory_1796698006023.jpg'));
+  const result = await compileRenderMaster({
+    scenes: [{
+      sceneNumber: 1,
+      title: 'Moving scene',
+      durationSec: 2,
+      narrationText: 'A new day begins.',
+      cameraMovement: 'Slow Dolly In',
+      imageUrl: `data:image/jpeg;base64,${image.toString('base64')}`,
+      audioClipUrl: makeWavDataUrl(),
+    }],
+    aspectRatio: '16:9',
+    targetDurationSec: 14,
+    enableMusicBed: true,
+    burnSubtitles: false,
+    outputMode: 'file',
+  });
+  try {
+    assert.ok(result.exactDurationSec >= 12.13 && result.exactDurationSec <= 13.65);
+    assert.equal(result.qaReport.silentSegmentsCount, 0);
+    assert.equal(result.qaReport.nearStaticScenesCount, 0);
+    const frame = await execFileAsync('ffmpeg', [
+      '-v', 'error', '-ss', '10', '-i', result.mp4FilePath,
+      '-frames:v', '1', '-vf', 'scale=1:1,format=gray',
+      '-f', 'rawvideo', 'pipe:1',
+    ], { encoding: 'buffer' });
+    assert.ok(frame.stdout[0] > 18, 'The extended scene must not fade to black early.');
+  } finally {
+    await result.cleanup();
+  }
+});
+
+test('long extensions without music are rejected before scene encoding', async () => {
+  const params = {
+    scenes: [{
+      sceneNumber: 1,
+      title: 'Short narration',
+      durationSec: 2,
+      cameraMovement: 'Slow Dolly In',
+      audioClipUrl: makeWavDataUrl(),
+    }],
+    targetDurationSec: 14,
+    enableMusicBed: false,
+    outputMode: 'file' as const,
+  };
+  for (const compile of [compileRenderMaster, compileCloudflareMaster]) {
+    await assert.rejects(compile(params), /Cannot reach the requested minimum duration/);
+  }
+});
+
+test('the final fade follows the capped runtime', { timeout: 240_000 }, async () => {
+  const image = await readFile(path.join(projectRoot, 'public/assets/images/scene_oceanic_observatory_1796698006023.jpg'));
+  const result = await compileRenderMaster({
+    scenes: [{
+      sceneNumber: 1,
+      title: 'Capped scene',
+      durationSec: 2,
+      cameraMovement: 'Slow Dolly In',
+      imageUrl: `data:image/jpeg;base64,${image.toString('base64')}`,
+      audioClipUrl: makeWavDataUrl(),
+    }],
+    aspectRatio: '16:9',
+    targetDurationSec: 2,
+    burnSubtitles: false,
+    outputMode: 'file',
+  });
+  try {
+    const readLuma = async (time: string) => {
+      const frame = await execFileAsync('ffmpeg', [
+        '-v', 'error', '-ss', time, '-i', result.mp4FilePath,
+        '-frames:v', '1', '-vf', 'scale=1:1,format=gray',
+        '-f', 'rawvideo', 'pipe:1',
+      ], { encoding: 'buffer' });
+      assert.equal(frame.stdout.length, 1);
+      return frame.stdout[0];
+    };
+    assert.ok(result.exactDurationSec <= 2);
+    assert.ok(await readLuma('1.90') < (await readLuma('1.30')) / 2);
+  } finally {
+    await result.cleanup();
   }
 });
