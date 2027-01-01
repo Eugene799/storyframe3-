@@ -114,6 +114,7 @@ export interface CompileRealMp4MasterParams {
 }
 
 const MAX_REMOTE_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB safety limit per remote clip
+const MAX_BUFFERED_MASTER_BYTES = 512 * 1024 * 1024; // Match the direct-publishing upload ceiling.
 const PUBLIC_ASSETS_ROOT = path.resolve(process.cwd(), 'public');
 const DEFAULT_FALLBACK_IMAGE = path.resolve(
   PUBLIC_ASSETS_ROOT,
@@ -1558,6 +1559,11 @@ export async function compileRealMp4MasterFromScenes(
       };
     }
 
+    if (fileStat.size > MAX_BUFFERED_MASTER_BYTES) {
+      throw new Error(
+        `Compiled MP4 exceeds the ${MAX_BUFFERED_MASTER_BYTES}-byte in-memory output limit; use outputMode "file" for large renders.`
+      );
+    }
     const mp4Buffer = await fs.readFile(masterPath);
     return { ...metadata, mp4Buffer };
   } finally {
