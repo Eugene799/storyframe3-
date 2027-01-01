@@ -156,8 +156,11 @@ export async function PUT(req: NextRequest) {
     );
   }
 
-  const arrBuf = await req.arrayBuffer();
-  if (arrBuf.byteLength === 0 || arrBuf.byteLength > MAX_UPLOAD_BYTES) {
+  const uploadBytes = await readResponseBodyWithLimit(
+    new Response(req.body, { headers: req.headers }),
+    MAX_UPLOAD_BYTES
+  );
+  if (!uploadBytes) {
     return NextResponse.json(
       { error: 'Uploaded media must be between 1 byte and 50 MB.' },
       { status: 400 }
@@ -168,7 +171,7 @@ export async function PUT(req: NextRequest) {
     req.headers.get('content-type')?.split(';')[0]?.trim() || inferMimeTypeFromKey(key);
   const stored = await uploadMediaBufferToR2({
     objectKey: key,
-    body: Buffer.from(arrBuf),
+    body: uploadBytes,
     contentType,
   });
 
