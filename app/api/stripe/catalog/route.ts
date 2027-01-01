@@ -15,14 +15,9 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    const decoded = await verifyBearerToken(req.headers.get('authorization'));
-    if (!isStudioAdmin(decoded)) {
-      throw new ForbiddenError('Only a Studio Admin can inspect the Stripe Product Catalog and Webhook configuration.');
-    }
-
-    // GET is read-only: never create Stripe products, prices, or webhook endpoints.
+    // Public pricing metadata only. GET is read-only: never create Stripe products, prices, or webhook endpoints.
     const products = getAllOrderedCatalogPlans().map((plan) => ({
       planId: plan.id,
       trackId: plan.trackId,
