@@ -149,6 +149,35 @@ test('apply-migrations baselines a legacy database and applies only new migratio
   });
 });
 
+test('apply-migrations baselines an existing provider task table instead of recreating it', async () => {
+  const existingProviderTasks = `
+CREATE TABLE provider_tasks (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  provider_name text NOT NULL,
+  external_task_id text NOT NULL,
+  project_id integer REFERENCES projects(id) ON DELETE CASCADE,
+  scene_id integer REFERENCES scenes(id) ON DELETE CASCADE,
+  status text DEFAULT 'pending' NOT NULL,
+  created_at timestamp DEFAULT now() NOT NULL,
+  updated_at timestamp DEFAULT now() NOT NULL,
+  UNIQUE(provider_name, external_task_id)
+);
+`;
+  await withMigrationDatabase(LEGACY_TABLES_SQL + existingProviderTasks, async ({ pglite, env }) => {
+    const result = await runMigrationScript(env);
+    assert.equal(result.code, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /Marked existing schema as applied: 0003_provider_tasks\\.sql/);
+    assert.doesNotMatch(result.stdout, /Applied: 0003_provider_tasks\\.sql/);
+    assert.ok((await appliedMigrationNames(pglite)).includes('0003_provider_tasks.sql'));
+    const table = await pglite.query<{ table_name: string | null }>(
+      "SELECT to_regclass('public.provider_tasks')::text AS table_name"
+    );
+    assert.equal(table.rows[0]?.table_name, 'provider_tasks');
+  });
+});
+
+
 test('apply-migrations skips DDL gracefully when allowReadOnlyRole is true and role lacks CREATE', async () => {
   await withMigrationDatabase(
     'REVOKE CREATE ON SCHEMA public FROM PUBLIC;',
