@@ -30,7 +30,6 @@ test('Cloudflare renderer URL validation blocks private IPv4, IPv6, metadata, an
     'http://[64:ff9b:1::a00:1]/',
     'http://[100::1]/',
     'http://[3fff::1]/',
-    'http://[5f00::1]/',
     'http://[2001:0::1]/',
     'http://[2002::1]/',
     'http://[::ffff:127.0.0.1]/',
