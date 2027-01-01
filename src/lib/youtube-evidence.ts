@@ -7,7 +7,7 @@ import { createStableDiscoverId } from './discover-ideas.ts';
  * - Auth: Public `videos.list(chart=mostPopular)` and `search.list` work with a server-side API key (`YOUTUBE_API_KEY` or `GOOGLE_YOUTUBE_API_KEY`). No user OAuth required.
  * - Endpoints: Strictly hardcoded to `https://youtube.googleapis.com/youtube/v3/videos` and `/search`. Never follows arbitrary user-supplied URLs.
  * - Quotas: Do not hard-code remembered quota balances; detect real HTTP 403 `quotaExceeded` / `dailyLimitExceeded` / `rateLimitExceeded` responses and degrade gracefully.
- * - Retention: Non-Authorized public YouTube data MUST NOT be stored longer than 30 calendar days. We enforce a strict 14-day retention ceiling (`YOUTUBE_RETENTION_MAX_MS`) and auto-purge expired rows.
+ * - Retention: Non-Authorized public YouTube data MUST NOT be stored longer than 30 calendar days. We expire cached evidence after 13 days and run a daily purge, guaranteeing removal within 14 days.
  * - Derived metrics separation: Raw provider-supplied statistics live exclusively in `providerMetrics`; any application-computed assessment (such as growth across two timestamped observations) lives in `applicationAssessment` and is explicitly marked as application-derived, not an official YouTube metric.
  */
 
