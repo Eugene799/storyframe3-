@@ -30,6 +30,7 @@ import { and, eq } from 'drizzle-orm';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import {
   encryptOAuthToken,
+  downloadAndStoreExternalVideoToR2,
   validateSafeExternalUrl,
   uploadMediaBufferToR2,
   uploadMediaFileToR2,
@@ -90,35 +91,32 @@ export async function GET(req: NextRequest) {
       if (cloudStatus.status === 'done' && cloudStatus.videoUrl) {
         const safeCheck = validateSafeExternalUrl(cloudStatus.videoUrl);
         if (safeCheck.valid) {
-          const dlRes = await fetch(cloudStatus.videoUrl, { signal: AbortSignal.timeout(15000) });
-          if (dlRes.ok) {
-            const arrBuf = await dlRes.arrayBuffer();
-            if (arrBuf.byteLength > 1024) {
-              const cloudKey = `renders/${decoded.uid}/project_${job.projectId}_json2video_${job.id}.mp4`;
-              const uploaded = await uploadMediaBufferToR2({
-                objectKey: cloudKey,
-                body: Buffer.from(arrBuf),
-                contentType: 'video/mp4',
-              });
-              const [updated] = await db
-                .update(renderJobs)
-                .set({
-                  status: 'completed',
-                  progress: 100,
-                  outputUrl: uploaded.signedUrl,
-                  r2ObjectKey: cloudKey,
-                  fileSizeBytes: arrBuf.byteLength,
-                  videoCodec: 'h264/aac (json2video)',
-                  updatedAt: new Date(),
-                })
-                .where(eq(renderJobs.id, job.id))
-                .returning();
-              return NextResponse.json({
-                renderJob: updated,
-                signedDownloadUrl: uploaded.signedUrl,
-                cloudStatus,
-              });
-            }
+          const cloudKey = `renders/${decoded.uid}/project_${job.projectId}_json2video_${job.id}.mp4`;
+          const uploaded = await downloadAndStoreExternalVideoToR2({
+            sourceUrl: cloudStatus.videoUrl,
+            objectKey: cloudKey,
+            maxBytes: 512 * 1024 * 1024,
+            timeoutMs: 120_000,
+          });
+          if (uploaded.sizeBytes > 1024) {
+            const [updated] = await db
+              .update(renderJobs)
+              .set({
+                status: 'completed',
+                progress: 100,
+                outputUrl: uploaded.signedUrl,
+                r2ObjectKey: cloudKey,
+                fileSizeBytes: uploaded.sizeBytes,
+                videoCodec: 'h264/aac (json2video)',
+                updatedAt: new Date(),
+              })
+              .where(eq(renderJobs.id, job.id))
+              .returning();
+            return NextResponse.json({
+              renderJob: updated,
+              signedDownloadUrl: uploaded.signedUrl,
+              cloudStatus,
+            });
           }
         }
       }
