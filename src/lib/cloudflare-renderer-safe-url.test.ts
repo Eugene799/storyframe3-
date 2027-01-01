@@ -11,6 +11,7 @@ test('Cloudflare renderer URL validation blocks private IPv4, IPv6, metadata, an
     'http://10.0.0.1/',
     'http://172.16.0.1/',
     'http://192.168.1.1/',
+    'http://192.88.99.1/',
     'http://169.254.169.254/',
     'http://localhost./',
     'http://service.localhost/',
@@ -32,6 +33,7 @@ test('Cloudflare renderer URL validation blocks private IPv4, IPv6, metadata, an
     assert.equal(validateSafeExternalUrl(url).valid, false, url);
   }
   assert.equal(validateSafeExternalUrl('https://example.com/media.mp4').valid, true);
+  assert.equal(validateSafeExternalUrl('https://192.0.1.1/media.mp4').valid, true);
   assert.equal(validateSafeExternalUrl('https://[2606:4700:4700::1111]/media.mp4').valid, true);
   assert.equal(validateSafeExternalUrl('https://[::ffff:8.8.8.8]/media.mp4').valid, true);
 });
