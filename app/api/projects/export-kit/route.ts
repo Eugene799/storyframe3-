@@ -69,7 +69,7 @@ async function fetchMediaBuffer(urlOrPath: string | null | undefined): Promise<B
   }
 
   if (urlOrPath.startsWith('/assets/')) {
-    const cleaned = urlOrPath.split('?')[0].replace(/^\\/+/, '');
+    const cleaned = urlOrPath.split('?')[0].replace(/^\/+/, '');
     return await readConfinedLocalMedia(PUBLIC_ROOT, cleaned);
   }
 
