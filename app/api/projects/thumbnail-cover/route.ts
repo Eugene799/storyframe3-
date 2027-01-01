@@ -13,6 +13,7 @@ import { projects, scenes } from '@/src/db/schema.ts';
 import { eq } from 'drizzle-orm';
 import {
   uploadMediaBufferToR2,
+  readResponseBodyWithLimit,
   validateSafeExternalUrl,
 } from '@/src/lib/crypto-and-storage.ts';
 import { burnThumbnailCoverJpg } from '@/src/lib/zip-and-thumbnail-kit.ts';
@@ -59,10 +60,13 @@ async function resolveImageToTempPath(
     const safe = validateSafeExternalUrl(rawUrl);
     if (safe.valid) {
       try {
-        const res = await fetch(rawUrl, { signal: AbortSignal.timeout(8000) });
+        const res = await fetch(rawUrl, {
+          signal: AbortSignal.timeout(8000),
+          redirect: 'error',
+        });
         if (res.ok) {
-          const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.byteLength > 256 && buf.byteLength < 20 * 1024 * 1024) {
+          const buf = await readResponseBodyWithLimit(res, 20 * 1024 * 1024);
+          if (buf && buf.byteLength > 256) {
             const dest = path.join(tmpDir, 'remote_hero.jpg');
             await fs.writeFile(dest, buf);
             return dest;
