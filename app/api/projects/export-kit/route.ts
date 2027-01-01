@@ -15,6 +15,7 @@ import {
   generateSignedMediaUrl,
   fetchSafeExternalUrl,
   readResponseBodyWithLimit,
+  readJsonRequestBodyWithLimit,
   validateSafeExternalUrl,
 } from '@/src/lib/crypto-and-storage.ts';
 import {
@@ -93,7 +94,11 @@ export async function POST(req: NextRequest) {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-zip-kit-'));
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 262144);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const projectId = Number(body.projectId || 0);
     if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to export this project kit.');
