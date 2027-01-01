@@ -721,8 +721,8 @@ test('viral planner API requires auth and returns a deterministic plan', async (
 test('queued provider tasks remain pending when a fallback video URL is returned', () => {
   assert.equal(providerTaskStatus.getInitialProviderTaskStatus('videogen_queued', 'https://fallback.example/video.mp4'), 'pending');
   assert.equal(providerTaskStatus.getInitialProviderTaskStatus('everypixel_queued', 'https://fallback.example/video.mp4'), 'pending');
-  assert.equal(generateVideoRoute.getInitialProviderTaskStatus('videogen', 'https://stored.example/video.mp4'), 'completed');
-  assert.equal(generateVideoRoute.getInitialProviderTaskStatus('videogen', null), 'pending');
+  assert.equal(providerTaskStatus.getInitialProviderTaskStatus('videogen', 'https://stored.example/video.mp4'), 'completed');
+  assert.equal(providerTaskStatus.getInitialProviderTaskStatus('videogen', null), 'pending');
 });
 
 test('generate image, voice, and video APIs enforce auth, ownership, and prompt validation', async () => {
