@@ -43,7 +43,7 @@ export async function GET() {
       products,
       webhookEndpoint: {
         id: 'we_sf_storyframe_render_webhook',
-        url: `${getServerEnvConfig().appUrl.replace(/\\/+$/, '')}/api/render`,
+        url: `${getServerEnvConfig().appUrl.replace(/\/+$/, '')}/api/render`,
         status: 'configuration_not_checked',
         enabledEvents: [...STORYFRAME_STRIPE_WEBHOOK_EVENTS],
         mode: 'verified_catalog' as const,
