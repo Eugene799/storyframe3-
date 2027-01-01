@@ -444,7 +444,7 @@ export async function POST(req: NextRequest) {
           externalTaskId: result.everypixelTaskId,
           projectId: verifiedProjectId,
           sceneId,
-          status: result.videoUrl ? 'completed' : 'pending',
+          status: getInitialProviderTaskStatus(result.providerUsed, result.videoUrl),
         }).onConflictDoNothing();
       }
 
