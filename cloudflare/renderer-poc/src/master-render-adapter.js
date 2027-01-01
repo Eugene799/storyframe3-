@@ -65,6 +65,7 @@ export function toCompilerMasterParams(manifest) {
     aspectRatio: output.aspectRatio,
     resolution: output.resolution,
     fps: output.fps,
+    ...(output.targetDurationSec !== undefined ? { targetDurationSec: output.targetDurationSec } : {}),
     maxDurationPerSceneSec: 120,
     globalStyle,
     enableMusicBed: preferences.enableMusicBed,

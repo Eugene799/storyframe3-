@@ -13,7 +13,7 @@ function manifest(overrides = {}) {
       negative_rules: "no text artifacts",
       is_dark_night_mood: false
     },
-    output: { aspectRatio: "16:9", resolution: "1080p", fps: 30 },
+    output: { aspectRatio: "16:9", resolution: "1080p", fps: 30, targetDurationSec: 60 },
     preferences: {
       enableMusicBed: true,
       burnSubtitles: true,
@@ -50,6 +50,7 @@ test("maps v1 manifest fields into the Render compiler input contract", () => {
   assert.equal(result.aspectRatio, "16:9");
   assert.equal(result.resolution, "1080p");
   assert.equal(result.fps, 30);
+  assert.equal(result.targetDurationSec, 60);
   assert.equal(result.outputMode, "file");
   assert.equal(result.enableMusicBed, true);
   assert.equal(result.burnSubtitles, true);

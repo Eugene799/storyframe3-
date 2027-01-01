@@ -919,6 +919,11 @@ export async function compileRealMp4MasterFromScenes(
     const useHardCuts = inputScenes.length > 8;
     const crossfadeSec = useHardCuts ? 0 : 0.25;
     const voiceDelaySec = 0.08; // Guarantees crossfade tail overlaps pure silence & aligns clean fade-in
+    const enableMusicBed = params.enableMusicBed !== false;
+    const targetDurationSec = Number(params.targetDurationSec) > 0 ? Number(params.targetDurationSec) : null;
+    const minimumOutputDurationSec = targetDurationSec
+      ? Number((targetDurationSec * (targetDurationSec <= 60 ? 0.87 : 0.9)).toFixed(3))
+      : 0;
 
     console.info(`[StoryFrame MP4] compile start: scenes=${inputScenes.length}, output=${width}x${height}, fps=${fps}, mode=${useHardCuts ? 'concat-hard-cuts' : 'crossfade'}, resolution=${params.resolution || '720p'}`);
 
@@ -933,7 +938,7 @@ export async function compileRealMp4MasterFromScenes(
       textOverlay?: string;
     }> = new Array(inputScenes.length);
 
-    const renderSingleSegment = async (i: number) => {
+    const prepareSingleSegment = async (i: number) => {
       const sc = inputScenes[i];
       const maxPerScene = params.maxDurationPerSceneSec ?? 25;
 
@@ -983,6 +988,40 @@ export async function compileRealMp4MasterFromScenes(
         effectiveAudioSec > 0.2
           ? Math.min(effectiveAudioSec, Math.max(0.4, dur - voiceDelaySec - 0.12))
           : Math.max(0.8, dur - voiceDelaySec - safePauseAfterSec);
+
+      return { audioFilePath, hasProbedAudio: effectiveAudioSec > 0.2, dur, voiceDurationSec, safeVoicePace, maxPerScene };
+    };
+
+    const preparedSegments: Array<Awaited<ReturnType<typeof prepareSingleSegment>>> = [];
+    for (let i = 0; i < inputScenes.length; i++) {
+      preparedSegments.push(await prepareSingleSegment(i));
+    }
+
+    const initialDurationSec = preparedSegments.reduce((sum, seg) => sum + seg.dur, 0)
+      - crossfadeSec * (preparedSegments.length - 1);
+    let remainingExtensionMs = Math.max(0, Math.round((minimumOutputDurationSec - initialDurationSec) * 1000));
+    for (let i = 0; i < preparedSegments.length && remainingExtensionMs > 0; i++) {
+      const seg = preparedSegments[i];
+      const isStaticHold = /static|hold/i.test(inputScenes[i].cameraMovement || '');
+      let maxDuration = isStaticHold ? Math.min(seg.maxPerScene, 7) : seg.maxPerScene;
+      if (!enableMusicBed) {
+        // Leave headroom for the existing pause and the next scene's voice delay.
+        maxDuration = seg.hasProbedAudio
+          ? Math.min(maxDuration, voiceDelaySec + seg.voiceDurationSec + 1.8)
+          : seg.dur;
+      }
+      const availableMs = Math.max(0, Math.floor((maxDuration - seg.dur) * 1000));
+      const extensionMs = Math.min(remainingExtensionMs, availableMs);
+      seg.dur = Number((seg.dur + extensionMs / 1000).toFixed(3));
+      remainingExtensionMs -= extensionMs;
+    }
+    if (remainingExtensionMs > 0) {
+      throw new Error('Cannot reach the requested minimum duration within scene timing and audio limits; add scenes or enable music.');
+    }
+
+    const renderSingleSegment = async (i: number) => {
+      const sc = inputScenes[i];
+      const { audioFilePath, dur, voiceDurationSec, safeVoicePace } = preparedSegments[i];
 
       // 2. Resolve & QA-gate visual input (remote MP4 clip OR animated still keyframe)
       let videoFilePath: string | null = null;
@@ -1169,16 +1208,12 @@ export async function compileRealMp4MasterFromScenes(
       timelineCursor = sceneStartSec + seg.dur;
     }
     const masterDurationSec = Number(Math.max(1, timelineCursor).toFixed(3));
-    const targetDurationSec = Number(params.targetDurationSec) > 0 ? Number(params.targetDurationSec) : null;
-    const minimumOutputDurationSec = targetDurationSec
-      ? Number((targetDurationSec * (targetDurationSec <= 60 ? 0.87 : 0.9)).toFixed(3))
-      : 0;
     const maximumOutputDurationSec = targetDurationSec
       ? targetDurationSec <= 60
         ? Math.min(58.5, Number((targetDurationSec * 0.975).toFixed(3)))
         : Number((targetDurationSec * 1.05).toFixed(3))
       : Number((masterDurationSec + 0.5).toFixed(3));
-    const minimumRuntimePaddingSec = Math.max(0, Number((minimumOutputDurationSec - masterDurationSec).toFixed(3)));
+    const outputDurationSec = Math.min(masterDurationSec, maximumOutputDurationSec);
 
     // 4. Optional Burned-In Subtitles (.ass) synced to sanitized spoken timestamps
     const shouldBurnSubtitles = params.burnSubtitles !== false;
@@ -1203,7 +1238,6 @@ export async function compileRealMp4MasterFromScenes(
     }
 
     // 5. Optional Ambient / Cinematic / Lo-Fi / Sci-Fi Music & Transition SFX Bed ducked -20dB under narration
-    const enableMusicBed = params.enableMusicBed !== false;
     const audioBedPreset = normalizeAudioBedPreset(params.audioBedPreset);
     const transitionTimestampsSec = timelineSegments
       .slice(1)
@@ -1212,7 +1246,7 @@ export async function compileRealMp4MasterFromScenes(
     if (enableMusicBed) {
       await synthesizeAmbientMusicBedWav({
         destPath: musicBedPath,
-        durationSec: Math.max(masterDurationSec + 0.5, minimumOutputDurationSec),
+        durationSec: outputDurationSec,
         audioCueSummary: segmentSpecs.map((s) => s.audioCue).filter(Boolean).join(' '),
         isDarkMood,
         audioBedPreset,
@@ -1269,29 +1303,29 @@ export async function compileRealMp4MasterFromScenes(
     }
 
     // Subtle dip-to-black tail + optional burned-in ASS subtitles on master video stream
-    const tailFadeOutStart = Math.max(0.2, Number((masterDurationSec - 0.3).toFixed(3)));
+    const tailFadeOutStart = Math.max(0, Number((outputDurationSec - 0.3).toFixed(3)));
     const assClause =
       burnAss
         ? `,ass='${escapeFFmpegFilterPath(assPath)}'`
         : '';
     filterParts.push(
-      `${currentVLabel}fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28,tpad=stop_mode=clone:stop_duration=${minimumRuntimePaddingSec},trim=duration=${maximumOutputDurationSec}${assClause},scale=out_range=tv,format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
+      `${currentVLabel}trim=duration=${maximumOutputDurationSec},fade=t=in:st=0:d=0.2,fade=t=out:st=${tailFadeOutStart}:d=0.28${assClause},scale=out_range=tv,format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_final]`
     );
 
     if (enableMusicBed) {
       filterParts.push(
-        `[${musicInputIdx}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:${masterDurationSec},asetpts=PTS-STARTPTS,volume=0.10[bg_quiet]`
+        `[${musicInputIdx}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:${outputDurationSec},asetpts=PTS-STARTPTS,volume=0.10[bg_quiet]`
       );
       filterParts.push(`${currentALabel}asplit=2[vo_sc][vo_mix]`);
       filterParts.push(
         `[bg_quiet][vo_sc]sidechaincompress=threshold=0.015:ratio=5:attack=30:release=350[bg_ducked]`
       );
       filterParts.push(
-        `[vo_mix][bg_ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},aresample=async=1:first_pts=0,atrim=0:${maximumOutputDurationSec},asetpts=PTS-STARTPTS[a_final]`
+        `[vo_mix][bg_ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94,aresample=async=1:first_pts=0,atrim=0:${maximumOutputDurationSec},asetpts=PTS-STARTPTS[a_final]`
       );
     } else {
       filterParts.push(
-        `${currentALabel}alimiter=limit=0.94,apad=pad_dur=${minimumRuntimePaddingSec},atrim=0:${maximumOutputDurationSec},aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
+        `${currentALabel}alimiter=limit=0.94,atrim=0:${maximumOutputDurationSec},aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a_final]`
       );
     }
 
