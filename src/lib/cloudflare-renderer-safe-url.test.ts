@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createSafeExternalDnsLookup,
   readResponseBodyWithLimit,
   validateSafeExternalUrl,
 } from '../../cloudflare/renderer-poc/container/compiler/safe-url.ts';
@@ -51,4 +52,19 @@ test('Cloudflare renderer bounded response reader rejects oversized streamed med
   assert.equal(await readResponseBodyWithLimit(response, 4), null);
   const small = await readResponseBodyWithLimit(new Response('safe'), 8);
   assert.equal(small?.toString('utf8'), 'safe');
+});
+
+test('Cloudflare renderer DNS lookup rejects mixed public and private answers', async () => {
+  const lookup = createSafeExternalDnsLookup((_hostname, _options, callback) => {
+    callback(null, [
+      { address: '1.1.1.1', family: 4 },
+      { address: '192.168.1.1', family: 4 },
+    ]);
+  });
+  await new Promise<void>((resolve) => {
+    lookup('rebind.example', {}, (error) => {
+      assert.equal(error?.code, 'EACCES');
+      resolve();
+    });
+  });
 });
