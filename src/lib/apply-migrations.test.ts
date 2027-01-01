@@ -108,10 +108,6 @@ test('apply-migrations applies every SQL file on a fresh database and is idempot
       "SELECT to_regclass('public.provider_tasks')::text AS table_name"
     );
     assert.equal(providerTasks.rows[0]?.table_name, 'provider_tasks');
-    const providerTasks = await pglite.query<{ table_name: string | null }>(
-      "SELECT to_regclass('public.provider_tasks')::text AS table_name"
-    );
-    assert.equal(providerTasks.rows[0]?.table_name, 'provider_tasks');
 
     const second = await runMigrationScript(env);
     assert.equal(second.code, 0, second.stderr || second.stdout);
