@@ -9,7 +9,7 @@ import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import { db } from '@/src/db/index.ts';
 import { sql } from 'drizzle-orm';
 import { S3Client, HeadBucketCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
-import { encryptOAuthToken, decryptOAuthToken, generateSignedMediaUrl } from '@/src/lib/crypto-and-storage.ts';
+import { encryptOAuthToken, decryptOAuthToken, generateSignedMediaUrl, readJsonResponseWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { buildEverypixelAuthHeaders, verifyVideoGenAccount } from '@/src/lib/provider-registry.ts';
 
 export interface ProviderTestResult {
@@ -108,12 +108,12 @@ export async function POST(req: NextRequest) {
         const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${cfg.cloudflare.accountId}/tokens/verify`, {
           headers: { Authorization: `Bearer ${cfg.cloudflare.apiToken}` },
         });
-        const data = await res.json().catch(() => ({}));
+        const data = await readJsonResponseWithLimit<Record<string, any>>(res, 256 * 1024) ?? {};
         if (!res.ok) {
           const res2 = await fetch('https://api.cloudflare.com/client/v4/user/tokens/verify', {
             headers: { Authorization: `Bearer ${cfg.cloudflare.apiToken}` },
           });
-          const data2 = await res2.json().catch(() => ({}));
+          const data2 = await readJsonResponseWithLimit<Record<string, any>>(res2, 256 * 1024) ?? {};
           return {
             configured: true,
             connected: res2.ok && Boolean(data2.success),

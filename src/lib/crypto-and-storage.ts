@@ -190,6 +190,24 @@ export async function readResponseBodyWithLimit(
   return totalBytes > 0 ? Buffer.concat(chunks, totalBytes) : null;
 }
 
+
+/**
+ * Reads and parses an upstream JSON response under a strict byte budget.
+ * Oversized, empty, unreadable, and malformed responses return null; JSON is never truncated.
+ */
+export async function readJsonResponseWithLimit<T = unknown>(
+  response: Response,
+  maxBytes: number
+): Promise<T | null> {
+  const bytes = await readResponseBodyWithLimit(response, maxBytes);
+  if (!bytes) return null;
+  try {
+    return JSON.parse(bytes.toString('utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Reads and parses a JSON request body under a strict byte budget.
  * Content-Length is an early rejection only; streamed bytes are authoritative.

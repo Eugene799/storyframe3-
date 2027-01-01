@@ -1334,6 +1334,36 @@ test('JSON request body reader rejects malformed, empty, and oversized payloads'
   if (!streamedOversized.ok) assert.equal(streamedOversized.status, 413);
 });
 
+
+test('bounded JSON response reader parses valid JSON and rejects malformed or empty bodies', async () => {
+  assert.deepEqual(
+    await cryptoStorage.readJsonResponseWithLimit(
+      new Response('{"success":true}', { headers: { 'content-type': 'application/json' } }),
+      128
+    ),
+    { success: true }
+  );
+  assert.equal(await cryptoStorage.readJsonResponseWithLimit(new Response('{bad'), 128), null);
+  assert.equal(await cryptoStorage.readJsonResponseWithLimit(new Response(null), 128), null);
+});
+
+test('bounded JSON response reader rejects declared and streamed oversized bodies', async () => {
+  const declaredOversized = new Response('{"ok":true}', {
+    headers: { 'content-length': '129' },
+  });
+  assert.equal(await cryptoStorage.readJsonResponseWithLimit(declaredOversized, 128), null);
+
+  const streamedOversized = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"payload":"'));
+      controller.enqueue(new Uint8Array(256).fill(120));
+      controller.enqueue(new TextEncoder().encode('"}'));
+      controller.close();
+    },
+  }));
+  assert.equal(await cryptoStorage.readJsonResponseWithLimit(streamedOversized, 128), null);
+});
+
 test('Stripe webhook rejects oversized request bodies before signature verification', async () => {
   const oversizedPayload = 'x'.repeat(1024 * 1024 + 1);
   const response = await renderRoute.POST(
