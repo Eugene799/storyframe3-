@@ -945,14 +945,25 @@ export async function renewStageLease(params: {
   attemptStartedAt: number;
   checkpoint: StageCheckpoint;
 }): Promise<boolean> {
-  params.checkpoint.lease = makeLease(
+  const lease = makeLease(
     params.workerId,
     params.attempt,
     params.attemptStartedAt
   );
+  params.checkpoint.lease = lease;
   const [renewed] = await db
     .update(generationJobs)
-    .set({ checkpointJson: params.checkpoint, updatedAt: new Date() })
+    // Heartbeats and progress checkpoints may run concurrently. Patch only the
+    // lease key so a renewal cannot overwrite progress, cost, or scene state.
+    .set({
+      checkpointJson: sql`jsonb_set(
+        coalesce(${generationJobs.checkpointJson}, '{}'::jsonb),
+        '{lease}',
+        ${JSON.stringify(lease)}::jsonb,
+        true
+      )`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(generationJobs.id, params.jobId),
