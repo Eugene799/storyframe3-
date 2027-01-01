@@ -1,3 +1,4 @@
+import { readJsonResponseWithLimit } from './crypto-and-storage.ts';
 import { createStableDiscoverId } from './discover-ideas.ts';
 
 /**
@@ -707,7 +708,7 @@ export async function fetchYouTubeMostPopularChart(params: {
       };
     }
 
-    const body = await res.json().catch(() => ({}));
+    const body = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
     if (!res.ok) {
       const classified = classifyYouTubeError(res.status, body);
       return {
@@ -866,7 +867,7 @@ export async function fetchYouTubeNicheSearch(params: {
       signal: AbortSignal.timeout(10_000),
     });
 
-    const searchBody = await searchRes.json().catch(() => ({}));
+    const searchBody = await readJsonResponseWithLimit<any>(searchRes, 2 * 1024 * 1024) ?? {};
     if (!searchRes.ok) {
       const classified = classifyYouTubeError(searchRes.status, searchBody);
       return {
@@ -925,7 +926,7 @@ export async function fetchYouTubeNicheSearch(params: {
       signal: AbortSignal.timeout(10_000),
     });
 
-    const videosBody = await videosRes.json().catch(() => ({}));
+    const videosBody = await readJsonResponseWithLimit<any>(videosRes, 2 * 1024 * 1024) ?? {};
     const itemsToNormalize: RawYouTubeVideoItem[] =
       videosRes.ok && Array.isArray((videosBody as { items?: RawYouTubeVideoItem[] }).items)
         ? (videosBody as { items: RawYouTubeVideoItem[] }).items

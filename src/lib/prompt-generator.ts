@@ -1,5 +1,5 @@
 import { getServerEnvConfig } from './env-config.ts';
-import { fetchSafeExternalUrl, readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, readJsonResponseWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import { CREATE_VIDEO_BUDGET, CREATE_VIDEO_FORM_DEFAULTS } from './create-video-form.ts';
 import type { VideoGenVisualPacing, VideoRoutingMode } from './smart-video-router.ts';
 
@@ -295,7 +295,7 @@ async function fetchYouTubeSource(
       { signal: AbortSignal.timeout(URL_FETCH_TIMEOUT_MS) }
     );
     if (!res.ok) return null;
-    const data = (await res.json().catch(() => ({}))) as {
+    const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {}) as {
       items?: Array<{
         snippet?: { title?: string; description?: string; tags?: string[] };
       }>;
@@ -357,7 +357,7 @@ async function fetchJsonWithTimeout(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return { ok: false, data: null };
-    const data = (await res.json().catch(() => null)) as unknown;
+    const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024)) as unknown;
     return {
       ok: true,
       data: data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null,
@@ -519,7 +519,8 @@ async function fetchGitHubSource(
       }
     );
     if (readmeRes.ok) {
-      const readme = collapseWhitespace((await readmeRes.text()).slice(0, 8000)).slice(0, 2500);
+      const readmeBytes = await readResponseBodyWithLimit(readmeRes, 64 * 1024);
+      const readme = readmeBytes ? collapseWhitespace(readmeBytes.toString('utf8').slice(0, 8000)).slice(0, 2500) : '';
       if (readme) lines.push('README excerpt:', readme);
     }
   } catch {
@@ -1046,7 +1047,7 @@ async function callOllamaForPrompt(params: {
     if (!res.ok) {
       return { ok: false, error: `Ollama Cloud returned HTTP ${res.status}.` };
     }
-    const data = (await res.json().catch(() => ({}))) as {
+    const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {}) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const rawContent = data.choices?.[0]?.message?.content || '';

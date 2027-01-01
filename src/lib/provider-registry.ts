@@ -14,7 +14,7 @@ import {
   validateAndRepairViralMetadata,
   buildDeterministicViralMetadata,
 } from './viral-metadata.ts';
-import { fetchSafeExternalUrl, readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, readJsonResponseWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import {
   buildVideoGenWorkflowRequest,
   toVideoGenAspectRatio,
@@ -757,7 +757,7 @@ export async function runOrchestrationReasoning(params: {
           }
           if (!res.ok) return null;
 
-          const data = await res.json();
+          const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
           const rawContent = String(data.choices?.[0]?.message?.content || '{}')
             .replace(/^```(?:json)?\s*/i, '')
             .replace(/\s*```$/i, '')
@@ -1079,7 +1079,7 @@ async function checkImageWithVisionModel(params: {
       if (!response.ok) {
         return { ok: false, status: response.status, answer: '', detail: await safeProviderErrorDetail(response) };
       }
-      const payload: unknown = await response.json().catch(() => null);
+      const payload: unknown = await readJsonResponseWithLimit<any>(response, 2 * 1024 * 1024);
       const answer = extractCloudflareVisionQaAnswer(payload);
       const envelope = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null;
       const resultValue = envelope?.result;
@@ -1279,7 +1279,7 @@ async function tryPexelsImageCandidate(params: {
       continue;
     }
 
-    const data = await res.json().catch(() => null);
+    const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024);
     const photos: Array<{ alt?: string; url?: string; width?: number; height?: number; src?: { large2x?: string; large?: string } }> =
       Array.isArray(data?.photos) ? data.photos : [];
     if (photos.length === 0) {
@@ -1366,7 +1366,7 @@ async function tryLeonardoImageCandidate(params: {
       failureReason: `Leonardo image request failed${createRes ? ` with HTTP ${createRes.status}` : ''}: ${detail}`,
     };
   }
-  const createData = await createRes.json().catch(() => null);
+  const createData = await readJsonResponseWithLimit<any>(createRes, 2 * 1024 * 1024);
   const generationId = createData?.sdGenerationJob?.generationId;
   if (!generationId) {
     return { imageUrl: null, failureReason: 'Leonardo returned no generation ID.' };
@@ -1395,7 +1395,7 @@ async function tryLeonardoImageCandidate(params: {
       logImageProviderDiagnostic('leonardo_poll_http_error', { attempt: attempt + 1, statusCode: pollRes.status, detail });
     }
     if (pollRes?.ok) {
-      const pollData = await pollRes.json().catch(() => null);
+      const pollData = await readJsonResponseWithLimit<any>(pollRes, 2 * 1024 * 1024);
       const generatedUrl = pollData?.generations_by_pk?.generated_images?.[0]?.url;
       if (generatedUrl && !params.excludeSet.has(generatedUrl)) {
         return { imageUrl: generatedUrl, failureReason: '' };
@@ -1845,7 +1845,7 @@ export async function pollEverypixelVideoStatus(taskId: string): Promise<{
       if (!res.ok) {
         return { status: 'failed', videoUrl: null, error: `Everypixel status HTTP ${res.status}` };
       }
-      const data = await res.json();
+      const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
       const rawStatus = String(data.status || '').toLowerCase();
       const extractedUrl =
         data.video_url ||
@@ -1909,7 +1909,7 @@ export async function verifyVideoGenAccount(): Promise<{
       },
       signal: AbortSignal.timeout(6000),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
     if (!res.ok) {
       return {
         configured: true,
@@ -1967,7 +1967,7 @@ export async function pollVideoGenWorkflowRun(
       }
     );
 
-    const data = await res.json().catch(() => ({}));
+    const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
     if (!res.ok) {
       return {
         status: res.status === 404 ? 'running' : 'failed',
@@ -2016,7 +2016,7 @@ export async function pollVideoGenWorkflowRun(
         }
       ).catch(() => null);
       if (expRes?.ok) {
-        const expData = await expRes.json().catch(() => ({}));
+        const expData = await readJsonResponseWithLimit<any>(expRes, 2 * 1024 * 1024) ?? {};
         const expUrl = expData?.downloadUrl || expData?.url || null;
         if (typeof expUrl === 'string' && validateSafeExternalUrl(expUrl).valid) {
           return {
@@ -2125,7 +2125,7 @@ export async function executeVideoGenScriptToVideo(params: {
       body: JSON.stringify(payload),
     });
 
-    const submitData = await submitRes.json().catch(() => ({}));
+    const submitData = await readJsonResponseWithLimit<any>(submitRes, 2 * 1024 * 1024) ?? {};
     if (!submitRes.ok) {
       return {
         status: 'failed',
@@ -2315,7 +2315,7 @@ export async function generateSceneVideoClip(params: {
         });
       }
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const videos: Array<{
           url?: string;
           image?: string;
@@ -2430,7 +2430,7 @@ export async function generateSceneVideoClip(params: {
           });
         }
         if (clipRes.ok) {
-          const clipData = await clipRes.json().catch(() => ({}));
+          const clipData = await readJsonResponseWithLimit<any>(clipRes, 2 * 1024 * 1024) ?? {};
           const toolExecutionId = clipData?.toolExecutionId ? String(clipData.toolExecutionId) : null;
           if (toolExecutionId) {
             pendingVideoGenRunId = toolExecutionId;
@@ -2448,7 +2448,7 @@ export async function generateSceneVideoClip(params: {
                 }
               ).catch(() => null);
               if (!pollRes?.ok) continue;
-              const pollData = await pollRes.json().catch(() => ({}));
+              const pollData = await readJsonResponseWithLimit<any>(pollRes, 2 * 1024 * 1024) ?? {};
               const dlUrl = pollData?.results?.[0]?.downloadUrl || null;
               if (pollData?.status === 'succeeded' && typeof dlUrl === 'string' && validateSafeExternalUrl(dlUrl).valid) {
                 const qa = await runQaGateOnRemoteOrDataVisual({
@@ -2515,7 +2515,7 @@ export async function generateSceneVideoClip(params: {
           }
 
           if (submitRes.ok) {
-            const submitData = await submitRes.json();
+            const submitData = await readJsonResponseWithLimit<any>(submitRes, 2 * 1024 * 1024) ?? {};
             const immediateUrl =
               submitData.video_url ||
               submitData.result?.video_url ||
@@ -2611,7 +2611,7 @@ export async function generateSceneVideoClip(params: {
           });
         }
         if (!createRes.ok) return null;
-        const createData = await createRes.json().catch(() => null);
+        const createData = await readJsonResponseWithLimit<any>(createRes, 2 * 1024 * 1024);
         const generationId = createData?.sdGenerationJob?.generationId;
         if (!generationId) return null;
 
@@ -2626,7 +2626,7 @@ export async function generateSceneVideoClip(params: {
             }
           ).catch(() => null);
           if (!pollImgRes?.ok) continue;
-          const pollImgData = await pollImgRes.json().catch(() => null);
+          const pollImgData = await readJsonResponseWithLimit<any>(pollImgRes, 2 * 1024 * 1024);
           const firstImg = pollImgData?.generations_by_pk?.generated_images?.[0];
           if (firstImg?.id) {
             generatedImageId = String(firstImg.id);
@@ -2660,7 +2660,7 @@ export async function generateSceneVideoClip(params: {
           });
         }
         if (!motionRes.ok) return null;
-        const motionData = await motionRes.json().catch(() => null);
+        const motionData = await readJsonResponseWithLimit<any>(motionRes, 2 * 1024 * 1024);
         const motionGenId = motionData?.motionSvdGenerationJob?.generationId;
         if (!motionGenId) return null;
 
@@ -2674,7 +2674,7 @@ export async function generateSceneVideoClip(params: {
             }
           ).catch(() => null);
           if (!pollMotionRes?.ok) continue;
-          const pollMotionData = await pollMotionRes.json().catch(() => null);
+          const pollMotionData = await readJsonResponseWithLimit<any>(pollMotionRes, 2 * 1024 * 1024);
           const motionMp4Url =
             pollMotionData?.generations_by_pk?.generated_images?.[0]?.motionMP4URL || null;
           if (typeof motionMp4Url === 'string' && validateSafeExternalUrl(motionMp4Url).valid) {
@@ -2882,7 +2882,7 @@ export async function generateVoiceoverNarration(params: {
         }),
       });
       if (critic.ok) {
-        const data = await critic.json();
+        const data = await readJsonResponseWithLimit<any>(critic, 2 * 1024 * 1024) ?? {};
         const candidate = String(data?.choices?.[0]?.message?.content || '').trim();
         if (candidate) {
         criticText = finalizeNarrationForTts(candidate, 135);
@@ -2913,7 +2913,7 @@ export async function generateVoiceoverNarration(params: {
         }
       );
       if (critic.ok) {
-        const data = await critic.json();
+        const data = await readJsonResponseWithLimit<any>(critic, 2 * 1024 * 1024) ?? {};
         const candidate = String(data?.candidates?.[0]?.content?.parts?.map((part: { text?: string }) => part.text || '').join(' ') || '').trim();
         if (candidate) {
           criticText = finalizeNarrationForTts(candidate, 135);
@@ -3137,7 +3137,7 @@ export async function alignAudioWithDeepgramNova2(params: {
           });
         }
         if (res.ok) {
-          const data = (await res.json().catch(() => ({}))) as {
+          const data = (await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {}) as {
             results?: {
               channels?: Array<{
                 alternatives?: Array<{
@@ -3288,7 +3288,7 @@ export async function sendStudioEmailAlert(params: {
         html: params.html,
       }),
     });
-    const data = (await res.json().catch(() => ({}))) as { id?: string };
+    const data = (await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {}) as { id?: string };
     return {
       sent: res.ok,
       messageId: typeof data.id === 'string' ? data.id : null,
@@ -3352,7 +3352,7 @@ export async function generateViralProductionPlan(params: {
         }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const rawContent = String(data.choices?.[0]?.message?.content || '{}')
           .replace(/^```(?:json)?\s*/i, '')
           .replace(/\s*```$/i, '')
@@ -3439,7 +3439,7 @@ export async function generateViralMetadataPackage(params: {
         }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const rawContent = String(data.choices?.[0]?.message?.content || '{}')
           .replace(/^```(?:json)?\s*/i, '')
           .replace(/\s*```$/i, '')

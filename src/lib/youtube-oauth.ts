@@ -1,5 +1,5 @@
 import { getServerEnvConfig } from './env-config.ts';
-import { decryptOAuthToken } from './crypto-and-storage.ts';
+import { decryptOAuthToken, readJsonResponseWithLimit } from './crypto-and-storage.ts';
 
 export interface StoredYouTubeOAuthToken {
   access_token?: string;
@@ -69,7 +69,7 @@ export async function refreshYouTubeAccessToken(
       }),
       signal: AbortSignal.timeout(10_000),
     });
-    const data = (await res.json().catch(() => ({}))) as {
+    const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {}) as {
       access_token?: string;
       expires_in?: number;
       error?: string;
@@ -121,7 +121,7 @@ export async function revokeYouTubeOAuthToken(
     if (res.ok) {
       return { revoked: true };
     }
-    const data = (await res.json().catch(() => ({}))) as {
+    const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {}) as {
       error?: string;
       error_description?: string;
     };
@@ -190,7 +190,7 @@ export async function fetchYouTubeChannelProfile(
         signal: AbortSignal.timeout(10_000),
       }
     );
-    const data = (await res.json().catch(() => ({}))) as {
+    const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {}) as {
       items?: Array<{ id?: string; snippet?: { title?: string } }>;
     };
     const item = data.items?.[0];

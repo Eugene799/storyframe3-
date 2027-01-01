@@ -1,3 +1,4 @@
+import { readJsonResponseWithLimit } from './crypto-and-storage.ts';
 import { getServerEnvConfig } from './env-config.ts';
 import {
   QUALITY_TRACK_CATALOG,
@@ -208,9 +209,9 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
     }),
   ]);
 
-  const existingProductsJson = await existingProductsRes.json().catch(() => ({ data: [] }));
-  const existingPricesJson = await existingPricesRes.json().catch(() => ({ data: [] }));
-  const existingWebhooksJson = await existingWebhooksRes.json().catch(() => ({ data: [] }));
+  const existingProductsJson = await readJsonResponseWithLimit<any>(existingProductsRes, 1024 * 1024) ?? {}.catch(() => ({ data: [] }));
+  const existingPricesJson = await readJsonResponseWithLimit<any>(existingPricesRes, 1024 * 1024) ?? {}.catch(() => ({ data: [] }));
+  const existingWebhooksJson = await readJsonResponseWithLimit<any>(existingWebhooksRes, 1024 * 1024) ?? {}.catch(() => ({ data: [] }));
 
   const existingProducts: Array<{
     id: string;
@@ -260,7 +261,7 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
         body: prodParams.toString(),
       });
       if (createProdRes.ok) {
-        productObj = await createProdRes.json();
+        productObj = await readJsonResponseWithLimit<any>(createProdRes, 1024 * 1024) ?? {};
       }
     }
 
@@ -291,7 +292,7 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
         body: priceParams.toString(),
       });
       if (createPriceRes.ok) {
-        priceObj = await createPriceRes.json();
+        priceObj = await readJsonResponseWithLimit<any>(createPriceRes, 1024 * 1024) ?? {};
       }
     }
 
@@ -348,7 +349,7 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
       }
     );
     if (updateRes.ok) {
-      webhookObj = await updateRes.json();
+      webhookObj = await readJsonResponseWithLimit<any>(updateRes, 1024 * 1024) ?? {};
     }
   } else {
     const createWhParams = new URLSearchParams();
@@ -366,7 +367,7 @@ export async function syncStripeProductCatalogAndWebhook(options?: {
       body: createWhParams.toString(),
     });
     if (createWhRes.ok) {
-      webhookObj = await createWhRes.json();
+      webhookObj = await readJsonResponseWithLimit<any>(createWhRes, 1024 * 1024) ?? {};
     }
   }
 

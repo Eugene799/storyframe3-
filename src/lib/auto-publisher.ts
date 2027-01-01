@@ -9,6 +9,7 @@ import {
   readObjectFromR2OrLocalVault,
   fetchSafeExternalUrl,
   readResponseBodyWithLimit,
+  readJsonResponseWithLimit,
   validateSafeExternalUrl,
 } from './crypto-and-storage.ts';
 import {
@@ -228,7 +229,7 @@ async function uploadYouTubeCaptions(
       }
     );
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
+      const errBody = await readJsonResponseWithLimit<any>(res, 512 * 1024) ?? {};
       return {
         ok: false,
         error:
@@ -307,7 +308,7 @@ async function uploadYouTubeThumbnail(
       }
     );
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
+      const errBody = await readJsonResponseWithLimit<any>(res, 512 * 1024) ?? {};
       return {
         ok: false,
         error:
@@ -475,7 +476,7 @@ async function tryDirectYouTubeOAuthUpload(
 
     const uploadLocation = initRes.headers.get('location');
     if (!initRes.ok || !uploadLocation) {
-      const errBody = await initRes.json().catch(() => ({}));
+      const errBody = await readJsonResponseWithLimit<any>(initRes, 512 * 1024) ?? {};
       const msg = errBody?.error?.message || `YouTube upload init returned HTTP ${initRes.status}`;
       return {
         post_id: '',
@@ -509,7 +510,7 @@ async function tryDirectYouTubeOAuthUpload(
       body: videoBuffer as unknown as BodyInit,
     });
 
-    const videoData = await putRes.json().catch(() => ({}));
+    const videoData = await readJsonResponseWithLimit<any>(putRes, 512 * 1024) ?? {};
     if (!putRes.ok || !videoData.id) {
       return {
         post_id: '',
@@ -810,7 +811,7 @@ export const farcasterAdapter: PlatformAdapter = {
           embeds: [{ url: input.video_url }],
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await readJsonResponseWithLimit<any>(res, 512 * 1024) ?? {}) as {
         cast?: { hash?: string; author?: { username?: string } };
         message?: string;
       };

@@ -1,3 +1,4 @@
+import { readJsonResponseWithLimit } from './crypto-and-storage.ts';
 import { getServerEnvConfig } from './env-config.ts';
 
 export class StripeAccountCleanupError extends Error {
@@ -26,7 +27,7 @@ interface StripeErrorPayload {
 const CANCELED_SUBSCRIPTION_STATUSES = new Set(['canceled', 'incomplete_expired']);
 
 async function parseStripeResponse<T>(res: Response, action: string): Promise<T> {
-  const data = (await res.json().catch(() => ({}))) as T & StripeErrorPayload;
+  const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {}) as T & StripeErrorPayload;
   if (!res.ok) {
     const message = data?.error?.message || `Stripe API returned HTTP ${res.status}.`;
     throw new StripeAccountCleanupError(`${action} failed: ${message}`);

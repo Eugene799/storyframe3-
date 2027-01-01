@@ -1,6 +1,6 @@
 import { getServerEnvConfig } from './env-config.ts';
 import { generateVoiceoverNarration } from './provider-registry.ts';
-import { fetchSafeExternalUrl, readResponseBodyWithLimit, validateSafeExternalUrl, uploadMediaFileToR2 } from './crypto-and-storage.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, readJsonResponseWithLimit, validateSafeExternalUrl, uploadMediaFileToR2 } from './crypto-and-storage.ts';
 import { compileRealMp4MasterFromScenes } from './media-compiler.ts';
 import { buildCaptionCues } from './scene-planner.ts';
 
@@ -220,7 +220,7 @@ export async function runMagicBoxEditCommand(params: {
         }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}');
         if (parsed.operation && parsed.summaryMessage) {
           return {
@@ -286,7 +286,7 @@ export async function searchLicensedBRollVideos(params: {
         signal: AbortSignal.timeout(4500),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         for (const v of data.videos || []) {
           const hdFile =
             (v.video_files || []).find(
@@ -432,7 +432,7 @@ export async function createOrFetchElevenLabsVoiceClone(params: {
         signal: AbortSignal.timeout(5500),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const voices: Array<{ voice_id?: string; name?: string; category?: string }> =
           Array.isArray(data.voices) ? data.voices : [];
         for (const v of voices.slice(0, 12)) {
@@ -624,7 +624,7 @@ export async function autoDubProjectScenes(params: {
         }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const parsed = JSON.parse(data.choices?.[0]?.message?.content || '{}');
         if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
           translatedList = parsed.scenes;
@@ -744,7 +744,7 @@ export async function repurposeExternalUrlToVideoBrief(params: {
       )}&key=${encodeURIComponent(cfg.youtube.apiKey)}`;
       const res = await fetch(ytEndpoint, { signal: AbortSignal.timeout(4500) });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const snippet = data.items?.[0]?.snippet;
         if (snippet) {
           rawTitle = snippet.title || '';
@@ -920,7 +920,7 @@ export async function pollJson2VideoRenderStatus(movieId: string): Promise<{
   if (!res.ok) {
     return { status: 'error', videoUrl: null, message: `JSON2Video returned HTTP ${res.status}` };
   }
-  const data = await res.json();
+  const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
   const movie = data.movie || data;
   const rawStatus = String(movie.status || '').toLowerCase();
   if (rawStatus === 'done' && movie.url) {
@@ -1006,7 +1006,7 @@ export async function dispatchCloudMp4MasterRender(params: {
         body: JSON.stringify(movieSpec),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         if (data.project) {
           json2VideoMovieId = String(data.project);
           providerUsed = 'ffmpeg_h264 + json2video_cloud';

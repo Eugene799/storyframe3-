@@ -34,6 +34,7 @@ import {
   validateSafeExternalUrl,
   readResponseBodyWithLimit,
   readJsonRequestBodyWithLimit,
+  readJsonResponseWithLimit,
   uploadMediaBufferToR2,
   uploadMediaFileToR2,
   generateSignedMediaUrl,
@@ -785,7 +786,7 @@ export async function POST(req: NextRequest) {
         body: params.toString(),
       });
 
-      const sessionData = await stripeRes.json().catch(() => ({}));
+      const sessionData = await readJsonResponseWithLimit<any>(stripeRes, 256 * 1024) ?? {};
       if (!stripeRes.ok || !sessionData.url) {
         return NextResponse.json(
           {
@@ -837,7 +838,7 @@ export async function POST(req: NextRequest) {
           signal: AbortSignal.timeout(10000),
         }
       );
-      const customerData = await customerLookupRes.json().catch(() => ({}));
+      const customerData = await readJsonResponseWithLimit<any>(customerLookupRes, 256 * 1024) ?? {};
       const customerId = customerData?.data?.[0]?.id;
 
       if (!customerLookupRes.ok || !customerId) {
@@ -863,7 +864,7 @@ export async function POST(req: NextRequest) {
         body: portalParams.toString(),
         signal: AbortSignal.timeout(10000),
       });
-      const portalData = await portalRes.json().catch(() => ({}));
+      const portalData = await readJsonResponseWithLimit<any>(portalRes, 256 * 1024) ?? {};
 
       if (!portalRes.ok || !portalData.url) {
         return NextResponse.json(

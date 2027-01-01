@@ -9,7 +9,7 @@ import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import { db } from '@/src/db/index.ts';
 import { sql } from 'drizzle-orm';
 import { S3Client, HeadBucketCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
-import { encryptOAuthToken, decryptOAuthToken, generateSignedMediaUrl, readJsonResponseWithLimit } from '@/src/lib/crypto-and-storage.ts';
+import { encryptOAuthToken, decryptOAuthToken, generateSignedMediaUrl, readJsonResponseWithLimit, readResponseBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { buildEverypixelAuthHeaders, verifyVideoGenAccount } from '@/src/lib/provider-registry.ts';
 
 export interface ProviderTestResult {
@@ -155,7 +155,7 @@ export async function POST(req: NextRequest) {
             signal: AbortSignal.timeout(6000),
           }
         );
-        const data = await res.json().catch(() => ({}));
+        const data = await readJsonResponseWithLimit<any>(res, 256 * 1024) ?? {};
         return {
           configured: true,
           connected: res.ok && Boolean(data.success),
@@ -303,7 +303,7 @@ export async function POST(req: NextRequest) {
             Authorization: `Bearer ${cfg.ollama.apiKey}`,
           },
         });
-        const text = await res.text();
+        const text = ((await readResponseBodyWithLimit(res, 64 * 1024))?.toString('utf8') ?? '');
         let modelInfo = '';
         try {
           const j = JSON.parse(text);
@@ -343,7 +343,7 @@ export async function POST(req: NextRequest) {
           },
         });
         const authenticated = res.status !== 401 && res.status !== 403;
-        const body = await res.text();
+        const body = ((await readResponseBodyWithLimit(res, 64 * 1024))?.toString('utf8') ?? '');
         return {
           configured: true,
           connected: authenticated,
@@ -376,7 +376,7 @@ export async function POST(req: NextRequest) {
             'xi-api-key': cfg.elevenlabs.apiKey,
           },
         });
-        const data = await res.json().catch(() => ({}));
+        const data = await readJsonResponseWithLimit<any>(res, 256 * 1024) ?? {};
         const count = Array.isArray(data.voices) ? data.voices.length : 0;
         return {
           configured: true,
@@ -408,7 +408,7 @@ export async function POST(req: NextRequest) {
             Authorization: `Token ${cfg.deepgram.apiKey}`,
           },
         });
-        const data = await res.json().catch(() => ({}));
+        const data = await readJsonResponseWithLimit<any>(res, 256 * 1024) ?? {};
         const projects = Array.isArray(data.projects) ? data.projects.length : 0;
         return {
           configured: true,
@@ -441,7 +441,7 @@ export async function POST(req: NextRequest) {
             accept: 'application/json',
           },
         });
-        const data = await res.json().catch(() => ({}));
+        const data = await readJsonResponseWithLimit<any>(res, 256 * 1024) ?? {};
         const username = data.user_details?.[0]?.user?.username || 'Authenticated User';
         return {
           configured: true,
@@ -491,7 +491,7 @@ export async function POST(req: NextRequest) {
               details: `Everypixel Labs Video API authenticated (${cfg.everypixel.videoModel} · HTTP ${r.status})`,
             };
           }
-          lastBody = await r.text().catch(() => '');
+          lastBody = (await readResponseBodyWithLimit(r, 64 * 1024))?.toString('utf8') ?? '';
         }
         return {
           configured: true,
@@ -597,7 +597,7 @@ export async function POST(req: NextRequest) {
         const ytRes = await fetch(
           `https://www.googleapis.com/youtube/v3/videoCategories?part=snippet&regionCode=US&key=${encodeURIComponent(cfg.youtube.apiKey)}`
         );
-        const ytData = await ytRes.json().catch(() => ({}));
+        const ytData = await readJsonResponseWithLimit<any>(ytRes, 256 * 1024) ?? {};
         const catCount = Array.isArray(ytData.items) ? ytData.items.length : 0;
         const oauthStatus = hasOAuth
           ? 'OAuth publishing ready'
@@ -636,7 +636,7 @@ export async function POST(req: NextRequest) {
             Accept: 'application/json',
           },
         });
-        const data = await res.json().catch(() => []);
+        const data = await readJsonResponseWithLimit<any>(res, 256 * 1024) ?? [];
         const count = Array.isArray(data) ? data.length : 0;
         return {
           configured: true,
@@ -668,7 +668,7 @@ export async function POST(req: NextRequest) {
             Authorization: `Bearer ${cfg.resend.apiKey}`,
           },
         });
-        const data = await res.json().catch(() => ({}));
+        const data = await readJsonResponseWithLimit<any>(res, 256 * 1024) ?? {};
         const isRestrictedSendKey = res.status === 401 && data?.name === 'restricted_api_key';
         const connected = res.ok || isRestrictedSendKey;
         const domainCount = Array.isArray(data.data) ? data.data.length : 0;
@@ -706,7 +706,7 @@ export async function POST(req: NextRequest) {
             Authorization: `Bearer ${cfg.stripe.secretKey}`,
           },
         });
-        const data = await res.json().catch(() => ({}));
+        const data = await readJsonResponseWithLimit<any>(res, 256 * 1024) ?? {};
         const livemode = data.livemode ? 'Live Mode' : 'Test Mode';
         const hasWebhook = Boolean(cfg.stripe.webhookSecret);
         return {
@@ -762,7 +762,7 @@ export async function POST(req: NextRequest) {
           });
           lastStatus = r.status;
           if (r.ok) {
-            const data = await r.json().catch(() => ({}));
+            const data = await readJsonResponseWithLimit<any>(r, 256 * 1024) ?? {};
             const itemsCount = Array.isArray(data.items) ? data.items.length : 6;
             return {
               configured: true,
@@ -773,7 +773,7 @@ export async function POST(req: NextRequest) {
               })`,
             };
           }
-          lastBody = await r.text().catch(() => '');
+          lastBody = (await readResponseBodyWithLimit(r, 64 * 1024))?.toString('utf8') ?? '';
         }
 
         // 2. If COMPOSIO_BASE_URL is a Composio MCP endpoint (https://connect.composio.dev/mcp), test MCP with x-api-key only
@@ -796,7 +796,7 @@ export async function POST(req: NextRequest) {
               },
             }),
           });
-          const mcpBody = await mcpRes.text().catch(() => '');
+          const mcpBody = (await readResponseBodyWithLimit(mcpRes, 64 * 1024))?.toString('utf8') ?? '';
           if (mcpRes.ok) {
             return {
               configured: true,

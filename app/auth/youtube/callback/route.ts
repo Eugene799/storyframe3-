@@ -1,3 +1,4 @@
+import { readJsonResponseWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { NextRequest } from 'next/server';
 import { db } from '@/src/db/index.ts';
 import { oauthStateNonces, userSettings } from '@/src/db/schema.ts';
@@ -144,7 +145,7 @@ export async function GET(req: NextRequest) {
       }),
       signal: AbortSignal.timeout(15_000),
     });
-    tokenData = await tokenResponse.json().catch(() => ({}));
+    tokenData = (await readJsonResponseWithLimit<Record<string, any>>(tokenResponse, 256 * 1024)) ?? {};
     if (!tokenResponse.ok || !tokenData.access_token) {
       return renderOAuthErrorResponse(
         tokenData.error_description ||

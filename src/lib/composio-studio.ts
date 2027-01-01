@@ -1,3 +1,4 @@
+import { readJsonResponseWithLimit } from './crypto-and-storage.ts';
 import { getServerEnvConfig } from './env-config.ts';
 
 /**
@@ -217,7 +218,7 @@ export async function initiateComposioCreatorConnection(params: {
         redirect_uri: redirectUri,
       }),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {};
     if (res.ok) {
       const redirectUrl = data.redirect_url || data.redirectUrl;
       if (redirectUrl) {
@@ -320,7 +321,7 @@ export async function executeComposioCreatorAction(params: {
       }),
     });
 
-    const data = await res.json().catch(() => ({}));
+    const data = await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {};
     if (res.ok && data?.successful !== false && !data?.error) {
       const liveUrl =
         data.data?.url ||
@@ -378,7 +379,7 @@ export async function executeComposioCreatorAction(params: {
           },
         }),
       });
-      const mcpData = await mcpRes.json().catch(() => ({}));
+      const mcpData = await readJsonResponseWithLimit<any>(mcpRes, 1024 * 1024) ?? {};
       if (mcpRes.ok && !mcpData?.error && mcpData?.result?.isError !== true) {
         const mcpUrlOut = mcpData?.result?.url || mcpData?.result?.data?.url || null;
         return {
