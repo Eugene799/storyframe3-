@@ -339,6 +339,26 @@ test('staggered platforms schedule and the worker dispatches them with the store
   }
 });
 
+test('YouTube resumable upload URLs must use the official HTTPS Google endpoint', () => {
+  assert.equal(
+    autoPublisher.isTrustedYouTubeUploadUrl(
+      'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc'
+    ),
+    true
+  );
+  assert.equal(autoPublisher.isTrustedYouTubeUploadUrl('https://upload.example.com/session/abc'), false);
+  assert.equal(autoPublisher.isTrustedYouTubeUploadUrl('http://www.googleapis.com/upload/youtube/v3/videos'), false);
+  assert.equal(
+    autoPublisher.isTrustedYouTubeUploadUrl('https://www.googleapis.com.evil.example/upload/youtube/v3/videos'),
+    false
+  );
+  assert.equal(
+    autoPublisher.isTrustedYouTubeUploadUrl('https://user@www.googleapis.com/upload/youtube/v3/videos'),
+    false
+  );
+  assert.equal(autoPublisher.isTrustedYouTubeUploadUrl('https://www.googleapis.com/other/path'), false);
+});
+
 test('expired YouTube token refresh persists the new token before direct upload', async () => {
   const restoreEnv = configureTestGoogleOAuth();
 
@@ -383,10 +403,10 @@ test('expired YouTube token refresh persists the new token before direct upload'
     if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
       return new Response(null, {
         status: 200,
-        headers: { location: 'https://upload.example.com/session/abc' },
+        headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc' },
       });
     }
-    if (url === 'https://upload.example.com/session/abc') {
+    if (url === 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc') {
       return new Response(JSON.stringify({ id: 'yt-video-123' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
