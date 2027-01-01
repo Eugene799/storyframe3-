@@ -1,6 +1,7 @@
 FROM node:22-alpine
 RUN apk add --no-cache ffmpeg tini fontconfig ttf-dejavu
 WORKDIR /app
+RUN npm install --no-save --package-lock=false undici@6.29.2
 RUN printf '{"type":"module"}\n' > package.json
 COPY compiler ./compiler-src
 RUN npx --yes esbuild@0.25.12 ./compiler-src/media-compiler.ts --bundle --platform=node --format=esm --target=node22 --outfile=./compiler/media-compiler.mjs \
