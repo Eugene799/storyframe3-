@@ -171,13 +171,26 @@ async function downloadSafeRemoteFile(
     const res = await fetch(rawUrl, {
       headers: { 'User-Agent': 'StoryFrame-MediaCompiler/2.0' },
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'error',
     });
-    if (!res.ok) return false;
-    const contentLength = Number(res.headers.get('content-length') || 0);
-    if (contentLength > MAX_REMOTE_MEDIA_BYTES) return false;
-    const arrBuf = await res.arrayBuffer();
-    if (arrBuf.byteLength === 0 || arrBuf.byteLength > MAX_REMOTE_MEDIA_BYTES) return false;
-    await fs.writeFile(destPath, Buffer.from(arrBuf));
+    if (!res.ok || !res.body) return false;
+    const declaredLength = res.headers.get('content-length');
+    if (declaredLength !== null && Number(declaredLength) > MAX_REMOTE_MEDIA_BYTES) return false;
+    const reader = res.body.getReader();
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_REMOTE_MEDIA_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return false;
+      }
+      chunks.push(Buffer.from(value));
+    }
+    if (totalBytes === 0) return false;
+    await fs.writeFile(destPath, Buffer.concat(chunks, totalBytes));
     return true;
   } catch {
     return false;
