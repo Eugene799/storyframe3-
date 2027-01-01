@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.ts';
 import { ensureDirectorProfileAndSeed } from '@/src/lib/studio-repository.ts';
 import { getDiscoverWorkspaceForUser } from '@/src/lib/discover-repository.ts';
@@ -88,7 +89,11 @@ export async function POST(req: NextRequest) {
     );
 
     const workspace = await getDiscoverWorkspaceForUser(decoded.uid);
-    const body = (await req.json().catch(() => ({}))) as {
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 131072);
+      if (!parsedBody.ok) {
+        return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+      }
+      const body = parsedBody.body as {
       query?: string;
       region?: string;
       language?: string;
