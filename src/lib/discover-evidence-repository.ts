@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { db } from '@/src/db/index.ts';
 import {
   discoverEvidenceCacheRuns,
@@ -210,6 +210,7 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
   now = new Date()
 ): Promise<PublicYouTubeRetentionPurgeResult> {
   const safeActor = actorUid.trim() || 'system:retention_cleanup';
+  const hardRetentionCutoff = new Date(now.getTime() - YOUTUBE_RETENTION_MAX_MS);
   return withEvidenceSessionRls(safeActor, async (tx) => {
     const deletedRefs = await tx
       .delete(discoverEvidenceReferences)
@@ -217,7 +218,10 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
         and(
           eq(discoverEvidenceReferences.provider, 'youtube_data_api'),
           isNull(discoverEvidenceReferences.userUid),
-          lte(discoverEvidenceReferences.retentionPurgeAt, now)
+          or(
+            lte(discoverEvidenceReferences.retentionPurgeAt, now),
+            lte(discoverEvidenceReferences.retrievedAt, hardRetentionCutoff)
+          )
         )
       )
       .returning({ id: discoverEvidenceReferences.id });
@@ -227,7 +231,10 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
       .where(
         and(
           eq(discoverEvidenceCacheRuns.provider, 'youtube_data_api'),
-          lte(discoverEvidenceCacheRuns.retentionPurgeAt, now)
+          or(
+            lte(discoverEvidenceCacheRuns.retentionPurgeAt, now),
+            lte(discoverEvidenceCacheRuns.retrievedAt, hardRetentionCutoff)
+          )
         )
       )
       .returning({ id: discoverEvidenceCacheRuns.id });
@@ -237,7 +244,10 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
       .where(
         and(
           eq(discoverEvidenceObservations.provider, 'youtube_data_api'),
-          lte(discoverEvidenceObservations.retentionPurgeAt, now)
+          or(
+            lte(discoverEvidenceObservations.retentionPurgeAt, now),
+            lte(discoverEvidenceObservations.observedAt, hardRetentionCutoff)
+          )
         )
       )
       .returning({ id: discoverEvidenceObservations.id });
