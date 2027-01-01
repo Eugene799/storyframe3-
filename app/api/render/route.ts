@@ -32,6 +32,7 @@ import {
   encryptOAuthToken,
   downloadAndStoreExternalVideoToR2,
   validateSafeExternalUrl,
+  readResponseBodyWithLimit,
   uploadMediaBufferToR2,
   uploadMediaFileToR2,
   generateSignedMediaUrl,
@@ -154,7 +155,20 @@ export async function POST(req: NextRequest) {
 
     // 1. Live Stripe Webhook Endpoint (POST /api/render with verified stripe-signature header)
     if (stripeSigHeader) {
-      const rawBody = await req.text();
+      // Stripe webhook delivery is unauthenticated until its signature is checked.
+      // Bound the raw body before buffering/parsing it to prevent oversized requests
+      // from exhausting the web process.
+      const webhookBody = await readResponseBodyWithLimit(
+        new Response(req.body, { headers: req.headers }),
+        1024 * 1024
+      );
+      if (!webhookBody) {
+        return NextResponse.json(
+          { error: 'Stripe webhook payload must be between 1 byte and 1 MB.' },
+          { status: 413 }
+        );
+      }
+      const rawBody = webhookBody.toString('utf8');
       const verification = verifyStripeWebhookSignature(
         rawBody,
         stripeSigHeader,
