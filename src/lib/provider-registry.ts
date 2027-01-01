@@ -14,7 +14,7 @@ import {
   validateAndRepairViralMetadata,
   buildDeterministicViralMetadata,
 } from './viral-metadata.ts';
-import { readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import {
   buildVideoGenWorkflowRequest,
   toVideoGenAspectRatio,
@@ -1150,7 +1150,7 @@ async function runQaGateOnRemoteOrDataVisual(params: {
     } else if (params.sourceUrl.startsWith('http')) {
       const safe = validateSafeExternalUrl(params.sourceUrl);
       if (!safe.valid) return reject('input_validation', 'Blocked unsafe external URL.');
-      const res = await fetch(params.sourceUrl, {
+      const res = await fetchSafeExternalUrl(params.sourceUrl, {
         headers: { 'User-Agent': 'StoryFrame-VisualQAGate/1.0' },
         signal: AbortSignal.timeout(8000),
         redirect: 'error',
