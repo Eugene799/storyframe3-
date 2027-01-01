@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { toApiErrorResponse, verifyBearerToken } from '@/src/lib/firebase-admin.ts';
 import {
   ReviewWorkflowError,
@@ -53,7 +54,11 @@ export async function POST(req: NextRequest) {
   return withRouteObservability(req, 'api.reviews.action', async ({ setScope }) => {
     try {
       const decoded = await verifyBearerToken(req.headers.get('authorization'));
-      const body = await req.json();
+      const parsedBody = await readJsonRequestBodyWithLimit(req, 262144);
+      if (!parsedBody.ok) {
+        return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+      }
+      const body = parsedBody.body;
       const projectId = Number(body.projectId || 0);
       setScope({ userUid: decoded.uid, projectId: projectId || null });
       const action = String(body.action || '').trim().toLowerCase();
