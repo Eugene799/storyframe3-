@@ -27,7 +27,8 @@ import {
   generateSceneVideoClip,
   generateVoiceoverNarration,
 } from '@/src/lib/provider-registry.ts';
-import { persistSceneImageToR2 } from '@/src/lib/crypto-and-storage.ts';
+import { persistSceneImageToR2   readJsonRequestBodyWithLimit,
+} from '@/src/lib/crypto-and-storage.ts';
 import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
 import { normalizeSceneAudioControl } from '@/src/lib/production-presets.ts';
 
@@ -56,7 +57,11 @@ export async function GET(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 5242880);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const action = body.action || 'update_scene';
 
     if (action === 'reorder_scenes') {
