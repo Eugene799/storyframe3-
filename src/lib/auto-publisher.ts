@@ -410,7 +410,7 @@ async function tryDirectYouTubeOAuthUpload(
   // Resolve real compiled MP4 buffer from R2 / local vault (or safe video URL)
   let videoBuffer: Buffer | null = null;
   if (input.r2_object_key) {
-    const stored = await readObjectFromR2OrLocalVault(input.r2_object_key);
+    const stored = await readObjectFromR2OrLocalVault(input.r2_object_key, 512 * 1024 * 1024);
     if (stored) videoBuffer = stored.buffer;
   }
   if (!videoBuffer && input.video_url.startsWith('http')) {
