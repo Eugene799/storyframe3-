@@ -13,6 +13,7 @@ import { projects, scenes, renderJobs } from '@/src/db/schema.ts';
 import { desc, eq } from 'drizzle-orm';
 import {
   generateSignedMediaUrl,
+  readResponseBodyWithLimit,
   validateSafeExternalUrl,
 } from '@/src/lib/crypto-and-storage.ts';
 import {
@@ -72,12 +73,12 @@ async function fetchMediaBuffer(urlOrPath: string | null | undefined): Promise<B
     const safe = validateSafeExternalUrl(urlOrPath);
     if (!safe.valid) return null;
     try {
-      const res = await fetch(urlOrPath, { signal: AbortSignal.timeout(15000) });
+      const res = await fetch(urlOrPath, {
+        signal: AbortSignal.timeout(15000),
+        redirect: 'error',
+      });
       if (!res.ok) return null;
-      const arr = await res.arrayBuffer();
-      if (arr.byteLength > 0 && arr.byteLength <= 120 * 1024 * 1024) {
-        return Buffer.from(arr);
-      }
+      return await readResponseBodyWithLimit(res, 120 * 1024 * 1024);
     } catch {
       return null;
     }
