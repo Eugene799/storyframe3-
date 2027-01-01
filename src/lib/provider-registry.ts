@@ -991,7 +991,8 @@ export function buildCloudflareVisionQaRequest(
     image: params.dataUri,
     question,
     reasoning: false,
-    max_tokens: options.strictFormat ? 256 : 192,
+    // Leave room for a complete structured verdict; truncated JSON cannot pass QA.
+    max_tokens: 512,
   };
 }
 
@@ -1325,8 +1326,9 @@ async function tryLeonardoImageCandidate(params: {
   }
 
   let failureReason = 'Leonardo generation produced no usable image URL.';
-  for (let attempt = 0; attempt < 6; attempt++) {
-    await new Promise((r) => setTimeout(r, 1800));
+  // Leonardo jobs are asynchronous; allow roughly 30 seconds for completion.
+  for (let attempt = 0; attempt < 15; attempt++) {
+    await new Promise((r) => setTimeout(r, 2000));
     const pollRes = await fetch(
       `https://cloud.leonardo.ai/api/rest/v1/generations/${encodeURIComponent(generationId)}`,
       {
