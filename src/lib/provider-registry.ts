@@ -1041,7 +1041,24 @@ async function checkImageWithVisionModel(params: {
       if (!response.ok) {
         return { ok: false, status: response.status, answer: '', detail: await safeProviderErrorDetail(response) };
       }
-      return { ok: true, status: response.status, answer: extractCloudflareVisionQaAnswer(await response.json().catch(() => null)) };
+      const payload: unknown = await response.json().catch(() => null);
+      const answer = extractCloudflareVisionQaAnswer(payload);
+      const envelope = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null;
+      const result = envelope?.result && typeof envelope.result === 'object'
+        ? envelope.result as Record<string, unknown>
+        : null;
+      const rawAnswer = result?.answer ?? result?.description ?? result?.response;
+      logImageProviderDiagnostic('vision_response_received', {
+        strictFormat,
+        httpStatus: response.status,
+        contentType: response.headers.get('content-type') || 'unknown',
+        envelopeKeys: envelope ? Object.keys(envelope).slice(0, 12) : [],
+        resultKeys: result ? Object.keys(result).slice(0, 12) : [],
+        answerType: rawAnswer === null ? 'null' : Array.isArray(rawAnswer) ? 'array' : typeof rawAnswer,
+        answerLength: answer.length,
+        finishReason: typeof result?.finish_reason === 'string' ? result.finish_reason.slice(0, 40) : undefined,
+      });
+      return { ok: true, status: response.status, answer };
     };
 
     const first = await invokeVision(false);
