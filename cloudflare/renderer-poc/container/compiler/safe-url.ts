@@ -101,7 +101,7 @@ export function validateSafeExternalUrl(rawUrl: string) {
     if (parsed.username || parsed.password || parsed.port) {
       return { valid: false, reason: 'Embedded credentials and custom ports are not permitted.' };
     }
-    const hostname = parsed.hostname.toLowerCase().replace(/^\\[|\\]$/g, '').replace(/\\.$/, '');
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
     if (
       hostname === 'localhost' || hostname.endsWith('.localhost') ||
       hostname.endsWith('.local') || hostname.endsWith('.internal') ||
