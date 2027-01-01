@@ -145,7 +145,7 @@ The workflows under [`.github/workflows/`](.github/workflows/) include:
 - **Full test suite** — tests, typecheck, production build, standalone startup/migration checks, browser tests, and FFmpeg coverage across supported versions.
 - **Cloudflare renderer deployment** — manually dispatched, requires the `main` branch and an explicit `DEPLOY` confirmation, runs renderer tests, and deploys the Worker/container using the `CLOUDFLARE_WORKER_API_TOKEN` repository secret.
 - **Cloudflare renderer live smoke test** — exercises the separately deployed renderer using configured GitHub Actions secrets.
-- **Cloudflare Workers AI image smoke test** — a separate integration check for the Workers AI image path.
+- **Cloudflare Workers AI image smoke test** — manually triggered image-generation checks in `.github/workflows/cloudflare-workers-ai-image-smoke.yml`.
 
 Review each workflow's inputs and required secrets before running it. A workflow being present does not mean it has run successfully in the current environment.
 
