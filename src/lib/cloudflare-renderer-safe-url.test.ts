@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  readResponseBodyWithLimit,
+  validateSafeExternalUrl,
+} from '../../cloudflare/renderer-poc/container/compiler/safe-url.ts';
+
+test('Cloudflare renderer URL validation blocks private IPv4, IPv6, metadata, and local hosts', () => {
+  const blocked = [
+    'http://127.0.0.1/',
+    'http://10.0.0.1/',
+    'http://172.16.0.1/',
+    'http://192.168.1.1/',
+    'http://169.254.169.254/',
+    'http://localhost./',
+    'http://service.localhost/',
+    'http://[::1]/',
+    'http://[fc00::1]/',
+    'http://[fe80::1]/',
+    'http://[::ffff:127.0.0.1]/',
+    'http://[2001:db8::1]/',
+  ];
+
+  for (const url of blocked) {
+    assert.equal(validateSafeExternalUrl(url).valid, false, url);
+  }
+  assert.equal(validateSafeExternalUrl('https://example.com/media.mp4').valid, true);
+});
+
+test('Cloudflare renderer bounded response reader rejects oversized streamed media', async () => {
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('abc'));
+      controller.enqueue(new TextEncoder().encode('de'));
+      controller.close();
+    },
+  }));
+  assert.equal(await readResponseBodyWithLimit(response, 4), null);
+  const small = await readResponseBodyWithLimit(new Response('safe'), 8);
+  assert.equal(small?.toString('utf8'), 'safe');
+});
