@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isIP } from 'node:net';
 import { lookup as dnsLookup } from 'node:dns';
-import { Agent, fetch as undiciFetch } from 'undici';
+import { Agent } from 'undici';
 import {
   r2Storage,
   CloudflareR2StorageAdapter,
@@ -264,11 +264,11 @@ export async function fetchSafeExternalUrl(
   if (init.redirect === 'follow') {
     throw new Error('Automatic redirects are not permitted for safe external fetches.');
   }
-  return undiciFetch(url, {
+  return globalThis.fetch(url, {
     ...init,
     redirect: init.redirect ?? 'error',
     dispatcher: safeExternalDispatcher,
-  } as RequestInit & { dispatcher: Agent }) as Promise<Response>;
+  } as RequestInit & { dispatcher: Agent });
 }
 
 export function validateSafeExternalUrl(rawUrl: string): { valid: boolean; reason?: string } {
