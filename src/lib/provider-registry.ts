@@ -839,6 +839,24 @@ function logImageProviderDiagnostic(event: string, details: Record<string, unkno
   }));
 }
 
+function summarizeCloudflareEnvelopeMessages(value: unknown): Array<{ code?: number | string; message: string }> {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 3).flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const record = item as Record<string, unknown>;
+    const rawMessage = typeof record.message === 'string' ? record.message : '';
+    const message = rawMessage
+      .replace(/Bearer\\s+[^\\s"']+/gi, 'Bearer [redacted]')
+      .replace(/(?:api[_ -]?key|token|secret)\\s*[:=]\\s*[^,\\s"']+/gi, '[credential redacted]')
+      .replace(/https?:\\/\\/[^\\s"']+/gi, '[url]')
+      .slice(0, 160);
+    const code = typeof record.code === 'number' || typeof record.code === 'string'
+      ? record.code
+      : undefined;
+    return [{ ...(code !== undefined ? { code } : {}), message }];
+  });
+}
+
 async function safeProviderErrorDetail(res: Response): Promise<string> {
   return (await res.text().catch(() => ''))
     .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
@@ -1045,16 +1063,25 @@ async function checkImageWithVisionModel(params: {
       const payload: unknown = await response.json().catch(() => null);
       const answer = extractCloudflareVisionQaAnswer(payload);
       const envelope = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null;
-      const result = envelope?.result && typeof envelope.result === 'object'
-        ? envelope.result as Record<string, unknown>
+      const resultValue = envelope?.result;
+      const result = resultValue && typeof resultValue === 'object' && !Array.isArray(resultValue)
+        ? resultValue as Record<string, unknown>
         : null;
       const rawAnswer = result?.answer ?? result?.description ?? result?.response;
+      const errors = summarizeCloudflareEnvelopeMessages(envelope?.errors);
+      const messages = summarizeCloudflareEnvelopeMessages(envelope?.messages);
       logImageProviderDiagnostic('vision_response_received', {
         strictFormat,
         httpStatus: response.status,
         contentType: response.headers.get('content-type') || 'unknown',
+        success: typeof envelope?.success === 'boolean' ? envelope.success : 'unknown',
         envelopeKeys: envelope ? Object.keys(envelope).slice(0, 12) : [],
+        resultType: resultValue === null ? 'null' : Array.isArray(resultValue) ? 'array' : typeof resultValue,
         resultKeys: result ? Object.keys(result).slice(0, 12) : [],
+        errorCount: Array.isArray(envelope?.errors) ? envelope.errors.length : 0,
+        errors,
+        messageCount: Array.isArray(envelope?.messages) ? envelope.messages.length : 0,
+        messages,
         answerType: rawAnswer === null ? 'null' : Array.isArray(rawAnswer) ? 'array' : typeof rawAnswer,
         answerLength: answer.length,
         finishReason: typeof result?.finish_reason === 'string' ? result.finish_reason.slice(0, 40) : undefined,
