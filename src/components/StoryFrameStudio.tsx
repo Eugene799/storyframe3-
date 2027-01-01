@@ -6319,6 +6319,13 @@ export default function StoryFrameStudio() {
                                   (p) => p.planId === plan.id
                                 );
                                 if (!syncedItem) return null;
+                                if (syncedItem.status !== 'synced_live') {
+                                  return (
+                                    <div className="text-[10px] text-amber-300 pt-1 border-t border-slate-800/80">
+                                      Local pricing catalog · Stripe IDs not verified
+                                    </div>
+                                  );
+                                }
                                 return (
                                   <div className="text-[10px] font-mono text-sky-300 pt-1 border-t border-slate-800/80 flex items-center justify-between gap-1">
                                     <span className="truncate" title={syncedItem.stripeProductId}>
