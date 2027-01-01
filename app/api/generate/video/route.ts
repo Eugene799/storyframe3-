@@ -18,8 +18,7 @@ import {
   executeVideoGenScriptToVideo,
   pollVideoGenWorkflowRun,
 } from '@/src/lib/provider-registry.ts';
-import { downloadAndStoreExternalVideoToR2   readJsonRequestBodyWithLimit,
-} from '@/src/lib/crypto-and-storage.ts';
+import { downloadAndStoreExternalVideoToR2, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
 
