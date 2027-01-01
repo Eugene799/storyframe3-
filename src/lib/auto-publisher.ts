@@ -35,6 +35,22 @@ import {
   qualityGateErrorMessage,
 } from './production-quality-gate.ts';
 
+export function isTrustedYouTubeUploadUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    return (
+      url.protocol === 'https:' &&
+      url.hostname === 'www.googleapis.com' &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      url.pathname === '/upload/youtube/v3/videos'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export interface PlatformAdapterPublishInput {
   user_uid: string;
   project_id: number;
@@ -469,8 +485,17 @@ async function tryDirectYouTubeOAuthUpload(
         error: msg,
       };
     }
+    if (!isTrustedYouTubeUploadUrl(uploadLocation)) {
+      return {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: input.ai_disclosure,
+        error: 'YouTube returned an untrusted upload destination; the video upload was aborted.',
+      };
+    }
 
-    // Step 2: Upload real MP4 binary bytes
+    // Step 2: Upload real MP4 binary bytes only to Google's official upload endpoint.
     const putRes = await fetch(uploadLocation, {
       method: 'PUT',
       headers: {
