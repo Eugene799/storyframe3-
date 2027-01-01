@@ -15,6 +15,7 @@ import {
   deleteObjectFromR2AndLocalVault,
   uploadMediaBufferToR2,
   readResponseBodyWithLimit,
+  readJsonRequestBodyWithLimit,
   clampSignedUrlTtl,
   inferMimeTypeFromKey,
   normalizeAndValidateObjectKey,
@@ -191,7 +192,11 @@ export async function PUT(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 262144);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const rawKey = String(body.objectKey || `vault/${decoded.uid}/asset_${Date.now()}.mp4`).trim();
     const operation = body.operation === 'put' ? 'put' : 'get';
 
