@@ -745,6 +745,104 @@ test('provider task output asset uniqueness prevents duplicate concurrent persis
   assert.equal(rows.length, 1);
 });
 
+
+test('successful provider task polls reuse the persisted asset and do not poll the provider again', async () => {
+  const [scene] = await db
+    .insert(schema.scenes)
+    .values({
+      projectId,
+      sceneNumber: 1,
+      title: 'Persisted provider output scene',
+      narrationText: 'Persisted output narration.',
+      visualDescription: 'A finished video scene.',
+      imagePrompt: 'A finished scene.',
+      videoPrompt: 'A finished video scene.',
+      durationSec: 6,
+    })
+    .returning();
+  const videoGenTaskId = 'vg_persisted_' + testCounter;
+  const everypixelTaskId = 'ep_persisted_' + testCounter;
+  const [videoGenTask, everypixelTask] = await db
+    .insert(schema.providerTasks)
+    .values([
+      {
+        userUid,
+        providerName: 'videogen',
+        externalTaskId: videoGenTaskId,
+        projectId,
+        sceneId: scene.id,
+        status: 'completed',
+      },
+      {
+        userUid,
+        providerName: 'everypixel_video',
+        externalTaskId: everypixelTaskId,
+        projectId,
+        sceneId: scene.id,
+        status: 'completed',
+      },
+    ])
+    .returning();
+  const videoGenKey = 'vault/' + userUid + '/videos/videogen_task_' + videoGenTask.id + '.mp4';
+  const everypixelKey = 'vault/' + userUid + '/videos/everypixel_task_' + everypixelTask.id + '.mp4';
+  await db.insert(schema.assets).values([
+    {
+      userUid,
+      projectId,
+      sceneId: scene.id,
+      title: 'VideoGen AI Video',
+      assetType: 'video',
+      storageProvider: 'local_signed',
+      objectKey: videoGenKey,
+      mediaUrl: 'https://expired.example/videogen.mp4',
+      mimeType: 'video/mp4',
+      providerName: 'videogen',
+    },
+    {
+      userUid,
+      projectId,
+      sceneId: scene.id,
+      title: 'Everypixel AI Video Clip',
+      assetType: 'video',
+      storageProvider: 'local_signed',
+      objectKey: everypixelKey,
+      mediaUrl: 'https://expired.example/everypixel.mp4',
+      mimeType: 'video/mp4',
+      providerName: 'everypixel_video',
+    },
+  ]);
+
+  const previousFetch = globalThis.fetch;
+  let providerFetchCalls = 0;
+  globalThis.fetch = async () => {
+    providerFetchCalls += 1;
+    throw new Error('Provider polling should be skipped when the output asset already exists.');
+  };
+  try {
+    const videoGenResponse = await generateVideoRoute.GET(
+      request('/api/generate/video?videoGenRunId=' + videoGenTaskId, { token })
+    );
+    assert.equal(videoGenResponse.status, 200);
+    const videoGenBody = await videoGenResponse.json() as { status?: string; downloadUrl?: string };
+    assert.equal(videoGenBody.status, 'succeeded');
+    assert.match(videoGenBody.downloadUrl || '', /^\/api\/storage\/signed\?/);
+
+    const everypixelResponse = await generateVideoRoute.GET(
+      request('/api/generate/video?taskId=' + everypixelTaskId, { token })
+    );
+    assert.equal(everypixelResponse.status, 200);
+    const everypixelBody = await everypixelResponse.json() as { status?: string; videoUrl?: string };
+    assert.equal(everypixelBody.status, 'succeeded');
+    assert.match(everypixelBody.videoUrl || '', /^\/api\/storage\/signed\?/);
+    assert.equal(providerFetchCalls, 0);
+
+    const [updatedScene] = await db.select().from(schema.scenes).where(eq(schema.scenes.id, scene.id)).limit(1);
+    assert.equal(updatedScene.videoClipUrl, everypixelBody.videoUrl);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test('queued provider tasks remain pending when a fallback video URL is returned', () => {
   assert.equal(providerTaskStatus.getInitialProviderTaskStatus('videogen_queued', 'https://fallback.example/video.mp4'), 'pending');
   assert.equal(providerTaskStatus.getInitialProviderTaskStatus('everypixel_queued', 'https://fallback.example/video.mp4'), 'pending');

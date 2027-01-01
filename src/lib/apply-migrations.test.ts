@@ -199,6 +199,28 @@ CREATE TABLE provider_tasks (
 });
 
 
+
+test('apply-migrations removes duplicate deterministic provider task assets before creating the unique index', async () => {
+  await withMigrationDatabase(LEGACY_TABLES_SQL, async ({ pglite, env }) => {
+    await pglite.exec(
+      "INSERT INTO profiles(uid) VALUES ('asset-dedupe-user'); " +
+      "INSERT INTO assets (user_uid, title, asset_type, object_key, media_url, provider_name) VALUES " +
+      "('asset-dedupe-user', 'VideoGen duplicate A', 'video', 'vault/asset-dedupe-user/videos/videogen_task_7.mp4', 'https://old.example/a.mp4', 'videogen'), " +
+      "('asset-dedupe-user', 'VideoGen duplicate B', 'video', 'vault/asset-dedupe-user/videos/videogen_task_7.mp4', 'https://old.example/b.mp4', 'videogen');"
+    );
+    const result = await runMigrationScript(env);
+    assert.equal(result.code, 0, result.stderr || result.stdout);
+    const duplicates = await pglite.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM assets WHERE user_uid = 'asset-dedupe-user' AND provider_name = 'videogen' AND object_key = 'vault/asset-dedupe-user/videos/videogen_task_7.mp4'"
+    );
+    assert.equal(duplicates.rows[0]?.count, 1);
+    const index = await pglite.query<{ index_name: string | null }>(
+      "SELECT to_regclass('public.uq_assets_provider_task_output')::text AS index_name"
+    );
+    assert.equal(index.rows[0]?.index_name, 'uq_assets_provider_task_output');
+  });
+});
+
 test('apply-migrations skips DDL gracefully when allowReadOnlyRole is true and role lacks CREATE', async () => {
   await withMigrationDatabase(
     'REVOKE CREATE ON SCHEMA public FROM PUBLIC;',
