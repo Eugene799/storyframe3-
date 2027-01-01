@@ -1637,7 +1637,7 @@ test('E2E B. Narrative fiction stays AI-only with one locked style, safe portrai
 
 
 test('AI image QA safety: portrait generation dimensions and vision verdicts fail closed', () => {
-  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 768, height: 1024 });
+  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 576, height: 1024 });
   assert.equal(getSafeAiImageDimensions('9:16').height, 1024);
   assert.deepEqual(getSafeAiImageDimensions('4:5'), { width: 768, height: 960 });
   assert.deepEqual(getSafeAiImageDimensions('16:9'), { width: 1024, height: 576 });
