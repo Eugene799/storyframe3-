@@ -3402,10 +3402,55 @@ export async function queueProductionPipeline(
   });
 }
 
+async function waitForBackgroundWorkerCompletion(
+  projectId: number,
+  timeoutMs = 30 * 60 * 1000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const jobs = await loadProjectJobs(projectId);
+    const failed = jobs.find((job) => job.status === 'failed');
+    if (failed) {
+      throw new PipelineStageExecutionError(
+        failed.stage as PipelineStageName,
+        projectId,
+        failed.errorInfo || `Background worker failed stage "${failed.stage}".`
+      );
+    }
+    const cancelled = jobs.find((job) => job.status === 'cancelled');
+    if (cancelled) {
+      throw new PipelineCancelledError(
+        `Background worker cancelled stage "${cancelled.stage}".`
+      );
+    }
+    if (jobs.length === PIPELINE_STAGE_COUNT && jobs.every((job) => job.status === 'completed')) {
+      return;
+    }
+    if (!jobs.some((job) => job.status === 'queued' || job.status === 'running')) {
+      throw new PipelineControlError(
+        `Background worker stopped before completing project ${projectId}.`,
+        409
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new PipelineBusyError(
+    `Background worker did not finish project ${projectId} within ${Math.round(timeoutMs / 60000)} minutes.`
+  );
+}
+
 export async function executeMultiAgentProductionPipeline(
-  input: ProductionRunInput
+  input: ProductionRunInput,
+  options: { executionMode?: 'inline' | 'background_worker' } = {}
 ): Promise<ProductionPipelineResult> {
   const queued = await queueProductionPipeline(input);
+  if (options.executionMode === 'background_worker') {
+    // Render runs a durable background worker alongside the web process. In that
+    // deployment mode the request must observe the worker's persisted results,
+    // not compete with it to claim the same queued stage.
+    await waitForBackgroundWorkerCompletion(queued.project.id);
+    return buildPipelineResult(queued.project.id, input.userUid);
+  }
   for (let step = 0; step < PIPELINE_STAGE_COUNT; step += 1) {
     const result = await drainNextProductionStage({
       projectId: queued.project.id,
