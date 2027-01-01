@@ -18,7 +18,8 @@ import {
   executeVideoGenScriptToVideo,
   pollVideoGenWorkflowRun,
 } from '@/src/lib/provider-registry.ts';
-import { downloadAndStoreExternalVideoToR2 } from '@/src/lib/crypto-and-storage.ts';
+import { downloadAndStoreExternalVideoToR2   readJsonRequestBodyWithLimit,
+} from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
 
@@ -153,7 +154,11 @@ export async function POST(req: NextRequest) {
       decoded.name
     );
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 1048576);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const action = String(body.action || body.mode || 'generate_scene_clip');
     const sceneId = body.sceneId ? Number(body.sceneId) : null;
     const projectId = body.projectId ? Number(body.projectId) : null;
