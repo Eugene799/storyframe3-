@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import {
   verifyBearerToken,
   toApiErrorResponse,
@@ -33,7 +34,11 @@ export async function POST(req: NextRequest) {
       label: 'auto-publisher',
     });
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 262144);
+      if (!parsedBody.ok) {
+        return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+      }
+      const body = parsedBody.body;
     const action = String(body.action || 'generate_metadata');
 
     if (action === 'dispatch_due_jobs') {
