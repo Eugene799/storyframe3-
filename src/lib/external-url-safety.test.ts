@@ -13,6 +13,7 @@ test('external URL validation rejects private, loopback, link-local, and special
     'http://192.168.1.10/',
     'http://169.254.169.254/',
     'http://100.64.0.1/',
+    'http://198.51.100.12/',
     'http://localhost./',
     'http://service.localhost/',
     'http://[::1]/',
