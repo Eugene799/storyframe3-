@@ -351,6 +351,28 @@ export const publishingJobs = pgTable('publishing_jobs', {
   index('idx_publishing_jobs_status_scheduled').on(table.status, table.scheduledAt),
 ]);
 
+// Durable claim ledger for immediate external publishing submissions.
+export const publishSubmissionClaims = pgTable('publish_submission_claims', {
+  id: serial('id').primaryKey(),
+  userUid: text('user_uid')
+    .references(() => profiles.uid, { onDelete: 'cascade' })
+    .notNull(),
+  projectId: integer('project_id')
+    .references(() => projects.id, { onDelete: 'cascade' })
+    .notNull(),
+  platform: text('platform').notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  status: text('status').default('submitting').notNull(), // submitting | published | scheduled | blocked_oauth | failed | uncertain
+  postId: text('post_id'),
+  publishedUrl: text('published_url'),
+  errorMessage: text('error_message'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('uq_publish_submission_claims_user_key').on(table.userUid, table.idempotencyKey),
+  index('idx_publish_submission_claims_status_created').on(table.status, table.createdAt),
+]);
+
 // 14. stripe_webhook_events (Idempotency ledger so retried Stripe webhooks never double-credit)
 export const stripeWebhookEvents = pgTable('stripe_webhook_events', {
   id: serial('id').primaryKey(),

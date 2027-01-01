@@ -241,6 +241,23 @@ CREATE TABLE publishing_jobs (
   created_at timestamp DEFAULT now() NOT NULL
 );
 
+CREATE TABLE publish_submission_claims (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  project_id integer NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  platform text NOT NULL,
+  idempotency_key text NOT NULL,
+  status text DEFAULT 'submitting' NOT NULL,
+  post_id text,
+  published_url text,
+  error_message text,
+  created_at timestamp DEFAULT now() NOT NULL,
+  updated_at timestamp DEFAULT now() NOT NULL,
+  CONSTRAINT uq_publish_submission_claims_user_key UNIQUE (user_uid, idempotency_key)
+);
+CREATE INDEX idx_publish_submission_claims_status_created
+  ON publish_submission_claims (status, created_at);
+
 CREATE TABLE credit_transactions (
   id serial PRIMARY KEY,
   user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
@@ -573,6 +590,7 @@ const TABLE_NAMES = [
   'studio_brand_kits',
   'stripe_webhook_events',
   'credit_transactions',
+  'publish_submission_claims',
   'publishing_jobs',
   'render_jobs',
   'provider_usage',

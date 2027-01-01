@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { and, desc, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { projects, publishingJobs, userSettings, renderJobs } from '../db/schema.ts';
+import { projects, publishingJobs, publishSubmissionClaims, userSettings, renderJobs } from '../db/schema.ts';
 import { getServerEnvConfig } from './env-config.ts';
 import {
   decryptOAuthToken,
@@ -147,35 +148,16 @@ export function calculateStaggeredPlatformDelays(
 }
 
 /**
- * Durable PostgreSQL idempotency check (`idempotency_key` in `publishing_jobs`)
- * so server restarts or retried requests never double-post to external social platforms.
+ * A full SHA-256 title digest avoids collisions caused by truncating the title
+ * to its first four bytes. The database claim is scoped to the owner as well.
  */
-async function findExistingPublishedIdempotencyRecord(
-  userUid: string,
-  idempotencyKey: string
-): Promise<PlatformAdapterPublishOutput | null> {
-  const existingRows = await db
-    .select()
-    .from(publishingJobs)
-    .where(
-      and(
-        eq(publishingJobs.userUid, userUid),
-        eq(publishingJobs.idempotencyKey, idempotencyKey),
-        inArray(publishingJobs.status, ['published', 'scheduled'])
-      )
-    )
-    .limit(1);
-
-  const row = existingRows[0];
-  if (!row) return null;
-
-  const meta = (row.tagsJson || {}) as { post_id?: string; ai_label_applied?: boolean };
-  return {
-    post_id: meta.post_id || `job_${row.id}`,
-    url: row.publishedUrl || '',
-    status: row.status === 'scheduled' ? 'scheduled_staggered' : 'published',
-    ai_label_applied: Boolean(meta.ai_label_applied ?? true),
-  };
+export function createImmediatePublishIdempotencyKey(
+  projectId: number,
+  platform: ViralPlatformId,
+  title: string
+): string {
+  const titleDigest = createHash('sha256').update(title, 'utf8').digest('hex');
+  return `sf_immediate_p${projectId}_${platform}_t${titleDigest}`;
 }
 
 function normalizePrivacyStatus(raw: unknown): 'public' | 'unlisted' | 'private' {
@@ -561,48 +543,143 @@ async function tryDirectYouTubeOAuthUpload(
 }
 
 /**
- * Executes a platform adapter publish call with durable PostgreSQL idempotency protection
- * and up to 3 attempts on transient errors (never retrying OAuth-blocked errors).
+ * Acquires a unique durable claim before calling an external platform. A crash
+ * or thrown transport error is recorded as uncertain and is never auto-replayed:
+ * the provider may have accepted the request before the connection failed.
  */
-async function executeAdapterWithRetryAndIdempotency(
+export async function executeAdapterWithRetryAndIdempotency(
   adapter: PlatformAdapter,
   input: PlatformAdapterPublishInput,
   maxAttempts = 3
 ): Promise<{ output: PlatformAdapterPublishOutput; attempts: number }> {
-  const existing = await findExistingPublishedIdempotencyRecord(
-    input.user_uid,
-    input.idempotency_key
-  );
-  if (existing) {
-    return { output: existing, attempts: 1 };
+  const [claim] = await db
+    .insert(publishSubmissionClaims)
+    .values({
+      userUid: input.user_uid,
+      projectId: input.project_id,
+      platform: adapter.platform,
+      idempotencyKey: input.idempotency_key,
+      status: 'submitting',
+    })
+    .onConflictDoNothing({
+      target: [publishSubmissionClaims.userUid, publishSubmissionClaims.idempotencyKey],
+    })
+    .returning();
+
+  if (!claim) {
+    const [existing] = await db
+      .select()
+      .from(publishSubmissionClaims)
+      .where(
+        and(
+          eq(publishSubmissionClaims.userUid, input.user_uid),
+          eq(publishSubmissionClaims.idempotencyKey, input.idempotency_key)
+        )
+      )
+      .limit(1);
+    if (existing?.status === 'published' || existing?.status === 'scheduled') {
+      return {
+        output: {
+          post_id: existing.postId || `claim_${existing.id}`,
+          url: existing.publishedUrl || '',
+          status: existing.status === 'scheduled' ? 'scheduled_staggered' : 'published',
+          ai_label_applied: input.ai_disclosure,
+        },
+        attempts: 0,
+      };
+    }
+    if (existing?.status === 'blocked_oauth') {
+      return {
+        output: {
+          post_id: '',
+          url: '',
+          status: 'blocked_oauth',
+          ai_label_applied: input.ai_disclosure,
+          error: existing.errorMessage || 'Platform authorization is required.',
+          retryable: false,
+        },
+        attempts: 0,
+      };
+    }
+    return {
+      output: {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: input.ai_disclosure,
+        error: existing?.status === 'failed'
+          ? existing.errorMessage || 'This submission previously failed; use the scheduled retry workflow.'
+          : 'A submission with this key is already in progress or has an uncertain outcome. Reconcile the platform post before retrying.',
+        retryable: false,
+      },
+      attempts: 0,
+    };
   }
 
+  const finishClaim = async (
+    status: 'published' | 'scheduled' | 'blocked_oauth' | 'failed' | 'uncertain',
+    output: PlatformAdapterPublishOutput
+  ) => {
+    await db
+      .update(publishSubmissionClaims)
+      .set({
+        status,
+        postId: output.post_id || null,
+        publishedUrl: output.url || null,
+        errorMessage: output.error || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(publishSubmissionClaims.id, claim.id));
+  };
+
   let lastOutput: PlatformAdapterPublishOutput | null = null;
-  let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let output: PlatformAdapterPublishOutput;
     try {
-      const output = await adapter.publish(input);
-      if (output.status === 'published' || output.status === 'scheduled_staggered') {
-        return { output, attempts: attempt };
-      }
-      if (output.status === 'blocked_oauth') {
-        return { output, attempts: attempt };
-      }
-      if (output.status === 'failed' && !isRetryablePublishFailure(output)) {
-        return { output, attempts: attempt };
-      }
-      lastOutput = output;
+      output = await adapter.publish(input);
     } catch (err) {
-      lastError = err;
+      const message = err instanceof Error ? err.message : 'External platform request failed unexpectedly.';
+      const uncertainOutput: PlatformAdapterPublishOutput = {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: input.ai_disclosure,
+        error: `Publish outcome is uncertain; automatic retry suppressed: ${message}`,
+        retryable: false,
+      };
+      await finishClaim('uncertain', uncertainOutput);
+      return { output: uncertainOutput, attempts: attempt };
     }
+
+    if (output.status === 'published' || output.status === 'scheduled_staggered') {
+      await finishClaim(output.status === 'published' ? 'published' : 'scheduled', output);
+      return { output, attempts: attempt };
+    }
+    if (output.status === 'blocked_oauth') {
+      await finishClaim('blocked_oauth', output);
+      return { output, attempts: attempt };
+    }
+    if (!isRetryablePublishFailure(output)) {
+      await finishClaim('failed', output);
+      return { output, attempts: attempt };
+    }
+    lastOutput = output;
   }
 
   if (lastOutput) {
+    await finishClaim('failed', lastOutput);
     return { output: lastOutput, attempts: maxAttempts };
   }
-  throw lastError instanceof Error
-    ? lastError
-    : new Error(`Adapter ${adapter.platform} failed after ${maxAttempts} attempts`);
+  const fallback: PlatformAdapterPublishOutput = {
+    post_id: '',
+    url: '',
+    status: 'failed',
+    ai_label_applied: input.ai_disclosure,
+    error: 'Publish failed without a provider result.',
+    retryable: false,
+  };
+  await finishClaim('uncertain', fallback);
+  return { output: fallback, attempts: maxAttempts };
 }
 
 function mapComposioResultToPublishOutput(
@@ -1019,7 +1096,7 @@ export async function executeAutoPublishPipeline(params: {
 
       const delayMin = staggerMap[platformId] ?? 0;
       const scheduledTimestamp = new Date(Date.now() + delayMin * 60000);
-      const idempotencyKey = `sf_idem_u${params.userUid.slice(0, 8)}_p${params.projectId}_${platformId}_${Buffer.from(platformMeta.title).toString('hex').slice(0, 8)}`;
+      const idempotencyKey = createImmediatePublishIdempotencyKey(params.projectId, platformId, platformMeta.title);
 
       // Stagger later platforms instead of posting everything at once.
       if (delayMin > 0) {
@@ -1086,9 +1163,13 @@ export async function executeAutoPublishPipeline(params: {
       scheduled_delay_min: staggerMap[platformId] ?? 0,
       title_pattern_used: winningPattern,
       ai_label_applied: aiDisclosureEnabled,
-      idempotency_key: `${jobId}:${platformId}`,
-      attempts: 3,
-      error: res.reason instanceof Error ? res.reason.message : 'Platform upload failed after 3 retries',
+      idempotency_key: createImmediatePublishIdempotencyKey(
+        params.projectId,
+        platformId,
+        metadata.platforms.find((item) => item.platform === platformId)?.title || metadata.titles.primary
+      ),
+      attempts: 0,
+      error: res.reason instanceof Error ? res.reason.message : 'Platform submission failed before a result was recorded.',
     };
   });
 

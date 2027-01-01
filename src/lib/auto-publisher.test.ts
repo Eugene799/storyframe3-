@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { eq } from 'drizzle-orm';
 import { startPostgresTestHarness, type PostgresTestHarness } from './postgres-test-harness.ts';
 import type { PlatformAdapterPublishInput } from './auto-publisher.ts';
+import { createImmediatePublishIdempotencyKey, executeAdapterWithRetryAndIdempotency } from './auto-publisher.ts';
 
 type PublishingMeta = {
   platform_id?: string;
@@ -1752,4 +1753,114 @@ test('requeue resolves Composio platform labels and rejects unresolved quality-g
   if (okRequeue.status === 'requeued') {
     assert.equal(readMeta(okRequeue.job.tagsJson).platform_id, 'youtube');
   }
+});
+
+
+// Immediate publishing claims are acquired before any external adapter call.
+test('immediate publishing atomically claims a key so concurrent requests submit only once', async () => {
+  const project = await seedPublishableProject();
+  const input: PlatformAdapterPublishInput = {
+    user_uid: TEST_UID,
+    project_id: project.id,
+    video_url: VIDEO_URL,
+    thumbnail_url: THUMBNAIL_URL,
+    title: 'Concurrent claim test',
+    description: 'One external submission only.',
+    subtitles_srt: '',
+    ai_disclosure: true,
+    idempotency_key: 'immediate-concurrent-claim',
+    scheduled_delay_min: 0,
+  };
+  let calls = 0;
+  let signalStarted!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const adapter = {
+    platform: 'tiktok' as const,
+    async publish() {
+      calls++;
+      signalStarted();
+      await gate;
+      return {
+        post_id: 'tt-claim-once',
+        url: 'https://www.tiktok.com/@storyframe/video/claim-once',
+        status: 'published' as const,
+        ai_label_applied: true,
+      };
+    },
+  };
+
+  const firstPromise = executeAdapterWithRetryAndIdempotency(adapter, input);
+  await started;
+  const second = await executeAdapterWithRetryAndIdempotency(adapter, input);
+  assert.equal(second.output.status, 'failed');
+  assert.match(second.output.error || '', /already in progress|uncertain outcome/i);
+  assert.equal(calls, 1);
+  release();
+  const first = await firstPromise;
+  assert.equal(first.output.status, 'published');
+  assert.equal(calls, 1);
+
+  const replay = await executeAdapterWithRetryAndIdempotency(adapter, input);
+  assert.equal(replay.output.status, 'published');
+  assert.equal(replay.output.post_id, 'tt-claim-once');
+  assert.equal(calls, 1);
+});
+
+test('immediate publishing records thrown provider errors as uncertain and suppresses replay', async () => {
+  const project = await seedPublishableProject();
+  const input: PlatformAdapterPublishInput = {
+    user_uid: TEST_UID,
+    project_id: project.id,
+    video_url: VIDEO_URL,
+    thumbnail_url: THUMBNAIL_URL,
+    title: 'Ambiguous timeout test',
+    description: 'Provider may have accepted the request before disconnect.',
+    subtitles_srt: '',
+    ai_disclosure: true,
+    idempotency_key: 'immediate-ambiguous-timeout',
+    scheduled_delay_min: 0,
+  };
+  let calls = 0;
+  const adapter = {
+    platform: 'tiktok' as const,
+    async publish() {
+      calls++;
+      throw new Error('socket closed after request was sent');
+    },
+  };
+  const first = await executeAdapterWithRetryAndIdempotency(adapter, input);
+  assert.equal(first.output.status, 'failed');
+  assert.match(first.output.error || '', /outcome is uncertain/i);
+  assert.equal(first.attempts, 1);
+
+  const replay = await executeAdapterWithRetryAndIdempotency({
+    platform: 'tiktok',
+    async publish() {
+      calls++;
+      return {
+        post_id: 'should-not-be-created',
+        url: 'https://example.com/duplicate',
+        status: 'published',
+        ai_label_applied: true,
+      };
+    },
+  }, input);
+  assert.equal(replay.output.status, 'failed');
+  assert.match(replay.output.error || '', /uncertain outcome/i);
+  assert.equal(calls, 1);
+
+  const [claim] = await db
+    .select()
+    .from(schema.publishSubmissionClaims)
+    .where(eq(schema.publishSubmissionClaims.idempotencyKey, input.idempotency_key));
+  assert.equal(claim.status, 'uncertain');
+});
+
+test('immediate idempotency keys use the full title digest rather than a short title prefix', () => {
+  const first = createImmediatePublishIdempotencyKey(42, 'youtube', 'Launch story — first version');
+  const second = createImmediatePublishIdempotencyKey(42, 'youtube', 'Launch story — second version');
+  assert.notEqual(first, second);
+  assert.match(first, /^sf_immediate_p42_youtube_t[0-9a-f]{64}$/);
 });
