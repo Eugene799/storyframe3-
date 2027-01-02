@@ -32,7 +32,7 @@ Set environment variables in the Render dashboard: service → **Environment**. 
 
 - `npm run build` runs `next build`, then copies `public`, `drizzle`, and `.next/static` into `.next/standalone`.
 - `npm start` runs `scripts/start-with-worker.mjs`. The wrapper starts `node .next/standalone/server.js` and, when `SQL_HOST` and `SQL_DB_NAME` are configured, starts the production worker after a short delay. It restarts the worker if it exits unexpectedly and shuts both child processes down on termination.
-- `instrumentation.ts` runs `scripts/apply-migrations.mjs` when the production Node.js server starts.
+- `instrumentation.ts` runs `scripts/apply-migrations.mjs` only in the production Node.js runtime when both `SQL_HOST` and `SQL_DB_NAME` are configured. Migration errors are logged as warnings and do not prevent the server from starting; verify the migration logs before treating the database as ready.
 - CI runs `npm run verify:standalone` after `npm run build`. It starts `.next/standalone/server.js` against a fresh test database, waits for `/api/health`, and checks that startup migrations are recorded and the `oauth_state_nonces` table exists. Locally, the script uses PGlite; in CI, it creates and removes `storyframe_standalone_test` in the PostgreSQL service.
 - The migrator applies pending `drizzle/*.sql` files, including `0002_oauth_state_nonces.sql`, and records them in `schema_migrations`.
 - The script grants table access to `SQL_USER`. See [Startup migration prerequisites](#startup-migration-prerequisites).
@@ -43,7 +43,7 @@ Set environment variables in the Render dashboard: service → **Environment**. 
 
 Check these in Render (environment variables) and in the PostgreSQL database before you deploy.
 
-### Cloud SQL roles and schema
+### PostgreSQL roles and schema
 
 - The app role (`SQL_USER`) must already exist in the database. A missing role fails with `role "..." does not exist`.
 - The admin role (`SQL_ADMIN_USER`) needs `CONNECT` on the database, and `USAGE` and `CREATE` on schema `public`.
