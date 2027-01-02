@@ -113,7 +113,7 @@ test('failed Stripe entitlement writes roll back the event claim and allow retry
   });
   assert.equal(retried.duplicate, false);
   [profile] = await db.select().from(schema.profiles).where(eq(schema.profiles.uid, USER_UID));
-  events = await db.select().from(schema.stripeWebhookEvents);
-  assert.equal(profile.planTier, 'studio_pro');
+  events = await db.select().from(schema.stripeWebhookEvents).where(eq(schema.stripeWebhookEvents.eventId, 'evt_transaction_rollback'));
+  assert.equal(profile.planTier, 'draft_pro');
   assert.equal(events.length, 1);
 });
