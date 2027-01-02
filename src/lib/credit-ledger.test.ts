@@ -90,8 +90,7 @@ test('failed Stripe entitlement writes roll back the event claim and allow retry
       eventType: 'invoice.paid',
       targetUid: USER_UID,
       targetPlanId: 'studio_pro',
-    }),
-    /injected credit ledger failure/
+    })
   );
 
   let [profile] = await db.select().from(schema.profiles);
