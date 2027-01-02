@@ -40,7 +40,7 @@ The production worker starts with the application process when SQL configuration
 ## Requirements
 
 - Node.js 20 or newer (CI currently uses Node 20).
-- npm (the repository also contains a Bun lockfile; CI installs dependencies with Bun).
+- Bun (the repository's checked-in `bun.lock` is the dependency lockfile; Node.js/npm are used to run the documented scripts and tools).
 - PostgreSQL for the application and production worker.
 - FFmpeg and FFprobe for local media compilation and the media-related test suite.
 - Provider credentials for whichever AI, media, voice, storage, billing, or publishing integrations you intend to use.
@@ -52,10 +52,10 @@ The production worker starts with the application process when SQL configuration
    ```bash
    git clone https://github.com/Eugene799/storyframe3-.git
    cd storyframe3-
-   npm install
+   bun install --frozen-lockfile
    ```
 
-   CI uses the checked-in Bun lockfile and `bun install --frozen-lockfile`. If you use Bun locally, follow that workflow to keep dependency resolution consistent.
+   Use the checked-in Bun lockfile for reproducible dependency resolution. Run the existing `npm run` scripts after installation; Bun provides the installed Node-compatible dependencies.
 
 2. Create your local environment file:
 
@@ -79,7 +79,7 @@ The production worker starts with the application process when SQL configuration
    npm run migrate
    ```
 
-The production worker requires `SQL_HOST` to be configured. It reads `.env.local` and the process environment, then connects to PostgreSQL.
+The production worker requires `SQL_HOST` to be configured. It reads `.env.local` and the process environment, then connects to PostgreSQL. For local development, use the hostname and port exposed by your PostgreSQL instance (commonly `localhost:5432`).
 
 ## Useful commands
 
