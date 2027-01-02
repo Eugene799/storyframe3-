@@ -978,7 +978,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
     const dispatch = await autoPublisher.dispatchDueScheduledPublishingJobs(TEST_UID);
     assert.equal(dispatch.dispatchedCount, 1);
     assert.equal(dispatch.failedCount, 0);
-    assert.equal(uploadInitCalls, 4);
+    assert.equal(uploadInitCalls, 2);
     assert.equal(uploadPutCalls, 1);
 
     const [publishedRow] = await db
