@@ -45,7 +45,7 @@ test('credit deduction rolls back the balance when its ledger insert fails', asy
   );
 
   const [profile] = await db.select().from(schema.profiles).where(eq(schema.profiles.uid, USER_UID));
-  const transactions = await db.select().from(schema.creditTransactions);
+  const transactions = await db.select().from(schema.creditTransactions).where(eq(schema.creditTransactions.userUid, USER_UID));
   assert.equal(profile.creditsRemaining, 10);
   assert.equal(transactions.length, 0);
 });
@@ -66,8 +66,8 @@ test('concurrent deductions cannot overspend the same balance', async () => {
 
   assert.equal(attempts.filter((item) => item.status === 'fulfilled').length, 1);
   assert.equal(attempts.filter((item) => item.status === 'rejected').length, 1);
-  const [profile] = await db.select().from(schema.profiles);
-  const transactions = await db.select().from(schema.creditTransactions);
+  const [profile] = await db.select().from(schema.profiles).where(eq(schema.profiles.uid, USER_UID));
+  const transactions = await db.select().from(schema.creditTransactions).where(eq(schema.creditTransactions.userUid, USER_UID));
   assert.equal(profile.creditsRemaining, 3);
   assert.equal(transactions.length, 1);
   assert.equal(transactions[0].creditsDelta, -7);
@@ -94,7 +94,7 @@ test('failed Stripe entitlement writes roll back the event claim and allow retry
     })
   );
 
-  let [profile] = await db.select().from(schema.profiles);
+  let [profile] = await db.select().from(schema.profiles).where(eq(schema.profiles.uid, USER_UID));
   let events = await db.select().from(schema.stripeWebhookEvents).where(eq(schema.stripeWebhookEvents.eventId, 'evt_transaction_rollback'));
   assert.equal(profile.planTier, 'draft_starter');
   assert.equal(profile.creditsRemaining, 10);
@@ -112,7 +112,7 @@ test('failed Stripe entitlement writes roll back the event claim and allow retry
     targetPlanId: 'studio_pro',
   });
   assert.equal(retried.duplicate, false);
-  [profile] = await db.select().from(schema.profiles);
+  [profile] = await db.select().from(schema.profiles).where(eq(schema.profiles.uid, USER_UID));
   events = await db.select().from(schema.stripeWebhookEvents);
   assert.equal(profile.planTier, 'studio_pro');
   assert.equal(events.length, 1);
