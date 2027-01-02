@@ -14,7 +14,7 @@ import {
   validateAndRepairViralMetadata,
   buildDeterministicViralMetadata,
 } from './viral-metadata.ts';
-import { validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, readJsonResponseWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import {
   buildVideoGenWorkflowRequest,
   toVideoGenAspectRatio,
@@ -61,8 +61,23 @@ import {
   ProviderInvocationError,
 } from './unified-provider-registry.ts';
 
+export const MAX_VISUAL_ASSET_BYTES = 25 * 1024 * 1024;
+
+export function decodeVisualDataUri(dataUri: string): { mime: string; bytes: Buffer } | null {
+  if (typeof dataUri !== 'string' || dataUri.length > Math.ceil(MAX_VISUAL_ASSET_BYTES * 4 / 3) + 1024) return null;
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUri);
+  if (!match) return null;
+  const encoded = match[2].replace(/\s+/g, '');
+  if (!encoded || encoded.length > Math.ceil(MAX_VISUAL_ASSET_BYTES * 4 / 3) || encoded.length % 4 !== 0) return null;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) return null;
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.byteLength < 512 || bytes.byteLength > MAX_VISUAL_ASSET_BYTES) return null;
+  return { mime: match[1].toLowerCase(), bytes };
+}
+
 export function getSafeAiImageDimensions(aspectRatio: string): { width: number; height: number } {
-  if (aspectRatio === '9:16') return { width: 768, height: 1024 };
+  if (aspectRatio === '9:16') return { width: 576, height: 1024 };
+  if (aspectRatio === '4:5') return { width: 768, height: 960 };
   if (aspectRatio === '1:1') return { width: 768, height: 768 };
   return { width: 1024, height: 576 };
 }
@@ -742,7 +757,7 @@ export async function runOrchestrationReasoning(params: {
           }
           if (!res.ok) return null;
 
-          const data = await res.json();
+          const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
           const rawContent = String(data.choices?.[0]?.message?.content || '{}')
             .replace(/^```(?:json)?\s*/i, '')
             .replace(/\s*```$/i, '')
@@ -839,8 +854,27 @@ function logImageProviderDiagnostic(event: string, details: Record<string, unkno
   }));
 }
 
+function summarizeCloudflareEnvelopeMessages(value: unknown): Array<{ code?: number | string; message: string }> {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 3).flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const record = item as Record<string, unknown>;
+    const rawMessage = typeof record.message === 'string' ? record.message : '';
+    const message = rawMessage
+      .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+      .replace(/(?:api[_ -]?key|token|secret)\s*[:=]\s*[^,\s"']+/gi, '[credential redacted]')
+      .replace(/https?:\/\/[^\s"']+/gi, '[url]')
+      .slice(0, 160);
+    const code = typeof record.code === 'number' || typeof record.code === 'string'
+      ? record.code
+      : undefined;
+    return [{ ...(code !== undefined ? { code } : {}), message }];
+  });
+}
+
 async function safeProviderErrorDetail(res: Response): Promise<string> {
-  return (await res.text().catch(() => ''))
+  const bytes = await readResponseBodyWithLimit(res, 4096);
+  return (bytes?.toString('utf8') || '')
     .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
     .replace(/(?:api[_ -]?key|token|secret)\s*[:=]\s*[^,\s"']+/gi, '[credential redacted]')
     .replace(/https?:\/\/[^\s"']+/gi, '[url]')
@@ -978,6 +1012,7 @@ export function buildCloudflareVisionQaRequest(
   question: string;
   reasoning: false;
   max_tokens: number;
+  stream: false;
 } {
   const scene = (params.expectedScenePrompt || '').slice(0, options.strictFormat ? 420 : 700);
   const narration = (params.narrationText || '').slice(0, options.strictFormat ? 220 : 350);
@@ -993,6 +1028,8 @@ export function buildCloudflareVisionQaRequest(
     reasoning: false,
     // Leave room for a complete structured verdict; truncated JSON cannot pass QA.
     max_tokens: 512,
+    // Workers AI defaults Moondream query responses to streaming; QA needs a complete JSON envelope.
+    stream: false,
   };
 }
 
@@ -1042,19 +1079,28 @@ async function checkImageWithVisionModel(params: {
       if (!response.ok) {
         return { ok: false, status: response.status, answer: '', detail: await safeProviderErrorDetail(response) };
       }
-      const payload: unknown = await response.json().catch(() => null);
+      const payload: unknown = await readJsonResponseWithLimit<any>(response, 2 * 1024 * 1024);
       const answer = extractCloudflareVisionQaAnswer(payload);
       const envelope = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null;
-      const result = envelope?.result && typeof envelope.result === 'object'
-        ? envelope.result as Record<string, unknown>
+      const resultValue = envelope?.result;
+      const result = resultValue && typeof resultValue === 'object' && !Array.isArray(resultValue)
+        ? resultValue as Record<string, unknown>
         : null;
       const rawAnswer = result?.answer ?? result?.description ?? result?.response;
+      const errors = summarizeCloudflareEnvelopeMessages(envelope?.errors);
+      const messages = summarizeCloudflareEnvelopeMessages(envelope?.messages);
       logImageProviderDiagnostic('vision_response_received', {
         strictFormat,
         httpStatus: response.status,
         contentType: response.headers.get('content-type') || 'unknown',
+        success: typeof envelope?.success === 'boolean' ? envelope.success : 'unknown',
         envelopeKeys: envelope ? Object.keys(envelope).slice(0, 12) : [],
+        resultType: resultValue === null ? 'null' : Array.isArray(resultValue) ? 'array' : typeof resultValue,
         resultKeys: result ? Object.keys(result).slice(0, 12) : [],
+        errorCount: Array.isArray(envelope?.errors) ? envelope.errors.length : 0,
+        errors,
+        messageCount: Array.isArray(envelope?.messages) ? envelope.messages.length : 0,
+        messages,
         answerType: rawAnswer === null ? 'null' : Array.isArray(rawAnswer) ? 'array' : typeof rawAnswer,
         answerLength: answer.length,
         finishReason: typeof result?.finish_reason === 'string' ? result.finish_reason.slice(0, 40) : undefined,
@@ -1113,21 +1159,22 @@ async function runQaGateOnRemoteOrDataVisual(params: {
   try {
     let targetFile: string | null = null;
     if (params.sourceUrl.startsWith('data:')) {
-      const m = /^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(params.sourceUrl);
-      if (!m) return reject('input_validation', 'Invalid data URI visual payload.');
-      const ext = m[1].includes('png') ? 'png' : m[1].includes('mp4') ? 'mp4' : 'jpg';
+      const decoded = decodeVisualDataUri(params.sourceUrl);
+      if (!decoded) return reject('candidate_size', 'Data URI visual payload is invalid or exceeds the 25 MB safe limit.');
+      const ext = decoded.mime.includes('png') ? 'png' : decoded.mime.includes('webp') ? 'webp' : 'jpg';
       targetFile = path.join(tmpDir, `candidate.${ext}`);
-      await fs.writeFile(targetFile, Buffer.from(m[2].replace(/\s+/g, ''), 'base64'));
+      await fs.writeFile(targetFile, decoded.bytes);
     } else if (params.sourceUrl.startsWith('http')) {
       const safe = validateSafeExternalUrl(params.sourceUrl);
       if (!safe.valid) return reject('input_validation', 'Blocked unsafe external URL.');
-      const res = await fetch(params.sourceUrl, {
+      const res = await fetchSafeExternalUrl(params.sourceUrl, {
         headers: { 'User-Agent': 'StoryFrame-VisualQAGate/1.0' },
         signal: AbortSignal.timeout(8000),
+        redirect: 'error',
       }).catch(() => null);
       if (!res?.ok) return reject('candidate_fetch', 'Candidate fetch failed.');
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength < 512 || buf.byteLength > 25 * 1024 * 1024) {
+      const buf = await readResponseBodyWithLimit(res, 25 * 1024 * 1024);
+      if (!buf || buf.byteLength < 512) {
         return reject('candidate_size', 'Candidate file size out of safe bounds.');
       }
       const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -1232,7 +1279,7 @@ async function tryPexelsImageCandidate(params: {
       continue;
     }
 
-    const data = await res.json().catch(() => null);
+    const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024);
     const photos: Array<{ alt?: string; url?: string; width?: number; height?: number; src?: { large2x?: string; large?: string } }> =
       Array.isArray(data?.photos) ? data.photos : [];
     if (photos.length === 0) {
@@ -1319,7 +1366,7 @@ async function tryLeonardoImageCandidate(params: {
       failureReason: `Leonardo image request failed${createRes ? ` with HTTP ${createRes.status}` : ''}: ${detail}`,
     };
   }
-  const createData = await createRes.json().catch(() => null);
+  const createData = await readJsonResponseWithLimit<any>(createRes, 2 * 1024 * 1024);
   const generationId = createData?.sdGenerationJob?.generationId;
   if (!generationId) {
     return { imageUrl: null, failureReason: 'Leonardo returned no generation ID.' };
@@ -1348,7 +1395,7 @@ async function tryLeonardoImageCandidate(params: {
       logImageProviderDiagnostic('leonardo_poll_http_error', { attempt: attempt + 1, statusCode: pollRes.status, detail });
     }
     if (pollRes?.ok) {
-      const pollData = await pollRes.json().catch(() => null);
+      const pollData = await readJsonResponseWithLimit<any>(pollRes, 2 * 1024 * 1024);
       const generatedUrl = pollData?.generations_by_pk?.generated_images?.[0]?.url;
       if (generatedUrl && !params.excludeSet.has(generatedUrl)) {
         return { imageUrl: generatedUrl, failureReason: '' };
@@ -1544,18 +1591,18 @@ export async function generateSceneImageAsset(params: {
           if (cfRes?.ok) {
             const contentType = (cfRes.headers.get('content-type') || '').toLowerCase();
             let candidateUri: string | null = null;
-            if (contentType.includes('application/json')) {
-              const cfData = await cfRes.json().catch(() => null);
+            const responseBytes = await readResponseBodyWithLimit(cfRes, 25 * 1024 * 1024);
+            if (responseBytes && contentType.includes('application/json')) {
+              const cfData = JSON.parse(responseBytes.toString('utf8')) as {
+                result?: { image?: unknown };
+              };
               const b64Image = cfData?.result?.image;
               if (typeof b64Image === 'string' && b64Image.length > 64) {
                 candidateUri = `data:image/jpeg;base64,${b64Image}`;
               }
-            } else if (contentType.includes('image/')) {
-              const arrBuf = await cfRes.arrayBuffer();
-              if (arrBuf.byteLength > 256) {
-                const mime = contentType.split(';')[0].trim() || 'image/png';
-                candidateUri = `data:${mime};base64,${Buffer.from(arrBuf).toString('base64')}`;
-              }
+            } else if (responseBytes && contentType.includes('image/') && responseBytes.byteLength > 256) {
+              const mime = contentType.split(';')[0].trim() || 'image/png';
+              candidateUri = `data:${mime};base64,${responseBytes.toString('base64')}`;
             }
             if (candidateUri) {
               const qa = await runQaGateOnRemoteOrDataVisual({
@@ -1638,13 +1685,23 @@ export async function generateSceneImageAsset(params: {
               if (!fallbackRes?.ok) continue;
               const fallbackType = (fallbackRes.headers.get('content-type') || '').toLowerCase();
               let fallbackUri: string | null = null;
-              if (fallbackType.includes('application/json')) {
-                const data = await fallbackRes.json().catch(() => null);
+              const fallbackBytes = await readResponseBodyWithLimit(fallbackRes, MAX_VISUAL_ASSET_BYTES);
+              if (fallbackBytes && fallbackType.includes('application/json')) {
+                let data: { result?: { image?: unknown } } | null = null;
+                try {
+                  data = JSON.parse(fallbackBytes.toString('utf8')) as { result?: { image?: unknown } };
+                } catch {
+                  // Malformed provider JSON is a rejected fallback, not a pipeline crash.
+                }
                 const image = data?.result?.image;
-                if (typeof image === 'string' && image.length > 64) fallbackUri = `data:image/jpeg;base64,${image}`;
-              } else if (fallbackType.includes('image/')) {
-                const bytes = await fallbackRes.arrayBuffer();
-                if (bytes.byteLength > 256) fallbackUri = `data:${fallbackType.split(';')[0]};base64,${Buffer.from(bytes).toString('base64')}`;
+                if (typeof image === 'string' && image.length > 64) {
+                  const candidate = `data:image/jpeg;base64,${image}`;
+                  if (decodeVisualDataUri(candidate)) fallbackUri = candidate;
+                }
+              } else if (fallbackBytes && fallbackType.includes('image/') && fallbackBytes.byteLength > 256) {
+                const mime = fallbackType.split(';')[0].trim();
+                const candidate = `data:${mime};base64,${fallbackBytes.toString('base64')}`;
+                if (decodeVisualDataUri(candidate)) fallbackUri = candidate;
               }
               if (!fallbackUri) continue;
               const qa = await runQaGateOnRemoteOrDataVisual({
@@ -1788,7 +1845,7 @@ export async function pollEverypixelVideoStatus(taskId: string): Promise<{
       if (!res.ok) {
         return { status: 'failed', videoUrl: null, error: `Everypixel status HTTP ${res.status}` };
       }
-      const data = await res.json();
+      const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
       const rawStatus = String(data.status || '').toLowerCase();
       const extractedUrl =
         data.video_url ||
@@ -1852,7 +1909,7 @@ export async function verifyVideoGenAccount(): Promise<{
       },
       signal: AbortSignal.timeout(6000),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
     if (!res.ok) {
       return {
         configured: true,
@@ -1910,7 +1967,7 @@ export async function pollVideoGenWorkflowRun(
       }
     );
 
-    const data = await res.json().catch(() => ({}));
+    const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
     if (!res.ok) {
       return {
         status: res.status === 404 ? 'running' : 'failed',
@@ -1959,7 +2016,7 @@ export async function pollVideoGenWorkflowRun(
         }
       ).catch(() => null);
       if (expRes?.ok) {
-        const expData = await expRes.json().catch(() => ({}));
+        const expData = await readJsonResponseWithLimit<any>(expRes, 2 * 1024 * 1024) ?? {};
         const expUrl = expData?.downloadUrl || expData?.url || null;
         if (typeof expUrl === 'string' && validateSafeExternalUrl(expUrl).valid) {
           return {
@@ -2068,7 +2125,7 @@ export async function executeVideoGenScriptToVideo(params: {
       body: JSON.stringify(payload),
     });
 
-    const submitData = await submitRes.json().catch(() => ({}));
+    const submitData = await readJsonResponseWithLimit<any>(submitRes, 2 * 1024 * 1024) ?? {};
     if (!submitRes.ok) {
       return {
         status: 'failed',
@@ -2258,7 +2315,7 @@ export async function generateSceneVideoClip(params: {
         });
       }
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const videos: Array<{
           url?: string;
           image?: string;
@@ -2373,7 +2430,7 @@ export async function generateSceneVideoClip(params: {
           });
         }
         if (clipRes.ok) {
-          const clipData = await clipRes.json().catch(() => ({}));
+          const clipData = await readJsonResponseWithLimit<any>(clipRes, 2 * 1024 * 1024) ?? {};
           const toolExecutionId = clipData?.toolExecutionId ? String(clipData.toolExecutionId) : null;
           if (toolExecutionId) {
             pendingVideoGenRunId = toolExecutionId;
@@ -2391,7 +2448,7 @@ export async function generateSceneVideoClip(params: {
                 }
               ).catch(() => null);
               if (!pollRes?.ok) continue;
-              const pollData = await pollRes.json().catch(() => ({}));
+              const pollData = await readJsonResponseWithLimit<any>(pollRes, 2 * 1024 * 1024) ?? {};
               const dlUrl = pollData?.results?.[0]?.downloadUrl || null;
               if (pollData?.status === 'succeeded' && typeof dlUrl === 'string' && validateSafeExternalUrl(dlUrl).valid) {
                 const qa = await runQaGateOnRemoteOrDataVisual({
@@ -2458,7 +2515,7 @@ export async function generateSceneVideoClip(params: {
           }
 
           if (submitRes.ok) {
-            const submitData = await submitRes.json();
+            const submitData = await readJsonResponseWithLimit<any>(submitRes, 2 * 1024 * 1024) ?? {};
             const immediateUrl =
               submitData.video_url ||
               submitData.result?.video_url ||
@@ -2554,7 +2611,7 @@ export async function generateSceneVideoClip(params: {
           });
         }
         if (!createRes.ok) return null;
-        const createData = await createRes.json().catch(() => null);
+        const createData = await readJsonResponseWithLimit<any>(createRes, 2 * 1024 * 1024);
         const generationId = createData?.sdGenerationJob?.generationId;
         if (!generationId) return null;
 
@@ -2569,7 +2626,7 @@ export async function generateSceneVideoClip(params: {
             }
           ).catch(() => null);
           if (!pollImgRes?.ok) continue;
-          const pollImgData = await pollImgRes.json().catch(() => null);
+          const pollImgData = await readJsonResponseWithLimit<any>(pollImgRes, 2 * 1024 * 1024);
           const firstImg = pollImgData?.generations_by_pk?.generated_images?.[0];
           if (firstImg?.id) {
             generatedImageId = String(firstImg.id);
@@ -2603,7 +2660,7 @@ export async function generateSceneVideoClip(params: {
           });
         }
         if (!motionRes.ok) return null;
-        const motionData = await motionRes.json().catch(() => null);
+        const motionData = await readJsonResponseWithLimit<any>(motionRes, 2 * 1024 * 1024);
         const motionGenId = motionData?.motionSvdGenerationJob?.generationId;
         if (!motionGenId) return null;
 
@@ -2617,7 +2674,7 @@ export async function generateSceneVideoClip(params: {
             }
           ).catch(() => null);
           if (!pollMotionRes?.ok) continue;
-          const pollMotionData = await pollMotionRes.json().catch(() => null);
+          const pollMotionData = await readJsonResponseWithLimit<any>(pollMotionRes, 2 * 1024 * 1024);
           const motionMp4Url =
             pollMotionData?.generations_by_pk?.generated_images?.[0]?.motionMP4URL || null;
           if (typeof motionMp4Url === 'string' && validateSafeExternalUrl(motionMp4Url).valid) {
@@ -2764,6 +2821,21 @@ function deepgramAuraModelForVoice(voiceName?: string): string {
  * Agent 7 — Voiceover and Narration Generation via ElevenLabs with Deepgram Aura-2
  * as a real spoken-audio failover. Stage directions are removed before either provider.
  */
+export const MAX_TTS_AUDIO_BYTES = 25 * 1024 * 1024;
+
+export async function readTtsAudioResponse(
+  response: Response,
+  maxBytes = MAX_TTS_AUDIO_BYTES
+): Promise<Buffer | null> {
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('audio/') || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  const audio = await readResponseBodyWithLimit(response, maxBytes);
+  return audio && audio.byteLength >= 128 ? audio : null;
+}
+
 export async function generateVoiceoverNarration(params: {
   text: string;
   voiceName?: string;
@@ -2810,7 +2882,7 @@ export async function generateVoiceoverNarration(params: {
         }),
       });
       if (critic.ok) {
-        const data = await critic.json();
+        const data = await readJsonResponseWithLimit<any>(critic, 2 * 1024 * 1024) ?? {};
         const candidate = String(data?.choices?.[0]?.message?.content || '').trim();
         if (candidate) {
         criticText = finalizeNarrationForTts(candidate, 135);
@@ -2841,7 +2913,7 @@ export async function generateVoiceoverNarration(params: {
         }
       );
       if (critic.ok) {
-        const data = await critic.json();
+        const data = await readJsonResponseWithLimit<any>(critic, 2 * 1024 * 1024) ?? {};
         const candidate = String(data?.candidates?.[0]?.content?.parts?.map((part: { text?: string }) => part.text || '').join(' ') || '').trim();
         if (candidate) {
           criticText = finalizeNarrationForTts(candidate, 135);
@@ -2911,7 +2983,7 @@ export async function generateVoiceoverNarration(params: {
             });
           }
           if (!res.ok) {
-            const errorBody = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 500);
+            const errorBody = await safeProviderErrorDetail(res);
             throw new ProviderInvocationError(
               `Deepgram TTS HTTP ${res.status}${errorBody ? `: ${errorBody}` : ''}`,
               {
@@ -2920,9 +2992,10 @@ export async function generateVoiceoverNarration(params: {
               }
             );
           }
-          const audio = Buffer.from(await res.arrayBuffer());
-          if (audio.byteLength < 128 || !String(res.headers.get('content-type') || '').toLowerCase().includes('audio')) {
-            throw new ProviderInvocationError('Deepgram TTS returned an empty or non-audio response.', {
+          const remainingAudioBytes = MAX_TTS_AUDIO_BYTES - audioParts.reduce((total, part) => total + part.byteLength, 0);
+          const audio = await readTtsAudioResponse(res, remainingAudioBytes);
+          if (!audio) {
+            throw new ProviderInvocationError('Deepgram TTS returned an empty, non-audio, or oversized response.', {
               retryable: true,
             });
           }
@@ -2958,8 +3031,9 @@ export async function generateVoiceoverNarration(params: {
             }),
           });
           if (res.ok) {
-            const arrBuf = await res.arrayBuffer();
-            const b64 = Buffer.from(arrBuf).toString('base64');
+            const audio = await readTtsAudioResponse(res);
+            if (!audio) return null;
+            const b64 = audio.toString('base64');
             return {
               audioDataUrl: `data:audio/mpeg;base64,${b64}`,
               sanitizedText,
@@ -3063,7 +3137,7 @@ export async function alignAudioWithDeepgramNova2(params: {
           });
         }
         if (res.ok) {
-          const data = (await res.json().catch(() => ({}))) as {
+          const data = (await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {}) as {
             results?: {
               channels?: Array<{
                 alternatives?: Array<{
@@ -3214,7 +3288,7 @@ export async function sendStudioEmailAlert(params: {
         html: params.html,
       }),
     });
-    const data = (await res.json().catch(() => ({}))) as { id?: string };
+    const data = (await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {}) as { id?: string };
     return {
       sent: res.ok,
       messageId: typeof data.id === 'string' ? data.id : null,
@@ -3278,7 +3352,7 @@ export async function generateViralProductionPlan(params: {
         }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const rawContent = String(data.choices?.[0]?.message?.content || '{}')
           .replace(/^```(?:json)?\s*/i, '')
           .replace(/\s*```$/i, '')
@@ -3365,7 +3439,7 @@ export async function generateViralMetadataPackage(params: {
         }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
         const rawContent = String(data.choices?.[0]?.message?.content || '{}')
           .replace(/^```(?:json)?\s*/i, '')
           .replace(/\s*```$/i, '')

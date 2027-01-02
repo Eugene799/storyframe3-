@@ -1,5 +1,5 @@
 import { getServerEnvConfig } from './env-config.ts';
-import { validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, readJsonResponseWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import { CREATE_VIDEO_BUDGET, CREATE_VIDEO_FORM_DEFAULTS } from './create-video-form.ts';
 import type { VideoGenVisualPacing, VideoRoutingMode } from './smart-video-router.ts';
 
@@ -228,7 +228,7 @@ function parseYouTubeVideoId(rawUrl: string): string | null {
 
 async function fetchSafeText(
   rawUrl: string,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike = fetchSafeExternalUrl as FetchLike
 ): Promise<{ finalUrl: string; html: string; contentType: string }> {
   let currentUrl = rawUrl;
   for (let hop = 0; hop <= 3; hop++) {
@@ -274,12 +274,11 @@ async function fetchSafeText(
       throw new Error('The URL must point to an HTML, text, Markdown, or JSON page.');
     }
 
-    const declaredLength = Number(res.headers.get('content-length') || '0');
-    if (Number.isFinite(declaredLength) && declaredLength > URL_FETCH_MAX_BYTES * 4) {
-      throw new Error('The page is too large to read.');
+    const bodyBytes = await readResponseBodyWithLimit(res, URL_FETCH_MAX_BYTES);
+    if (!bodyBytes) {
+      throw new Error('The page is empty or exceeds the maximum size allowed for URL extraction.');
     }
-    const body = await res.text();
-    return { finalUrl: currentUrl, html: body.slice(0, URL_FETCH_MAX_BYTES), contentType };
+    return { finalUrl: currentUrl, html: bodyBytes.toString('utf8'), contentType };
   }
   throw new Error('The URL redirected too many times.');
 }
@@ -296,7 +295,7 @@ async function fetchYouTubeSource(
       { signal: AbortSignal.timeout(URL_FETCH_TIMEOUT_MS) }
     );
     if (!res.ok) return null;
-    const data = (await res.json().catch(() => ({}))) as {
+    const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {}) as {
       items?: Array<{
         snippet?: { title?: string; description?: string; tags?: string[] };
       }>;
@@ -358,7 +357,7 @@ async function fetchJsonWithTimeout(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return { ok: false, data: null };
-    const data = (await res.json().catch(() => null)) as unknown;
+    const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024)) as unknown;
     return {
       ok: true,
       data: data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null,
@@ -520,7 +519,8 @@ async function fetchGitHubSource(
       }
     );
     if (readmeRes.ok) {
-      const readme = collapseWhitespace((await readmeRes.text()).slice(0, 8000)).slice(0, 2500);
+      const readmeBytes = await readResponseBodyWithLimit(readmeRes, 64 * 1024);
+      const readme = readmeBytes ? collapseWhitespace(readmeBytes.toString('utf8').slice(0, 8000)).slice(0, 2500) : '';
       if (readme) lines.push('README excerpt:', readme);
     }
   } catch {
@@ -1047,7 +1047,7 @@ async function callOllamaForPrompt(params: {
     if (!res.ok) {
       return { ok: false, error: `Ollama Cloud returned HTTP ${res.status}.` };
     }
-    const data = (await res.json().catch(() => ({}))) as {
+    const data = (await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {}) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const rawContent = data.choices?.[0]?.message?.content || '';

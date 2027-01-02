@@ -6,7 +6,7 @@ import {
 } from '@/src/lib/firebase-admin.ts';
 import { verifyProjectOwnership } from '@/src/lib/studio-repository.ts';
 import { assertProjectQualityGate, QualityGateError } from '@/src/lib/production-quality-gate.ts';
-import { createSignedOAuthState } from '@/src/lib/crypto-and-storage.ts';
+import { createSignedOAuthState, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import {
   STORYFRAME_COMPOSIO_TOOLKITS,
@@ -83,7 +83,11 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 262144);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const requestType = String(body.requestType || 'execute_creator_action');
 
     if (requestType === 'connect_toolkit') {

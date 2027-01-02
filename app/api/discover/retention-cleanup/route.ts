@@ -7,8 +7,9 @@ export const dynamic = 'force-dynamic';
 
 /**
  * POST /api/discover/retention-cleanup
- * Scheduled daily cleanup endpoint for purging expired public YouTube trend-cache rows
- * older than the 14-day retention window (strictly below YouTube's 30-day cap).
+ * Scheduled cleanup endpoint for purging expired public YouTube trend-cache rows.
+ * The 13-day TTL is enforced by read paths; physical deletion is best-effort and can be delayed
+ * while the worker or scheduled cleanup is unavailable. YouTube's separate 30-day cap still applies.
  *
  * Protected by server-only DISCOVER_CRON_SECRET via Authorization: Bearer <secret>
  * or x-cron-secret header (fails closed if unconfigured). Never accesses private user rows.

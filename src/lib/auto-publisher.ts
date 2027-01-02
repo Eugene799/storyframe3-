@@ -1,12 +1,16 @@
+import { createHash } from 'node:crypto';
 import { and, desc, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { projects, publishingJobs, userSettings, renderJobs } from '../db/schema.ts';
+import { projects, publishingJobs, publishSubmissionClaims, userSettings, renderJobs } from '../db/schema.ts';
 import { getServerEnvConfig } from './env-config.ts';
 import {
   decryptOAuthToken,
   encryptOAuthToken,
   generateSignedMediaUrl,
   readObjectFromR2OrLocalVault,
+  fetchSafeExternalUrl,
+  readResponseBodyWithLimit,
+  readJsonResponseWithLimit,
   validateSafeExternalUrl,
 } from './crypto-and-storage.ts';
 import {
@@ -32,6 +36,22 @@ import {
   evaluateProjectQualityGate,
   qualityGateErrorMessage,
 } from './production-quality-gate.ts';
+
+export function isTrustedYouTubeUploadUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    return (
+      url.protocol === 'https:' &&
+      url.hostname === 'www.googleapis.com' &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      url.pathname === '/upload/youtube/v3/videos'
+    );
+  } catch {
+    return false;
+  }
+}
 
 export interface PlatformAdapterPublishInput {
   user_uid: string;
@@ -128,35 +148,16 @@ export function calculateStaggeredPlatformDelays(
 }
 
 /**
- * Durable PostgreSQL idempotency check (`idempotency_key` in `publishing_jobs`)
- * so server restarts or retried requests never double-post to external social platforms.
+ * A full SHA-256 title digest avoids collisions caused by truncating the title
+ * to its first four bytes. The database claim is scoped to the owner as well.
  */
-async function findExistingPublishedIdempotencyRecord(
-  userUid: string,
-  idempotencyKey: string
-): Promise<PlatformAdapterPublishOutput | null> {
-  const existingRows = await db
-    .select()
-    .from(publishingJobs)
-    .where(
-      and(
-        eq(publishingJobs.userUid, userUid),
-        eq(publishingJobs.idempotencyKey, idempotencyKey),
-        inArray(publishingJobs.status, ['published', 'scheduled'])
-      )
-    )
-    .limit(1);
-
-  const row = existingRows[0];
-  if (!row) return null;
-
-  const meta = (row.tagsJson || {}) as { post_id?: string; ai_label_applied?: boolean };
-  return {
-    post_id: meta.post_id || `job_${row.id}`,
-    url: row.publishedUrl || '',
-    status: row.status === 'scheduled' ? 'scheduled_staggered' : 'published',
-    ai_label_applied: Boolean(meta.ai_label_applied ?? true),
-  };
+export function createImmediatePublishIdempotencyKey(
+  projectId: number,
+  platform: ViralPlatformId,
+  title: string
+): string {
+  const titleDigest = createHash('sha256').update(title, 'utf8').digest('hex');
+  return `sf_immediate_p${projectId}_${platform}_t${titleDigest}`;
 }
 
 function normalizePrivacyStatus(raw: unknown): 'public' | 'unlisted' | 'private' {
@@ -210,7 +211,7 @@ async function uploadYouTubeCaptions(
       }
     );
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
+      const errBody = await readJsonResponseWithLimit<any>(res, 512 * 1024) ?? {};
       return {
         ok: false,
         error:
@@ -255,7 +256,7 @@ async function uploadYouTubeThumbnail(
       if (!safeCheck.valid) {
         return { ok: false, error: `Thumbnail URL rejected: ${safeCheck.reason}` };
       }
-      const dl = await fetch(fetchUrl, { signal: AbortSignal.timeout(12_000) });
+      const dl = await fetchSafeExternalUrl(fetchUrl, { signal: AbortSignal.timeout(12_000), redirect: 'error' });
       if (!dl.ok) {
         return { ok: false, error: `Thumbnail download returned HTTP ${dl.status}` };
       }
@@ -263,7 +264,7 @@ async function uploadYouTubeThumbnail(
         .split(';')[0]
         .trim();
       contentType = headerType.startsWith('image/') ? headerType : 'image/jpeg';
-      bytes = Buffer.from(await dl.arrayBuffer());
+      bytes = (await readResponseBodyWithLimit(dl, 2 * 1024 * 1024)) || Buffer.alloc(0);
     }
 
     if (!bytes || bytes.byteLength === 0) {
@@ -289,7 +290,7 @@ async function uploadYouTubeThumbnail(
       }
     );
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
+      const errBody = await readJsonResponseWithLimit<any>(res, 512 * 1024) ?? {};
       return {
         ok: false,
         error:
@@ -392,16 +393,16 @@ async function tryDirectYouTubeOAuthUpload(
   // Resolve real compiled MP4 buffer from R2 / local vault (or safe video URL)
   let videoBuffer: Buffer | null = null;
   if (input.r2_object_key) {
-    const stored = await readObjectFromR2OrLocalVault(input.r2_object_key);
+    const stored = await readObjectFromR2OrLocalVault(input.r2_object_key, 512 * 1024 * 1024);
     if (stored) videoBuffer = stored.buffer;
   }
   if (!videoBuffer && input.video_url.startsWith('http')) {
     const safeCheck = validateSafeExternalUrl(input.video_url);
     if (safeCheck.valid) {
-      const dl = await fetch(input.video_url, { signal: AbortSignal.timeout(45_000) }).catch(() => null);
+      const dl = await fetchSafeExternalUrl(input.video_url, { signal: AbortSignal.timeout(45_000), redirect: 'error' }).catch(() => null);
       if (dl?.ok) {
-        const ab = await dl.arrayBuffer();
-        if (ab.byteLength > 1024) videoBuffer = Buffer.from(ab);
+        const bytes = await readResponseBodyWithLimit(dl, 512 * 1024 * 1024);
+        if (bytes && bytes.byteLength > 1024) videoBuffer = bytes;
       }
     }
   }
@@ -457,7 +458,7 @@ async function tryDirectYouTubeOAuthUpload(
 
     const uploadLocation = initRes.headers.get('location');
     if (!initRes.ok || !uploadLocation) {
-      const errBody = await initRes.json().catch(() => ({}));
+      const errBody = await readJsonResponseWithLimit<any>(initRes, 512 * 1024) ?? {};
       const msg = errBody?.error?.message || `YouTube upload init returned HTTP ${initRes.status}`;
       return {
         post_id: '',
@@ -467,19 +468,31 @@ async function tryDirectYouTubeOAuthUpload(
         error: msg,
       };
     }
+    if (!isTrustedYouTubeUploadUrl(uploadLocation)) {
+      return {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: input.ai_disclosure,
+        error: 'YouTube returned an untrusted upload destination; the video upload was aborted.',
+      };
+    }
 
-    // Step 2: Upload real MP4 binary bytes
+    // Step 2: Upload real MP4 binary bytes only to Google's official upload endpoint.
     const putRes = await fetch(uploadLocation, {
       method: 'PUT',
       headers: {
+        Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'video/mp4',
         'Content-Length': String(videoBuffer.byteLength),
       },
       signal: AbortSignal.timeout(300_000),
-      body: new Uint8Array(videoBuffer),
+      redirect: 'error',
+      // Buffer is already a Uint8Array; avoid copying up to 512 MB for the fetch body.
+      body: videoBuffer as unknown as BodyInit,
     });
 
-    const videoData = await putRes.json().catch(() => ({}));
+    const videoData = await readJsonResponseWithLimit<any>(putRes, 512 * 1024) ?? {};
     if (!putRes.ok || !videoData.id) {
       return {
         post_id: '',
@@ -530,48 +543,187 @@ async function tryDirectYouTubeOAuthUpload(
 }
 
 /**
- * Executes a platform adapter publish call with durable PostgreSQL idempotency protection
- * and up to 3 attempts on transient errors (never retrying OAuth-blocked errors).
+ * Acquires a unique durable claim before calling an external platform. A crash
+ * or thrown transport error is recorded as uncertain and is never auto-replayed:
+ * the provider may have accepted the request before the connection failed.
  */
-async function executeAdapterWithRetryAndIdempotency(
+export async function executeAdapterWithRetryAndIdempotency(
   adapter: PlatformAdapter,
   input: PlatformAdapterPublishInput,
   maxAttempts = 3
 ): Promise<{ output: PlatformAdapterPublishOutput; attempts: number }> {
-  const existing = await findExistingPublishedIdempotencyRecord(
-    input.user_uid,
-    input.idempotency_key
-  );
-  if (existing) {
-    return { output: existing, attempts: 1 };
+  const [claim] = await db
+    .insert(publishSubmissionClaims)
+    .values({
+      userUid: input.user_uid,
+      projectId: input.project_id,
+      platform: adapter.platform,
+      idempotencyKey: input.idempotency_key,
+      status: 'submitting',
+    })
+    .onConflictDoNothing({
+      target: [publishSubmissionClaims.userUid, publishSubmissionClaims.idempotencyKey],
+    })
+    .returning();
+
+  if (!claim) {
+    const [existing] = await db
+      .select()
+      .from(publishSubmissionClaims)
+      .where(
+        and(
+          eq(publishSubmissionClaims.userUid, input.user_uid),
+          eq(publishSubmissionClaims.idempotencyKey, input.idempotency_key)
+        )
+      )
+      .limit(1);
+    if (existing?.status === 'published' || existing?.status === 'scheduled') {
+      return {
+        output: {
+          post_id: existing.postId || `claim_${existing.id}`,
+          url: existing.publishedUrl || '',
+          status: existing.status === 'scheduled' ? 'scheduled_staggered' : 'published',
+          ai_label_applied: input.ai_disclosure,
+        },
+        attempts: 0,
+      };
+    }
+    if (existing?.status === 'blocked_oauth') {
+      return {
+        output: {
+          post_id: '',
+          url: '',
+          status: 'blocked_oauth',
+          ai_label_applied: input.ai_disclosure,
+          error: existing.errorMessage || 'Platform authorization is required.',
+          retryable: false,
+        },
+        attempts: 0,
+      };
+    }
+    return {
+      output: {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: input.ai_disclosure,
+        error: existing?.status === 'failed'
+          ? existing.errorMessage || 'This submission previously failed; use the scheduled retry workflow.'
+          : 'A submission with this key is already in progress or has an uncertain outcome. Reconcile the platform post before retrying.',
+        retryable: false,
+      },
+      attempts: 0,
+    };
   }
 
+  // Preserve idempotency for posts recorded by the previous short-key implementation.
+  // Match the complete stored title and platform metadata as well as the legacy key,
+  // so an old four-byte prefix collision cannot suppress a different title.
+  const legacyTitlePrefix = Buffer.from(input.title).toString('hex').slice(0, 8);
+  const legacyKey = `sf_idem_u${input.user_uid.slice(0, 8)}_p${input.project_id}_${adapter.platform}_${legacyTitlePrefix}`;
+  const legacyRows = await db
+    .select()
+    .from(publishingJobs)
+    .where(
+      and(
+        eq(publishingJobs.userUid, input.user_uid),
+        eq(publishingJobs.projectId, input.project_id),
+        eq(publishingJobs.idempotencyKey, legacyKey),
+        inArray(publishingJobs.status, ['published', 'scheduled'])
+      )
+    )
+    .orderBy(desc(publishingJobs.createdAt))
+    .limit(10);
+  const legacyRow = legacyRows.find((row) => {
+    const meta = (row.tagsJson || {}) as { platform_id?: string };
+    return row.title === input.title && meta.platform_id === adapter.platform;
+  });
+  if (legacyRow) {
+    const meta = (legacyRow.tagsJson || {}) as { post_id?: string; ai_label_applied?: boolean };
+    const legacyOutput: PlatformAdapterPublishOutput = {
+      post_id: meta.post_id || `job_${legacyRow.id}`,
+      url: legacyRow.publishedUrl || '',
+      status: legacyRow.status === 'scheduled' ? 'scheduled_staggered' : 'published',
+      ai_label_applied: Boolean(meta.ai_label_applied ?? input.ai_disclosure),
+    };
+    await db
+      .update(publishSubmissionClaims)
+      .set({
+        status: legacyRow.status === 'scheduled' ? 'scheduled' : 'published',
+        postId: legacyOutput.post_id,
+        publishedUrl: legacyOutput.url || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(publishSubmissionClaims.id, claim.id));
+    return { output: legacyOutput, attempts: 0 };
+  }
+
+  const finishClaim = async (
+    status: 'published' | 'scheduled' | 'blocked_oauth' | 'failed' | 'uncertain',
+    output: PlatformAdapterPublishOutput
+  ) => {
+    await db
+      .update(publishSubmissionClaims)
+      .set({
+        status,
+        postId: output.post_id || null,
+        publishedUrl: output.url || null,
+        errorMessage: output.error || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(publishSubmissionClaims.id, claim.id));
+  };
+
   let lastOutput: PlatformAdapterPublishOutput | null = null;
-  let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let output: PlatformAdapterPublishOutput;
     try {
-      const output = await adapter.publish(input);
-      if (output.status === 'published' || output.status === 'scheduled_staggered') {
-        return { output, attempts: attempt };
-      }
-      if (output.status === 'blocked_oauth') {
-        return { output, attempts: attempt };
-      }
-      if (output.status === 'failed' && !isRetryablePublishFailure(output)) {
-        return { output, attempts: attempt };
-      }
-      lastOutput = output;
+      output = await adapter.publish(input);
     } catch (err) {
-      lastError = err;
+      const message = err instanceof Error ? err.message : 'External platform request failed unexpectedly.';
+      const uncertainOutput: PlatformAdapterPublishOutput = {
+        post_id: '',
+        url: '',
+        status: 'failed',
+        ai_label_applied: input.ai_disclosure,
+        error: `Publish outcome is uncertain; automatic retry suppressed: ${message}`,
+        retryable: false,
+      };
+      await finishClaim('uncertain', uncertainOutput);
+      return { output: uncertainOutput, attempts: attempt };
     }
+
+    if (output.status === 'published' || output.status === 'scheduled_staggered') {
+      await finishClaim(output.status === 'published' ? 'published' : 'scheduled', output);
+      return { output, attempts: attempt };
+    }
+    if (output.status === 'blocked_oauth') {
+      await finishClaim('blocked_oauth', output);
+      return { output, attempts: attempt };
+    }
+    // Immediate submissions retry only when an adapter explicitly certifies the
+    // failure as safe to replay. Unknown/ambiguous failures remain terminal.
+    if (output.retryable !== true) {
+      await finishClaim('failed', output);
+      return { output, attempts: attempt };
+    }
+    lastOutput = output;
   }
 
   if (lastOutput) {
+    await finishClaim('failed', lastOutput);
     return { output: lastOutput, attempts: maxAttempts };
   }
-  throw lastError instanceof Error
-    ? lastError
-    : new Error(`Adapter ${adapter.platform} failed after ${maxAttempts} attempts`);
+  const fallback: PlatformAdapterPublishOutput = {
+    post_id: '',
+    url: '',
+    status: 'failed',
+    ai_label_applied: input.ai_disclosure,
+    error: 'Publish failed without a provider result.',
+    retryable: false,
+  };
+  await finishClaim('uncertain', fallback);
+  return { output: fallback, attempts: maxAttempts };
 }
 
 function mapComposioResultToPublishOutput(
@@ -780,7 +932,7 @@ export const farcasterAdapter: PlatformAdapter = {
           embeds: [{ url: input.video_url }],
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await readJsonResponseWithLimit<any>(res, 512 * 1024) ?? {}) as {
         cast?: { hash?: string; author?: { username?: string } };
         message?: string;
       };
@@ -988,7 +1140,7 @@ export async function executeAutoPublishPipeline(params: {
 
       const delayMin = staggerMap[platformId] ?? 0;
       const scheduledTimestamp = new Date(Date.now() + delayMin * 60000);
-      const idempotencyKey = `sf_idem_u${params.userUid.slice(0, 8)}_p${params.projectId}_${platformId}_${Buffer.from(platformMeta.title).toString('hex').slice(0, 8)}`;
+      const idempotencyKey = createImmediatePublishIdempotencyKey(params.projectId, platformId, platformMeta.title);
 
       // Stagger later platforms instead of posting everything at once.
       if (delayMin > 0) {
@@ -1055,9 +1207,13 @@ export async function executeAutoPublishPipeline(params: {
       scheduled_delay_min: staggerMap[platformId] ?? 0,
       title_pattern_used: winningPattern,
       ai_label_applied: aiDisclosureEnabled,
-      idempotency_key: `${jobId}:${platformId}`,
-      attempts: 3,
-      error: res.reason instanceof Error ? res.reason.message : 'Platform upload failed after 3 retries',
+      idempotency_key: createImmediatePublishIdempotencyKey(
+        params.projectId,
+        platformId,
+        metadata.platforms.find((item) => item.platform === platformId)?.title || metadata.titles.primary
+      ),
+      attempts: 0,
+      error: res.reason instanceof Error ? res.reason.message : 'Platform submission failed before a result was recorded.',
     };
   });
 

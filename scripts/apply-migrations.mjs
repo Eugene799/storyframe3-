@@ -37,6 +37,7 @@ const LEGACY_MIGRATION_MARKERS = {
     'observability_events',
   ],
   '0002_oauth_state_nonces.sql': ['oauth_state_nonces'],
+  '0003_provider_tasks.sql': ['provider_tasks'],
 };
 
 export async function runMigrations({

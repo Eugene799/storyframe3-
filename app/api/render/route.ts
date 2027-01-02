@@ -30,7 +30,11 @@ import { and, eq } from 'drizzle-orm';
 import { getServerEnvConfig } from '@/src/lib/env-config.ts';
 import {
   encryptOAuthToken,
+  downloadAndStoreExternalVideoToR2,
   validateSafeExternalUrl,
+  readResponseBodyWithLimit,
+  readJsonRequestBodyWithLimit,
+  readJsonResponseWithLimit,
   uploadMediaBufferToR2,
   uploadMediaFileToR2,
   generateSignedMediaUrl,
@@ -90,35 +94,32 @@ export async function GET(req: NextRequest) {
       if (cloudStatus.status === 'done' && cloudStatus.videoUrl) {
         const safeCheck = validateSafeExternalUrl(cloudStatus.videoUrl);
         if (safeCheck.valid) {
-          const dlRes = await fetch(cloudStatus.videoUrl, { signal: AbortSignal.timeout(15000) });
-          if (dlRes.ok) {
-            const arrBuf = await dlRes.arrayBuffer();
-            if (arrBuf.byteLength > 1024) {
-              const cloudKey = `renders/${decoded.uid}/project_${job.projectId}_json2video_${job.id}.mp4`;
-              const uploaded = await uploadMediaBufferToR2({
-                objectKey: cloudKey,
-                body: Buffer.from(arrBuf),
-                contentType: 'video/mp4',
-              });
-              const [updated] = await db
-                .update(renderJobs)
-                .set({
-                  status: 'completed',
-                  progress: 100,
-                  outputUrl: uploaded.signedUrl,
-                  r2ObjectKey: cloudKey,
-                  fileSizeBytes: arrBuf.byteLength,
-                  videoCodec: 'h264/aac (json2video)',
-                  updatedAt: new Date(),
-                })
-                .where(eq(renderJobs.id, job.id))
-                .returning();
-              return NextResponse.json({
-                renderJob: updated,
-                signedDownloadUrl: uploaded.signedUrl,
-                cloudStatus,
-              });
-            }
+          const cloudKey = `renders/${decoded.uid}/project_${job.projectId}_json2video_${job.id}.mp4`;
+          const uploaded = await downloadAndStoreExternalVideoToR2({
+            sourceUrl: cloudStatus.videoUrl,
+            objectKey: cloudKey,
+            maxBytes: 512 * 1024 * 1024,
+            timeoutMs: 120_000,
+          });
+          if (uploaded.sizeBytes > 1024) {
+            const [updated] = await db
+              .update(renderJobs)
+              .set({
+                status: 'completed',
+                progress: 100,
+                outputUrl: uploaded.signedUrl,
+                r2ObjectKey: cloudKey,
+                fileSizeBytes: uploaded.sizeBytes,
+                videoCodec: 'h264/aac (json2video)',
+                updatedAt: new Date(),
+              })
+              .where(eq(renderJobs.id, job.id))
+              .returning();
+            return NextResponse.json({
+              renderJob: updated,
+              signedDownloadUrl: uploaded.signedUrl,
+              cloudStatus,
+            });
           }
         }
       }
@@ -156,7 +157,20 @@ export async function POST(req: NextRequest) {
 
     // 1. Live Stripe Webhook Endpoint (POST /api/render with verified stripe-signature header)
     if (stripeSigHeader) {
-      const rawBody = await req.text();
+      // Stripe webhook delivery is unauthenticated until its signature is checked.
+      // Bound the raw body before buffering/parsing it to prevent oversized requests
+      // from exhausting the web process.
+      const webhookBody = await readResponseBodyWithLimit(
+        new Response(req.body, { headers: req.headers }),
+        1024 * 1024
+      );
+      if (!webhookBody) {
+        return NextResponse.json(
+          { error: 'Stripe webhook payload must be between 1 byte and 1 MB.' },
+          { status: 413 }
+        );
+      }
+      const rawBody = webhookBody.toString('utf8');
       const verification = verifyStripeWebhookSignature(
         rawBody,
         stripeSigHeader,
@@ -247,7 +261,11 @@ export async function POST(req: NextRequest) {
 
     // All non-webhook actions require a verified Firebase Auth ID token
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 1048576);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const action = String(body.action || 'create_render');
 
     if (action === 'simulate_stripe_webhook') {
@@ -768,7 +786,7 @@ export async function POST(req: NextRequest) {
         body: params.toString(),
       });
 
-      const sessionData = await stripeRes.json().catch(() => ({}));
+      const sessionData = await readJsonResponseWithLimit<any>(stripeRes, 256 * 1024) ?? {};
       if (!stripeRes.ok || !sessionData.url) {
         return NextResponse.json(
           {
@@ -820,7 +838,7 @@ export async function POST(req: NextRequest) {
           signal: AbortSignal.timeout(10000),
         }
       );
-      const customerData = await customerLookupRes.json().catch(() => ({}));
+      const customerData = await readJsonResponseWithLimit<any>(customerLookupRes, 256 * 1024) ?? {};
       const customerId = customerData?.data?.[0]?.id;
 
       if (!customerLookupRes.ok || !customerId) {
@@ -846,7 +864,7 @@ export async function POST(req: NextRequest) {
         body: portalParams.toString(),
         signal: AbortSignal.timeout(10000),
       });
-      const portalData = await portalRes.json().catch(() => ({}));
+      const portalData = await readJsonResponseWithLimit<any>(portalRes, 256 * 1024) ?? {};
 
       if (!portalRes.ok || !portalData.url) {
         return NextResponse.json(

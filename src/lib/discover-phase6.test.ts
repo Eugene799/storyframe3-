@@ -570,7 +570,7 @@ test('Phase D6: Scheduled 14-day public trend-cache purge removes expired public
     assert.ok(purgeResult.purgedReferences >= 1);
     assert.ok(purgeResult.purgedCacheRuns >= 1);
     assert.ok(purgeResult.purgedObservations >= 1);
-    assert.equal(purgeResult.retentionWindowDays, 14);
+    assert.equal(purgeResult.retentionWindowDays, 13);
   } finally {
     await withDiscoverUserRls('system:retention_cleanup', async (tx) => {
       await tx.delete(discoverEvidenceReferences).where(eq(discoverEvidenceReferences.id, refId));

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { toApiErrorResponse, verifyBearerToken } from '@/src/lib/firebase-admin.ts';
 import { ensureDirectorProfileAndSeed } from '@/src/lib/studio-repository.ts';
 import {
@@ -73,7 +74,11 @@ export async function POST(req: NextRequest) {
         decoded.email || `${decoded.uid}@users.storyframe.studio`,
         decoded.name
       );
-      const body = await req.json();
+      const parsedBody = await readJsonRequestBodyWithLimit(req, 1048576);
+      if (!parsedBody.ok) {
+        return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+      }
+      const body = parsedBody.body;
       const action = String(body.action || '').trim().toLowerCase();
 
       if (action === 'save_brand_kit') {
@@ -82,7 +87,9 @@ export async function POST(req: NextRequest) {
           id: body.id ? Number(body.id) : null,
           name: body.name ? String(body.name) : null,
           brandKit: pickBrandKitFields(
-            body.brandKit && typeof body.brandKit === 'object' ? body.brandKit : body
+            body.brandKit && typeof body.brandKit === 'object'
+              ? (body.brandKit as Record<string, unknown>)
+              : body
           ),
           isDefault: body.isDefault !== false,
         });

@@ -226,13 +226,18 @@ test('Phase D5: public cache privacy guard and YouTube 30-day retention audit en
         retrievedAt: now,
         retentionPurgeAt: new Date(now.getTime() + 45 * 24 * 3600 * 1000),
       },
+      {
+        id: 'devid_over14days01',
+        retrievedAt: now,
+        retentionPurgeAt: new Date(now.getTime() + 15 * 24 * 3600 * 1000),
+      },
     ],
     now
   );
 
   assert.equal(audit.compliant, false);
   assert.deepEqual(audit.expiredIds, ['devid_expired01']);
-  assert.deepEqual(audit.overCapIds, ['devid_overcap01']);
+  assert.deepEqual(audit.overCapIds, ['devid_overcap01', 'devid_over14days01']);
 });
 
 test('Phase D5: long-form extractable short-clip handoff routes cleanly to 9:16 pipeline with aligned duration', () => {

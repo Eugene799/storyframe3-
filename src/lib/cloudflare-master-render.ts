@@ -8,7 +8,7 @@ import {
   renderJobs,
 } from '@/src/db/schema.ts';
 import { buildCloudflareRendererAuthHeaders } from '@/src/lib/cloudflare-renderer-auth.ts';
-import { generateSignedMediaUrl } from '@/src/lib/crypto-and-storage.ts';
+import { generateSignedMediaUrl, readJsonResponseWithLimit } from '@/src/lib/crypto-and-storage.ts';
 
 const DEFAULT_RENDERER_URL =
   'https://storyframe-renderer-poc.eugenemcmillian26.workers.dev';
@@ -306,7 +306,7 @@ export async function enqueueCloudflareMasterRender(input: {
     body,
     signal: AbortSignal.timeout(12_000),
   });
-  const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  const result = (await readJsonResponseWithLimit<any>(response, 1024 * 1024) ?? {}) as Record<string, unknown>;
   if (!response.ok || result.accepted !== true) {
     throw new Error(
       `Cloudflare renderer enqueue failed (HTTP ${response.status}): ${String(result.error || 'unexpected response').slice(0, 240)}`
@@ -333,7 +333,7 @@ async function getCloudflareStatus(projectId: string, jobId: string) {
     signal: AbortSignal.timeout(10_000),
   });
   if (response.status === 404) return null;
-  const result = (await response.json().catch(() => ({}))) as Record<string, any>;
+  const result = (await readJsonResponseWithLimit<any>(response, 1024 * 1024) ?? {}) as Record<string, any>;
   if (!response.ok) {
     throw new Error(
       `Cloudflare renderer status failed (HTTP ${response.status}): ${String(result.error || 'unknown error').slice(0, 200)}`

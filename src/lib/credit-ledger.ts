@@ -77,43 +77,45 @@ export async function checkAndDeductCredits(params: {
     return { creditsDeducted: 0, balanceAfter: existing?.creditsRemaining ?? 0 };
   }
 
-  const [updated] = await db
-    .update(profiles)
-    .set({
-      creditsRemaining: sql`${profiles.creditsRemaining} - ${cost}`,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(profiles.uid, params.userUid), gte(profiles.creditsRemaining, cost)))
-    .returning({
-      uid: profiles.uid,
-      creditsRemaining: profiles.creditsRemaining,
+  return db.transaction(async (tx) => {
+    const [updated] = await tx
+      .update(profiles)
+      .set({
+        creditsRemaining: sql`${profiles.creditsRemaining} - ${cost}`,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(profiles.uid, params.userUid), gte(profiles.creditsRemaining, cost)))
+      .returning({
+        uid: profiles.uid,
+        creditsRemaining: profiles.creditsRemaining,
+      });
+
+    if (!updated) {
+      const [existing] = await tx
+        .select({ creditsRemaining: profiles.creditsRemaining })
+        .from(profiles)
+        .where(eq(profiles.uid, params.userUid));
+      throw new InsufficientCreditsError(
+        cost,
+        existing?.creditsRemaining ?? 0,
+        params.operationLabel || params.operationType
+      );
+    }
+
+    await tx.insert(creditTransactions).values({
+      userUid: params.userUid,
+      operationType: params.operationType,
+      creditsDelta: -cost,
+      balanceAfter: updated.creditsRemaining,
+      projectId: params.projectId ?? null,
+      metadataJson: params.metadata ?? null,
     });
 
-  if (!updated) {
-    const [existing] = await db
-      .select({ creditsRemaining: profiles.creditsRemaining })
-      .from(profiles)
-      .where(eq(profiles.uid, params.userUid));
-    throw new InsufficientCreditsError(
-      cost,
-      existing?.creditsRemaining ?? 0,
-      params.operationLabel || params.operationType
-    );
-  }
-
-  await db.insert(creditTransactions).values({
-    userUid: params.userUid,
-    operationType: params.operationType,
-    creditsDelta: -cost,
-    balanceAfter: updated.creditsRemaining,
-    projectId: params.projectId ?? null,
-    metadataJson: params.metadata ?? null,
+    return {
+      creditsDeducted: cost,
+      balanceAfter: updated.creditsRemaining,
+    };
   });
-
-  return {
-    creditsDeducted: cost,
-    balanceAfter: updated.creditsRemaining,
-  };
 }
 
 /**
@@ -133,19 +135,19 @@ export async function refundCreditsOnFailure(params: {
   }
 
   try {
-    const [updated] = await db
-      .update(profiles)
-      .set({
-        creditsRemaining: sql`${profiles.creditsRemaining} + ${amount}`,
-        updatedAt: new Date(),
-      })
-      .where(eq(profiles.uid, params.userUid))
-      .returning({
-        creditsRemaining: profiles.creditsRemaining,
-      });
+    return await db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(profiles)
+        .set({
+          creditsRemaining: sql`${profiles.creditsRemaining} + ${amount}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(profiles.uid, params.userUid))
+        .returning({ creditsRemaining: profiles.creditsRemaining });
 
-    if (updated) {
-      await db.insert(creditTransactions).values({
+      if (!updated) return { refunded: 0, balanceAfter: null };
+
+      await tx.insert(creditTransactions).values({
         userUid: params.userUid,
         operationType: `refund_${params.operationType}`,
         creditsDelta: amount,
@@ -156,12 +158,11 @@ export async function refundCreditsOnFailure(params: {
         },
       });
       return { refunded: amount, balanceAfter: updated.creditsRemaining };
-    }
+    });
   } catch (refundError) {
     console.error('Failed to issue automatic credit refund:', refundError);
+    return { refunded: 0, balanceAfter: null };
   }
-
-  return { refunded: 0, balanceAfter: null };
 }
 
 /**
@@ -182,130 +183,130 @@ export async function processVerifiedStripeWebhookEvent(params: {
   profile: typeof profiles.$inferSelect | null;
 }> {
   const planSpec = getPlanById(params.targetPlanId);
-
-  // Verify the target user actually exists in profiles before granting entitlements
-  const [existingProfile] = await db
-    .select()
-    .from(profiles)
-    .where(eq(profiles.uid, params.targetUid));
-
-  if (!existingProfile) {
-    return {
-      duplicate: false,
-      userFound: false,
-      planActivated: planSpec.id,
-      trackActivated: planSpec.trackId,
-      creditsAdded: 0,
-      profile: null,
-    };
-  }
-
   const shouldCredit =
     params.eventType === 'checkout.session.completed' ||
     params.eventType === 'invoice.paid' ||
     params.eventType === 'customer.subscription.created' ||
     params.eventType === 'customer.subscription.updated';
-
   const creditsDelta = shouldCredit ? planSpec.credits : 0;
 
-  // Atomic idempotency claim via UNIQUE(event_id)
-  const inserted = await db
-    .insert(stripeWebhookEvents)
-    .values({
-      eventId: params.eventId,
-      eventType: params.eventType,
-      userUid: params.targetUid,
-      planId: planSpec.id,
-      creditsDelta,
-    })
-    .onConflictDoNothing({ target: stripeWebhookEvents.eventId })
-    .returning({ id: stripeWebhookEvents.id });
+  return db.transaction(async (tx) => {
+    // Keep the user lookup, idempotency claim, and every entitlement write in one
+    // transaction. A failed write rolls back the claim so Stripe can safely retry.
+    const [existingProfile] = await tx
+      .select()
+      .from(profiles)
+      .where(eq(profiles.uid, params.targetUid));
 
-  if (inserted.length === 0) {
+    if (!existingProfile) {
+      return {
+        duplicate: false,
+        userFound: false,
+        planActivated: planSpec.id,
+        trackActivated: planSpec.trackId,
+        creditsAdded: 0,
+        profile: null,
+      };
+    }
+
+    const inserted = await tx
+      .insert(stripeWebhookEvents)
+      .values({
+        eventId: params.eventId,
+        eventType: params.eventType,
+        userUid: params.targetUid,
+        planId: planSpec.id,
+        creditsDelta,
+      })
+      .onConflictDoNothing({ target: stripeWebhookEvents.eventId })
+      .returning({ id: stripeWebhookEvents.id });
+
+    if (inserted.length === 0) {
+      return {
+        duplicate: true,
+        userFound: true,
+        planActivated: existingProfile.planTier,
+        trackActivated: planSpec.trackId,
+        creditsAdded: 0,
+        profile: existingProfile,
+      };
+    }
+
+    if (shouldCredit) {
+      const [updatedProfile] = await tx
+        .update(profiles)
+        .set({
+          planTier: planSpec.id,
+          creditsRemaining: sql`${profiles.creditsRemaining} + ${creditsDelta}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(profiles.uid, params.targetUid))
+        .returning();
+
+      await tx
+        .update(userSettings)
+        .set({
+          defaultQualityTier: planSpec.trackId,
+          updatedAt: new Date(),
+        })
+        .where(eq(userSettings.userUid, params.targetUid));
+
+      if (updatedProfile) {
+        await tx.insert(creditTransactions).values({
+          userUid: params.targetUid,
+          operationType: `stripe_${params.eventType}`,
+          creditsDelta,
+          balanceAfter: updatedProfile.creditsRemaining,
+          metadataJson: { eventId: params.eventId, planId: planSpec.id },
+        });
+      }
+
+      return {
+        duplicate: false,
+        userFound: true,
+        planActivated: planSpec.id,
+        trackActivated: planSpec.trackId,
+        creditsAdded: creditsDelta,
+        profile: updatedProfile || existingProfile,
+      };
+    }
+
+    if (params.eventType === 'customer.subscription.deleted') {
+      const fallbackPlan = getPlanById('draft_starter');
+      const [updatedProfile] = await tx
+        .update(profiles)
+        .set({
+          planTier: fallbackPlan.id,
+          updatedAt: new Date(),
+        })
+        .where(eq(profiles.uid, params.targetUid))
+        .returning();
+
+      await tx
+        .update(userSettings)
+        .set({
+          defaultQualityTier: 'fast_preview',
+          updatedAt: new Date(),
+        })
+        .where(eq(userSettings.userUid, params.targetUid));
+
+      return {
+        duplicate: false,
+        userFound: true,
+        planActivated: fallbackPlan.id,
+        trackActivated: 'fast_preview',
+        creditsAdded: 0,
+        profile: updatedProfile || existingProfile,
+      };
+    }
+
     return {
-      duplicate: true,
+      duplicate: false,
       userFound: true,
       planActivated: existingProfile.planTier,
       trackActivated: planSpec.trackId,
       creditsAdded: 0,
       profile: existingProfile,
     };
-  }
-
-  if (shouldCredit) {
-    const [updatedProfile] = await db
-      .update(profiles)
-      .set({
-        planTier: planSpec.id,
-        creditsRemaining: sql`${profiles.creditsRemaining} + ${creditsDelta}`,
-        updatedAt: new Date(),
-      })
-      .where(eq(profiles.uid, params.targetUid))
-      .returning();
-
-    await db
-      .update(userSettings)
-      .set({
-        defaultQualityTier: planSpec.trackId,
-        updatedAt: new Date(),
-      })
-      .where(eq(userSettings.userUid, params.targetUid));
-
-    if (updatedProfile) {
-      await db.insert(creditTransactions).values({
-        userUid: params.targetUid,
-        operationType: `stripe_${params.eventType}`,
-        creditsDelta,
-        balanceAfter: updatedProfile.creditsRemaining,
-        metadataJson: { eventId: params.eventId, planId: planSpec.id },
-      });
-    }
-
-    return {
-      duplicate: false,
-      userFound: true,
-      planActivated: planSpec.id,
-      trackActivated: planSpec.trackId,
-      creditsAdded: creditsDelta,
-      profile: updatedProfile || existingProfile,
-    };
-  }
-
-  if (params.eventType === 'customer.subscription.deleted') {
-    const fallbackPlan = getPlanById('draft_starter');
-    const [updatedProfile] = await db
-      .update(profiles)
-      .set({
-        planTier: fallbackPlan.id,
-        updatedAt: new Date(),
-      })
-      .where(eq(profiles.uid, params.targetUid))
-      .returning();
-
-    await db
-      .update(userSettings)
-      .set({
-        defaultQualityTier: 'fast_preview',
-        updatedAt: new Date(),
-      })
-      .where(eq(userSettings.userUid, params.targetUid));
-
-    return {
-      duplicate: false,
-      userFound: true,
-      planActivated: fallbackPlan.id,
-      trackActivated: 'fast_preview',
-      creditsAdded: 0,
-      profile: updatedProfile || existingProfile,
-    };
-  }
-
-  return {
-    duplicate: false,
-    userFound: true,
-    planActivated: existingProfile.planTier,
-    trackActivated: planSpec.trackId,
-    creditsAdded: 0,
-    profile: existingProfile,
-  };
+  });
 }

@@ -20,7 +20,7 @@ import {
   validateCompleteNarrationSentence,
 } from '@/src/lib/script-sanitizer-and-bible.ts';
 import { measureAudioDataUriDurationSec } from '@/src/lib/visual-qa-gate.ts';
-import { uploadMediaBufferToR2 } from '@/src/lib/crypto-and-storage.ts';
+import { uploadMediaBufferToR2, readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { buildCaptionCues } from '@/src/lib/scene-planner.ts';
 import { db } from '@/src/db/index.ts';
 import { assets, scenes, providerUsage } from '@/src/db/schema.ts';
@@ -51,7 +51,11 @@ export async function POST(req: NextRequest) {
       decoded.name
     );
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 524288);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const rawText = String(body.text || '').trim();
     const voiceName = String(body.voiceName || 'Kore');
     const stylePrompt = String(body.stylePrompt || 'Clear, authoritative documentary narrator');

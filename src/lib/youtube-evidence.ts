@@ -1,3 +1,4 @@
+import { readJsonResponseWithLimit } from './safe-json-response.ts';
 import { createStableDiscoverId } from './discover-ideas.ts';
 
 /**
@@ -7,7 +8,7 @@ import { createStableDiscoverId } from './discover-ideas.ts';
  * - Auth: Public `videos.list(chart=mostPopular)` and `search.list` work with a server-side API key (`YOUTUBE_API_KEY` or `GOOGLE_YOUTUBE_API_KEY`). No user OAuth required.
  * - Endpoints: Strictly hardcoded to `https://youtube.googleapis.com/youtube/v3/videos` and `/search`. Never follows arbitrary user-supplied URLs.
  * - Quotas: Do not hard-code remembered quota balances; detect real HTTP 403 `quotaExceeded` / `dailyLimitExceeded` / `rateLimitExceeded` responses and degrade gracefully.
- * - Retention: Non-Authorized public YouTube data MUST NOT be stored longer than 30 calendar days. We enforce a strict 14-day retention ceiling (`YOUTUBE_RETENTION_MAX_MS`) and auto-purge expired rows.
+ * - Retention: Non-Authorized public YouTube data MUST NOT be stored longer than 30 calendar days. We expire cached evidence after 13 days and run a daily purge, guaranteeing removal within 14 days.
  * - Derived metrics separation: Raw provider-supplied statistics live exclusively in `providerMetrics`; any application-computed assessment (such as growth across two timestamped observations) lives in `applicationAssessment` and is explicitly marked as application-derived, not an official YouTube metric.
  */
 
@@ -17,7 +18,7 @@ export const YOUTUBE_WATCH_BASE = 'https://www.youtube.com/watch?v=';
 // Revalidation windows (cache freshness) vs. retention purge ceiling (strictly < 30 days per YouTube Developer Policies)
 export const CHART_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 export const SEARCH_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
-export const YOUTUBE_RETENTION_MAX_MS = 14 * 24 * 60 * 60 * 1000; // 14 days (strictly <= 30-day policy cap)
+export const YOUTUBE_RETENTION_MAX_MS = 13 * 24 * 60 * 60 * 1000; // 13-day TTL + daily purge = <=14-day maximum retention
 export const MIN_GROWTH_COMPARISON_WINDOW_MS = 60 * 60 * 1000; // 60 minutes minimum between comparable observations
 export const RECENT_PUBLICATION_WINDOW_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 
@@ -707,7 +708,7 @@ export async function fetchYouTubeMostPopularChart(params: {
       };
     }
 
-    const body = await res.json().catch(() => ({}));
+    const body = await readJsonResponseWithLimit<any>(res, 2 * 1024 * 1024) ?? {};
     if (!res.ok) {
       const classified = classifyYouTubeError(res.status, body);
       return {
@@ -866,7 +867,7 @@ export async function fetchYouTubeNicheSearch(params: {
       signal: AbortSignal.timeout(10_000),
     });
 
-    const searchBody = await searchRes.json().catch(() => ({}));
+    const searchBody = await readJsonResponseWithLimit<any>(searchRes, 2 * 1024 * 1024) ?? {};
     if (!searchRes.ok) {
       const classified = classifyYouTubeError(searchRes.status, searchBody);
       return {
@@ -925,7 +926,7 @@ export async function fetchYouTubeNicheSearch(params: {
       signal: AbortSignal.timeout(10_000),
     });
 
-    const videosBody = await videosRes.json().catch(() => ({}));
+    const videosBody = await readJsonResponseWithLimit<any>(videosRes, 2 * 1024 * 1024) ?? {};
     const itemsToNormalize: RawYouTubeVideoItem[] =
       videosRes.ok && Array.isArray((videosBody as { items?: RawYouTubeVideoItem[] }).items)
         ? (videosBody as { items: RawYouTubeVideoItem[] }).items

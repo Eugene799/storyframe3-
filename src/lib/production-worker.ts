@@ -1,5 +1,6 @@
 import { drainNextProductionStage, type DrainStageResult } from './production-pipeline.ts';
 import { dispatchAllDueScheduledPublishingJobs } from './auto-publisher.ts';
+import { purgeExpiredPublicYouTubeEvidenceDetailed } from './discover-evidence-repository.ts';
 import { recordObservabilityEvent } from './observability.ts';
 
 export interface ProductionWorkerLogEvent {
@@ -8,6 +9,7 @@ export interface ProductionWorkerLogEvent {
 
 export interface ProductionWorkerOptions {
   pollIntervalMs?: number;
+  retentionCleanupIntervalMs?: number;
   signal?: AbortSignal;
   maxStages?: number;
   onLog?: (event: ProductionWorkerLogEvent) => void;
@@ -87,8 +89,41 @@ export async function runProductionWorker(
   const log = options.onLog || ((event) => console.log(`[production-worker] ${event.message}`));
   let processedStages = 0;
   let consecutiveTransientFailures = 0;
+  const retentionCleanupIntervalMs = Number.isFinite(options.retentionCleanupIntervalMs) &&
+    (options.retentionCleanupIntervalMs ?? 0) > 0
+      ? options.retentionCleanupIntervalMs!
+      : 24 * 60 * 60 * 1000;
+  let nextRetentionCleanupAt = 0;
 
   while (!options.signal?.aborted) {
+    if (Date.now() >= nextRetentionCleanupAt) {
+      try {
+        const retention = await withTransientWorkerRetry(
+          () => purgeExpiredPublicYouTubeEvidenceDetailed('system:retention_cleanup'),
+          options.signal
+        );
+        const message = `Public YouTube retention cleanup: ${retention.purgedReferences} references, ${retention.purgedCacheRuns} cache runs, and ${retention.purgedObservations} observations purged.`;
+        log({ message });
+        await recordObservabilityEvent({
+          level: 'info',
+          category: 'worker.retention',
+          message,
+          success: true,
+          metadata: {
+            purgedReferences: retention.purgedReferences,
+            purgedCacheRuns: retention.purgedCacheRuns,
+            purgedObservations: retention.purgedObservations,
+            retentionWindowDays: retention.retentionWindowDays,
+            executedAt: retention.executedAt,
+          },
+        }).catch(() => undefined);
+        nextRetentionCleanupAt = Date.now() + retentionCleanupIntervalMs;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log({ message: `Public YouTube retention cleanup failed: ${message}` });
+        nextRetentionCleanupAt = Date.now() + 15 * 60 * 1000;
+      }
+    }
     try {
       const result = await withTransientWorkerRetry(
         () => runProductionWorkerOnce(),

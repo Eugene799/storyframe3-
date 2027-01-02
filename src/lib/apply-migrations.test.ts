@@ -10,9 +10,25 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const migrationScript = path.join(root, 'scripts/apply-migrations.mjs');
 
 const LEGACY_TABLES_SQL = `
-CREATE TABLE profiles (id serial PRIMARY KEY);
+CREATE TABLE profiles (uid text PRIMARY KEY);
 CREATE TABLE user_settings (id serial PRIMARY KEY);
 CREATE TABLE projects (id serial PRIMARY KEY);
+CREATE TABLE scenes (id serial PRIMARY KEY);
+CREATE TABLE assets (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  title text NOT NULL,
+  asset_type text NOT NULL,
+  storage_provider text DEFAULT 'cloudflare_r2' NOT NULL,
+  object_key text NOT NULL,
+  media_url text NOT NULL,
+  mime_type text DEFAULT 'image/jpeg' NOT NULL,
+  aspect_ratio text DEFAULT '16:9' NOT NULL,
+  size_bytes integer DEFAULT 245000 NOT NULL,
+  provider_name text DEFAULT 'gemini' NOT NULL,
+  created_at timestamp DEFAULT now() NOT NULL
+);
+
 CREATE TABLE publishing_jobs (id serial PRIMARY KEY);
 CREATE TABLE studio_brand_kits (id serial PRIMARY KEY);
 CREATE TABLE publishing_presets (id serial PRIMARY KEY);
@@ -91,16 +107,25 @@ test('apply-migrations applies every SQL file on a fresh database and is idempot
     assert.match(first.stdout, /Applied: 0000_release_schema\.sql/);
     assert.match(first.stdout, /Applied: 0001_studio_workflow\.sql/);
     assert.match(first.stdout, /Applied: 0002_oauth_state_nonces\.sql/);
+    assert.match(first.stdout, /Applied: 0003_provider_tasks\.sql/);
+    assert.match(first.stdout, /Applied: 0004_provider_task_asset_idempotency\.sql/);
     assert.deepEqual(await appliedMigrationNames(pglite), [
       '0000_release_schema.sql',
       '0001_studio_workflow.sql',
       '0002_oauth_state_nonces.sql',
+      '0003_provider_tasks.sql',
+      '0004_provider_task_asset_idempotency.sql',
+      '0005_publish_submission_claims.sql',
     ]);
 
     const table = await pglite.query<{ table_name: string | null }>(
       "SELECT to_regclass('public.oauth_state_nonces')::text AS table_name"
     );
     assert.equal(table.rows[0]?.table_name, 'oauth_state_nonces');
+    const providerTasks = await pglite.query<{ table_name: string | null }>(
+      "SELECT to_regclass('public.provider_tasks')::text AS table_name"
+    );
+    assert.equal(providerTasks.rows[0]?.table_name, 'provider_tasks');
 
     const second = await runMigrationScript(env);
     assert.equal(second.code, 0, second.stderr || second.stdout);
@@ -110,6 +135,9 @@ test('apply-migrations applies every SQL file on a fresh database and is idempot
       '0000_release_schema.sql',
       '0001_studio_workflow.sql',
       '0002_oauth_state_nonces.sql',
+      '0003_provider_tasks.sql',
+      '0004_provider_task_asset_idempotency.sql',
+      '0005_publish_submission_claims.sql',
     ]);
   });
 });
@@ -121,17 +149,78 @@ test('apply-migrations baselines a legacy database and applies only new migratio
     assert.match(result.stdout, /Marked existing schema as applied: 0000_release_schema\.sql/);
     assert.match(result.stdout, /Marked existing schema as applied: 0001_studio_workflow\.sql/);
     assert.match(result.stdout, /Applied: 0002_oauth_state_nonces\.sql/);
+    assert.match(result.stdout, /Applied: 0003_provider_tasks\.sql/);
+    assert.match(result.stdout, /Applied: 0004_provider_task_asset_idempotency\.sql/);
     assert.doesNotMatch(result.stdout, /Applied: 0000_release_schema\.sql/);
 
     assert.deepEqual(await appliedMigrationNames(pglite), [
       '0000_release_schema.sql',
       '0001_studio_workflow.sql',
       '0002_oauth_state_nonces.sql',
+      '0003_provider_tasks.sql',
+      '0004_provider_task_asset_idempotency.sql',
+      '0005_publish_submission_claims.sql',
     ]);
     const table = await pglite.query<{ table_name: string | null }>(
       "SELECT to_regclass('public.oauth_state_nonces')::text AS table_name"
     );
     assert.equal(table.rows[0]?.table_name, 'oauth_state_nonces');
+    const providerTasks = await pglite.query<{ table_name: string | null }>(
+      "SELECT to_regclass('public.provider_tasks')::text AS table_name"
+    );
+    assert.equal(providerTasks.rows[0]?.table_name, 'provider_tasks');
+  });
+});
+
+test('apply-migrations baselines an existing provider task table instead of recreating it', async () => {
+  const existingProviderTasks = `
+CREATE TABLE provider_tasks (
+  id serial PRIMARY KEY,
+  user_uid text NOT NULL REFERENCES profiles(uid) ON DELETE CASCADE,
+  provider_name text NOT NULL,
+  external_task_id text NOT NULL,
+  project_id integer REFERENCES projects(id) ON DELETE CASCADE,
+  scene_id integer REFERENCES scenes(id) ON DELETE CASCADE,
+  status text DEFAULT 'pending' NOT NULL,
+  created_at timestamp DEFAULT now() NOT NULL,
+  updated_at timestamp DEFAULT now() NOT NULL,
+  UNIQUE(provider_name, external_task_id)
+);
+`;
+  await withMigrationDatabase(LEGACY_TABLES_SQL + existingProviderTasks, async ({ pglite, env }) => {
+    const result = await runMigrationScript(env);
+    assert.equal(result.code, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /Marked existing schema as applied: 0003_provider_tasks\.sql/);
+    assert.doesNotMatch(result.stdout, /Applied: 0003_provider_tasks\.sql/);
+    assert.match(result.stdout, /Applied: 0004_provider_task_asset_idempotency\.sql/);
+    assert.ok((await appliedMigrationNames(pglite)).includes('0003_provider_tasks.sql'));
+    const table = await pglite.query<{ table_name: string | null }>(
+      "SELECT to_regclass('public.provider_tasks')::text AS table_name"
+    );
+    assert.equal(table.rows[0]?.table_name, 'provider_tasks');
+  });
+});
+
+
+
+test('apply-migrations removes duplicate deterministic provider task assets before creating the unique index', async () => {
+  await withMigrationDatabase(LEGACY_TABLES_SQL, async ({ pglite, env }) => {
+    await pglite.exec(
+      "INSERT INTO profiles(uid) VALUES ('asset-dedupe-user'); " +
+      "INSERT INTO assets (user_uid, title, asset_type, object_key, media_url, provider_name) VALUES " +
+      "('asset-dedupe-user', 'VideoGen duplicate A', 'video', 'vault/asset-dedupe-user/videos/videogen_task_7.mp4', 'https://old.example/a.mp4', 'videogen'), " +
+      "('asset-dedupe-user', 'VideoGen duplicate B', 'video', 'vault/asset-dedupe-user/videos/videogen_task_7.mp4', 'https://old.example/b.mp4', 'videogen');"
+    );
+    const result = await runMigrationScript(env);
+    assert.equal(result.code, 0, result.stderr || result.stdout);
+    const duplicates = await pglite.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM assets WHERE user_uid = 'asset-dedupe-user' AND provider_name = 'videogen' AND object_key = 'vault/asset-dedupe-user/videos/videogen_task_7.mp4'"
+    );
+    assert.equal(duplicates.rows[0]?.count, 1);
+    const index = await pglite.query<{ index_name: string | null }>(
+      "SELECT to_regclass('public.uq_assets_provider_task_output')::text AS index_name"
+    );
+    assert.equal(index.rows[0]?.index_name, 'uq_assets_provider_task_output');
   });
 });
 

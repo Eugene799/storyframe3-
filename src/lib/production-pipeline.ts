@@ -714,8 +714,19 @@ async function getJobStatus(jobId: number): Promise<string | undefined> {
 async function requeueStageJob(
   job: typeof generationJobs.$inferSelect,
   checkpoint: StageCheckpoint,
-  options: { retryIncrement: boolean; errorInfo: string | null }
+  options: {
+    retryIncrement: boolean;
+    errorInfo: string | null;
+    requireExpiredLease?: boolean;
+  }
 ): Promise<boolean> {
+  const nowIso = new Date().toISOString();
+  const expiredLeaseGuard = options.requireExpiredLease
+    ? sql<boolean>`(
+        ${generationJobs.checkpointJson} -> 'lease' ->> 'expiresAt' IS NULL
+        OR (${generationJobs.checkpointJson} -> 'lease' ->> 'expiresAt') <= ${nowIso}
+      )`
+    : undefined;
   const [requeued] = await db
     .update(generationJobs)
     .set({
@@ -725,7 +736,13 @@ async function requeueStageJob(
       checkpointJson: { ...checkpoint, lease: null, error: null },
       updatedAt: new Date(),
     })
-    .where(and(eq(generationJobs.id, job.id), eq(generationJobs.status, job.status)))
+    .where(
+      and(
+        eq(generationJobs.id, job.id),
+        eq(generationJobs.status, job.status),
+        ...(expiredLeaseGuard ? [expiredLeaseGuard] : [])
+      )
+    )
     .returning({ id: generationJobs.id });
   return Boolean(requeued);
 }
@@ -889,6 +906,38 @@ function makeLease(workerId: string, attempt: number, startedAtMs: number): Leas
   };
 }
 
+export function createNonOverlappingLeaseHeartbeat(task: () => Promise<void>): () => Promise<void> {
+  let inFlight = false;
+  return async () => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      await task();
+    } finally {
+      inFlight = false;
+    }
+  };
+}
+
+export function createStageLeaseGuard(stage: PipelineStageName): {
+  markLost: () => void;
+  assertOwned: () => void;
+} {
+  let leaseLost = false;
+  return {
+    markLost: () => {
+      leaseLost = true;
+    },
+    assertOwned: () => {
+      if (leaseLost) {
+        throw new PipelineBusyError(
+          `Stage "${stage}" lost its worker lease; stopping stale work.`
+        );
+      }
+    },
+  };
+}
+
 export async function renewStageLease(params: {
   jobId: number;
   workerId: string;
@@ -896,14 +945,25 @@ export async function renewStageLease(params: {
   attemptStartedAt: number;
   checkpoint: StageCheckpoint;
 }): Promise<boolean> {
-  params.checkpoint.lease = makeLease(
+  const lease = makeLease(
     params.workerId,
     params.attempt,
     params.attemptStartedAt
   );
+  params.checkpoint.lease = lease;
   const [renewed] = await db
     .update(generationJobs)
-    .set({ checkpointJson: params.checkpoint, updatedAt: new Date() })
+    // Heartbeats and progress checkpoints may run concurrently. Patch only the
+    // lease key so a renewal cannot overwrite progress, cost, or scene state.
+    .set({
+      checkpointJson: sql`jsonb_set(
+        coalesce(${generationJobs.checkpointJson}, '{}'::jsonb),
+        '{lease}',
+        ${JSON.stringify(lease)}::jsonb,
+        true
+      )`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(generationJobs.id, params.jobId),
@@ -2855,8 +2915,10 @@ async function executeStageJob(
   let latestProviderName = 'storyframe_runner';
   let latestModelName = 'pipeline-stage';
   const completedAgents = new Set<number>();
+  const leaseGuard = createStageLeaseGuard(stage);
 
   const saveProgress = async (progressOverride?: number): Promise<void> => {
+    leaseGuard.assertOwned();
     const progress =
       progressOverride !== undefined
         ? clampProgress(progressOverride)
@@ -2967,10 +3029,23 @@ async function executeStageJob(
   try {
     await startStageAgents(ctx);
     const renewLease = async (): Promise<void> => {
-      await renewStageLease({ jobId: job.id, workerId, attempt, attemptStartedAt, checkpoint });
+      const renewed = await renewStageLease({
+        jobId: job.id,
+        workerId,
+        attempt,
+        attemptStartedAt,
+        checkpoint,
+      });
+      if (!renewed) {
+        leaseGuard.markLost();
+        console.error(
+          `Lost lease for project ${project.id} stage ${stage}; stopping stale work.`
+        );
+      }
     };
+    const renewLeaseWithoutOverlap = createNonOverlappingLeaseHeartbeat(renewLease);
     heartbeat = setInterval(() => {
-      void renewLease().catch((heartbeatError) => {
+      void renewLeaseWithoutOverlap().catch((heartbeatError) => {
         console.error(
           `Failed to renew lease for project ${project.id} stage ${stage}:`,
           heartbeatError
@@ -2979,6 +3054,7 @@ async function executeStageJob(
     }, PIPELINE_LEASE_HEARTBEAT_MS);
     heartbeat.unref();
     result = await STAGE_HANDLERS[stage](ctx);
+    leaseGuard.assertOwned();
   } catch (error) {
     if (error instanceof PipelineCancelledError) {
       const elapsedMs = previousDurationMs + (Date.now() - attemptStartedAt);
@@ -3402,10 +3478,55 @@ export async function queueProductionPipeline(
   });
 }
 
+async function waitForBackgroundWorkerCompletion(
+  projectId: number,
+  timeoutMs = 30 * 60 * 1000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const jobs = await loadProjectJobs(projectId);
+    const failed = jobs.find((job) => job.status === 'failed');
+    if (failed) {
+      throw new PipelineStageExecutionError(
+        failed.stage as PipelineStageName,
+        projectId,
+        failed.errorInfo || `Background worker failed stage "${failed.stage}".`
+      );
+    }
+    const cancelled = jobs.find((job) => job.status === 'cancelled');
+    if (cancelled) {
+      throw new PipelineCancelledError(
+        `Background worker cancelled stage "${cancelled.stage}".`
+      );
+    }
+    if (jobs.length === PIPELINE_STAGE_COUNT && jobs.every((job) => job.status === 'completed')) {
+      return;
+    }
+    if (!jobs.some((job) => job.status === 'queued' || job.status === 'running')) {
+      throw new PipelineControlError(
+        `Background worker stopped before completing project ${projectId}.`,
+        409
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new PipelineBusyError(
+    `Background worker did not finish project ${projectId} within ${Math.round(timeoutMs / 60000)} minutes.`
+  );
+}
+
 export async function executeMultiAgentProductionPipeline(
-  input: ProductionRunInput
+  input: ProductionRunInput,
+  options: { executionMode?: 'inline' | 'background_worker' } = {}
 ): Promise<ProductionPipelineResult> {
   const queued = await queueProductionPipeline(input);
+  if (options.executionMode === 'background_worker') {
+    // Render runs a durable background worker alongside the web process. In that
+    // deployment mode the request must observe the worker's persisted results,
+    // not compete with it to claim the same queued stage.
+    await waitForBackgroundWorkerCompletion(queued.project.id);
+    return buildPipelineResult(queued.project.id, input.userUid);
+  }
   for (let step = 0; step < PIPELINE_STAGE_COUNT; step += 1) {
     const result = await drainNextProductionStage({
       projectId: queued.project.id,
@@ -3455,6 +3576,7 @@ export async function resumeProductionPipeline(params: {
       const requeued = await requeueStageJob(job, checkpoint, {
         retryIncrement: true,
         errorInfo: 'Recovered after worker lease expired.',
+        requireExpiredLease: true,
       });
       if (!requeued) {
         throw new PipelineBusyError(`Stage "${job.stage}" changed state while resuming.`);
@@ -3682,6 +3804,7 @@ export async function recoverExpiredPipelineLeases(
     const requeued = await requeueStageJob(job, checkpoint, {
       retryIncrement: true,
       errorInfo: 'Recovered after worker lease expired.',
+      requireExpiredLease: true,
     });
     if (requeued) {
       recovered.push({

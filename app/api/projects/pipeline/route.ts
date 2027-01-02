@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { verifyBearerToken, toApiErrorResponse } from '@/src/lib/firebase-admin.ts';
 import { enforceRateLimit, withUserConcurrencyLock } from '@/src/lib/rate-limit.ts';
 import {
@@ -62,7 +63,11 @@ export async function POST(req: NextRequest) {
       label: 'pipeline control',
     });
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 128 * 1024);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const action = String(body.action || '').trim().toLowerCase();
     const projectId = Number(body.projectId || 0);
     if (!projectId) {

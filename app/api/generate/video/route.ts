@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   verifyBearerToken,
   toApiErrorResponse,
@@ -18,9 +18,10 @@ import {
   executeVideoGenScriptToVideo,
   pollVideoGenWorkflowRun,
 } from '@/src/lib/provider-registry.ts';
-import { downloadAndStoreExternalVideoToR2 } from '@/src/lib/crypto-and-storage.ts';
+import { downloadAndStoreExternalVideoToR2, readJsonRequestBodyWithLimit, renewStoredMediaUrl } from '@/src/lib/crypto-and-storage.ts';
 import { db } from '@/src/db/index.ts';
-import { assets, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
+import { assets, providerTasks, providerUsage, renderJobs, scenes } from '@/src/db/schema.ts';
+import { getInitialProviderTaskStatus } from '@/src/lib/provider-task-status.ts';
 
 async function downloadAndStoreGeneratedVideo(params: {
   sourceUrl: string;
@@ -46,16 +47,81 @@ async function downloadAndStoreGeneratedVideo(params: {
   };
 }
 
+ 
+async function getPersistedProviderTaskOutputUrl(params: {
+  userUid: string;
+  providerName: 'videogen' | 'everypixel_video';
+  objectKey: string;
+}): Promise<string | null> {
+  const [asset] = await db
+    .select()
+    .from(assets)
+    .where(and(
+      eq(assets.userUid, params.userUid),
+      eq(assets.providerName, params.providerName),
+      eq(assets.objectKey, params.objectKey)
+    ))
+    .limit(1);
+  if (!asset) return null;
+  if (asset.storageProvider !== 'cloudflare_r2' && asset.storageProvider !== 'local_signed') {
+    throw new Error('Stored provider-task output has an unsupported storage provider.');
+  }
+  const signedUrl = await renewStoredMediaUrl({
+    objectKey: asset.objectKey,
+    storageProvider: asset.storageProvider,
+    contentType: asset.mimeType,
+  });
+  await db.update(assets).set({ mediaUrl: signedUrl }).where(eq(assets.id, asset.id));
+  return signedUrl;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
     const videoGenRunId = req.nextUrl.searchParams.get('videoGenRunId')?.trim() || '';
     const taskId = req.nextUrl.searchParams.get('taskId')?.trim() || '';
     const sceneIdRaw = req.nextUrl.searchParams.get('sceneId');
-    const sceneId = sceneIdRaw ? Number(sceneIdRaw) : null;
+    const requestedSceneId = sceneIdRaw === null ? null : Number(sceneIdRaw);
 
     if (videoGenRunId) {
+      const [task] = await db
+        .select()
+        .from(providerTasks)
+        .where(and(
+          eq(providerTasks.providerName, 'videogen'),
+          eq(providerTasks.externalTaskId, videoGenRunId),
+          eq(providerTasks.userUid, decoded.uid)
+        ))
+        .limit(1);
+      if (!task) {
+        return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
+      }
+      if (sceneIdRaw !== null && (!Number.isSafeInteger(requestedSceneId) || task.sceneId !== requestedSceneId)) {
+        return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
+      }
+
+      const videoGenObjectKey = `vault/${decoded.uid}/videos/videogen_task_${task.id}.mp4`;
+      const existingVideoGenUrl = await getPersistedProviderTaskOutputUrl({
+        userUid: decoded.uid,
+        providerName: 'videogen',
+        objectKey: videoGenObjectKey,
+      });
+      if (existingVideoGenUrl) {
+        await db.update(providerTasks).set({ status: 'completed', updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
+        if (task.sceneId !== null) {
+          await db.update(scenes).set({ videoClipUrl: existingVideoGenUrl }).where(eq(scenes.id, task.sceneId));
+        }
+        return NextResponse.json({
+          videoGenRunId,
+          status: 'succeeded',
+          downloadUrl: existingVideoGenUrl,
+          note: 'VideoGen output was already persisted; renewed its signed URL.',
+        });
+      }
+
       const vgPoll = await pollVideoGenWorkflowRun(videoGenRunId);
+      const taskStatus = vgPoll.status === 'succeeded' ? 'completed' : vgPoll.status === 'failed' ? 'failed' : 'pending';
+      await db.update(providerTasks).set({ status: taskStatus, updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
       let persistedUrl: string | null = null;
       if (vgPoll.status === 'succeeded') {
         if (!vgPoll.downloadUrl) {
@@ -66,9 +132,27 @@ export async function GET(req: NextRequest) {
         }
         const stored = await downloadAndStoreGeneratedVideo({
           sourceUrl: vgPoll.downloadUrl,
-          objectKey: `vault/${decoded.uid}/videos/videogen_${videoGenRunId}.mp4`,
+          objectKey: videoGenObjectKey,
         });
         persistedUrl = stored.signedUrl;
+        if (task.sceneId !== null) {
+          await db.update(scenes).set({ videoClipUrl: stored.signedUrl }).where(eq(scenes.id, task.sceneId));
+        }
+        await db.insert(assets).values({
+          userUid: decoded.uid,
+          projectId: task.projectId,
+          sceneId: task.sceneId,
+          title: 'VideoGen AI Video',
+          assetType: 'video',
+          storageProvider: stored.storageProvider,
+          objectKey: stored.objectKey,
+          mediaUrl: stored.signedUrl,
+          mimeType: 'video/mp4',
+          aspectRatio: '16:9',
+          sizeBytes: stored.sizeBytes,
+          promptUsed: `VideoGen workflow ${videoGenRunId}`,
+          providerName: 'videogen',
+        }).onConflictDoNothing();
       }
       return NextResponse.json({
         videoGenRunId,
@@ -86,33 +170,59 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    let verifiedProjectId: number | null = null;
-    if (sceneId) {
-      const [existingScene] = await db.select().from(scenes).where(eq(scenes.id, sceneId));
-      if (!existingScene || !(await verifyProjectOwnership(existingScene.projectId, decoded.uid))) {
-        throw new ForbiddenError('You do not have permission to access this scene.');
+    const [task] = await db
+      .select()
+      .from(providerTasks)
+      .where(and(
+        eq(providerTasks.providerName, 'everypixel_video'),
+        eq(providerTasks.externalTaskId, taskId),
+        eq(providerTasks.userUid, decoded.uid)
+      ))
+      .limit(1);
+    if (!task) {
+      return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
+    }
+    if (sceneIdRaw !== null && (!Number.isSafeInteger(requestedSceneId) || task.sceneId !== requestedSceneId)) {
+      return NextResponse.json({ error: 'Video generation task was not found.' }, { status: 404 });
+    }
+
+    const everypixelObjectKey = `vault/${decoded.uid}/videos/everypixel_task_${task.id}.mp4`;
+    const existingEverypixelUrl = await getPersistedProviderTaskOutputUrl({
+      userUid: decoded.uid,
+      providerName: 'everypixel_video',
+      objectKey: everypixelObjectKey,
+    });
+    if (existingEverypixelUrl) {
+      await db.update(providerTasks).set({ status: 'completed', updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
+      if (task.sceneId !== null) {
+        await db.update(scenes).set({ videoClipUrl: existingEverypixelUrl }).where(eq(scenes.id, task.sceneId));
       }
-      verifiedProjectId = existingScene.projectId;
+      return NextResponse.json({
+        taskId,
+        status: 'succeeded',
+        videoUrl: existingEverypixelUrl,
+        note: 'Everypixel output was already persisted; renewed its signed URL.',
+      });
     }
 
     const poll = await pollEverypixelVideoStatus(taskId);
+    const taskStatus = poll.status === 'succeeded' ? 'completed' : poll.status === 'failed' ? 'failed' : 'pending';
+    await db.update(providerTasks).set({ status: taskStatus, updatedAt: new Date() }).where(eq(providerTasks.id, task.id));
     let persistedVideoUrl = poll.videoUrl;
-    if (poll.status === 'succeeded' && poll.videoUrl && sceneId) {
+    if (poll.status === 'succeeded' && poll.videoUrl) {
       const stored = await downloadAndStoreGeneratedVideo({
         sourceUrl: poll.videoUrl,
-        objectKey: `vault/${decoded.uid}/videos/everypixel_${sceneId}_${Date.now()}.mp4`,
+        objectKey: everypixelObjectKey,
       });
       persistedVideoUrl = stored.signedUrl;
-      await db
-        .update(scenes)
-        .set({ videoClipUrl: stored.signedUrl })
-        .where(eq(scenes.id, sceneId));
-
+      if (task.sceneId !== null) {
+        await db.update(scenes).set({ videoClipUrl: stored.signedUrl }).where(eq(scenes.id, task.sceneId));
+      }
       await db.insert(assets).values({
         userUid: decoded.uid,
-        projectId: verifiedProjectId,
-        sceneId,
-        title: `Everypixel AI Video Clip #${sceneId}`,
+        projectId: task.projectId,
+        sceneId: task.sceneId,
+        title: task.sceneId === null ? 'Everypixel AI Video Clip' : `Everypixel AI Video Clip #${task.sceneId}`,
         assetType: 'video',
         storageProvider: stored.storageProvider,
         objectKey: stored.objectKey,
@@ -122,7 +232,7 @@ export async function GET(req: NextRequest) {
         sizeBytes: stored.sizeBytes,
         promptUsed: `Everypixel task ${taskId}`,
         providerName: 'everypixel_video',
-      });
+      }).onConflictDoNothing();
     }
 
     return NextResponse.json({
@@ -153,7 +263,11 @@ export async function POST(req: NextRequest) {
       decoded.name
     );
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 1048576);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const action = String(body.action || body.mode || 'generate_scene_clip');
     const sceneId = body.sceneId ? Number(body.sceneId) : null;
     const projectId = body.projectId ? Number(body.projectId) : null;
@@ -198,6 +312,18 @@ export async function POST(req: NextRequest) {
           maxPolls: 4,
           pollIntervalMs: 2500,
         });
+
+
+        if (vg.workflowRunId) {
+          await db.insert(providerTasks).values({
+            userUid: decoded.uid,
+            providerName: 'videogen',
+            externalTaskId: vg.workflowRunId,
+            projectId,
+            sceneId: null,
+            status: vg.status === 'succeeded' ? 'completed' : vg.status === 'failed' ? 'failed' : 'pending',
+          }).onConflictDoNothing();
+        }
 
         if (vg.status === 'unconfigured' || vg.status === 'failed') {
           await refundCreditsOnFailure({
@@ -357,6 +483,27 @@ export async function POST(req: NextRequest) {
         visualPacing: body.visualPacing || 'MEDIUM',
         convertImagesToVideos: body.convertImagesToVideos !== false,
       });
+
+      if (result.videoGenRunId) {
+        await db.insert(providerTasks).values({
+          userUid: decoded.uid,
+          providerName: 'videogen',
+          externalTaskId: result.videoGenRunId,
+          projectId: verifiedProjectId,
+          sceneId,
+          status: getInitialProviderTaskStatus(result.providerUsed, result.videoUrl),
+        }).onConflictDoNothing();
+      }
+      if (result.everypixelTaskId) {
+        await db.insert(providerTasks).values({
+          userUid: decoded.uid,
+          providerName: 'everypixel_video',
+          externalTaskId: result.everypixelTaskId,
+          projectId: verifiedProjectId,
+          sceneId,
+          status: getInitialProviderTaskStatus(result.providerUsed, result.videoUrl),
+        }).onConflictDoNothing();
+      }
 
       let persistedVideoUrl = result.videoUrl;
       if (sceneId && result.videoUrl) {

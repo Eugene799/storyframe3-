@@ -1,3 +1,4 @@
+import { readJsonResponseWithLimit } from './crypto-and-storage.ts';
 import {
   type DiscoverContentGoal,
   type DiscoverEvidenceStatus,
@@ -751,7 +752,7 @@ async function callSingleOllamaCompletion(params: {
       body: JSON.stringify(payload),
     });
 
-    const data = await res.json().catch(() => ({}));
+    const data = await readJsonResponseWithLimit<any>(res, 1024 * 1024) ?? {};
     return { res, data, modelId };
   };
 

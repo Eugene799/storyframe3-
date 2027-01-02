@@ -339,6 +339,26 @@ test('staggered platforms schedule and the worker dispatches them with the store
   }
 });
 
+test('YouTube resumable upload URLs must use the official HTTPS Google endpoint', () => {
+  assert.equal(
+    autoPublisher.isTrustedYouTubeUploadUrl(
+      'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc'
+    ),
+    true
+  );
+  assert.equal(autoPublisher.isTrustedYouTubeUploadUrl('https://upload.example.com/session/abc'), false);
+  assert.equal(autoPublisher.isTrustedYouTubeUploadUrl('http://www.googleapis.com/upload/youtube/v3/videos'), false);
+  assert.equal(
+    autoPublisher.isTrustedYouTubeUploadUrl('https://www.googleapis.com.evil.example/upload/youtube/v3/videos'),
+    false
+  );
+  assert.equal(
+    autoPublisher.isTrustedYouTubeUploadUrl('https://user@www.googleapis.com/upload/youtube/v3/videos'),
+    false
+  );
+  assert.equal(autoPublisher.isTrustedYouTubeUploadUrl('https://www.googleapis.com/other/path'), false);
+});
+
 test('expired YouTube token refresh persists the new token before direct upload', async () => {
   const restoreEnv = configureTestGoogleOAuth();
 
@@ -380,13 +400,13 @@ test('expired YouTube token refresh persists the new token before direct upload'
         headers: { 'content-type': 'video/mp4' },
       });
     }
-    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos') && !url.includes('upload_id=')) {
       return new Response(null, {
         status: 200,
-        headers: { location: 'https://upload.example.com/session/abc' },
+        headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc' },
       });
     }
-    if (url === 'https://upload.example.com/session/abc') {
+    if (url === 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc') {
       return new Response(JSON.stringify({ id: 'yt-video-123' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -431,6 +451,11 @@ test('expired YouTube token refresh persists the new token before direct upload'
     assert.ok(uploadInit, 'Expected a YouTube upload init request');
     const uploadHeaders = uploadInit.init?.headers as Record<string, string>;
     assert.equal(uploadHeaders.Authorization, 'Bearer fresh-access-token');
+    const uploadMedia = fetchCalls.find((call) => call.url.includes('upload_id=abc'));
+    assert.ok(uploadMedia, 'Expected the resumable media upload request');
+    const mediaHeaders = uploadMedia.init?.headers as Record<string, string>;
+    assert.equal(mediaHeaders.Authorization, 'Bearer fresh-access-token');
+    assert.ok(Buffer.isBuffer(uploadMedia.init?.body), 'Upload should reuse the existing video buffer without copying');
     const uploadBody = JSON.parse(String(uploadInit.init?.body)) as {
       status?: { privacyStatus?: string; containsSyntheticMedia?: boolean };
     };
@@ -777,7 +802,7 @@ test('YouTube upload 401 refreshes the token and completes upload on retry', asy
         headers: { 'content-type': 'video/mp4' },
       });
     }
-    if (url.startsWith(YOUTUBE_UPLOAD_URL)) {
+    if (url.startsWith(YOUTUBE_UPLOAD_URL) && init?.method === 'POST') {
       const headers = init?.headers as Record<string, string>;
       uploadAuthHeaders.push(headers?.Authorization || '');
       if (uploadAuthHeaders.length === 1) {
@@ -788,10 +813,10 @@ test('YouTube upload 401 refreshes the token and completes upload on retry', asy
       }
       return new Response(null, {
         status: 200,
-        headers: { location: 'https://upload.example.com/session/yt-401-retry' },
+        headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos' },
       });
     }
-    if (url === 'https://upload.example.com/session/yt-401-retry') {
+    if (url === 'https://www.googleapis.com/upload/youtube/v3/videos' && init?.method === 'PUT') {
       uploadPutCalls++;
       return new Response(JSON.stringify({ id: 'yt-upload-retry-123' }), {
         status: 200,
@@ -885,7 +910,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
         headers: { 'content-type': 'video/mp4' },
       });
     }
-    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos') && init?.method === 'POST') {
       uploadInitCalls++;
       if (!uploadHealthy) {
         return new Response(JSON.stringify({ error: { message: 'temporary youtube outage' } }), {
@@ -895,10 +920,10 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
       }
       return new Response(null, {
         status: 200,
-        headers: { location: 'https://upload.example.com/session/yt-e2e' },
+        headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos' },
       });
     }
-    if (url === 'https://upload.example.com/session/yt-e2e') {
+    if (url === 'https://www.googleapis.com/upload/youtube/v3/videos' && init?.method === 'PUT') {
       uploadPutCalls++;
       return new Response(JSON.stringify({ id: 'yt-e2e-video-123' }), {
         status: 200,
@@ -928,7 +953,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
     });
 
     assert.equal(first.job.status, 'failed');
-    assert.equal(uploadInitCalls, 3);
+    assert.equal(uploadInitCalls, 1);
 
     const [failedRow] = await db
       .select()
@@ -953,7 +978,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
     const dispatch = await autoPublisher.dispatchDueScheduledPublishingJobs(TEST_UID);
     assert.equal(dispatch.dispatchedCount, 1);
     assert.equal(dispatch.failedCount, 0);
-    assert.equal(uploadInitCalls, 4);
+    assert.equal(uploadInitCalls, 2);
     assert.equal(uploadPutCalls, 1);
 
     const [publishedRow] = await db
@@ -967,7 +992,7 @@ test('end-to-end YouTube publish fails, is requeued, and publishes through the s
     assert.equal(publishedMeta.post_id, 'yt-e2e-video-123');
 
     const successfulUploadInit = fetchCalls
-      .filter((call) => call.url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos'))
+      .filter((call) => call.url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos') && call.init?.method === 'POST')
       .at(-1);
     assert.ok(successfulUploadInit);
     const uploadHeaders = successfulUploadInit.init?.headers as Record<string, string>;
@@ -1727,4 +1752,168 @@ test('requeue resolves Composio platform labels and rejects unresolved quality-g
   if (okRequeue.status === 'requeued') {
     assert.equal(readMeta(okRequeue.job.tagsJson).platform_id, 'youtube');
   }
+});
+
+
+
+test('immediate publishing migrates a matching legacy published record into the claim ledger', async () => {
+  const project = await seedPublishableProject();
+  const title = 'Previously published title';
+  const legacyKey = `sf_idem_u${TEST_UID.slice(0, 8)}_p${project.id}_tiktok_${Buffer.from(title).toString('hex').slice(0, 8)}`;
+  await db.insert(schema.publishingJobs).values({
+    userUid: TEST_UID,
+    projectId: project.id,
+    platform: 'TikTok',
+    title,
+    description: 'Legacy published record.',
+    status: 'published',
+    publishedUrl: 'https://www.tiktok.com/@storyframe/video/legacy-existing',
+    idempotencyKey: legacyKey,
+    tagsJson: { platform_id: 'tiktok', post_id: 'legacy-existing', ai_label_applied: true },
+  });
+
+  const input: PlatformAdapterPublishInput = {
+    user_uid: TEST_UID,
+    project_id: project.id,
+    video_url: VIDEO_URL,
+    thumbnail_url: THUMBNAIL_URL,
+    title,
+    description: 'Legacy published record.',
+    subtitles_srt: '',
+    ai_disclosure: true,
+    idempotency_key: autoPublisher.createImmediatePublishIdempotencyKey(project.id, 'tiktok', title),
+    scheduled_delay_min: 0,
+  };
+  let calls = 0;
+  const result = await autoPublisher.executeAdapterWithRetryAndIdempotency({
+    platform: 'tiktok',
+    async publish() {
+      calls++;
+      return {
+        post_id: 'duplicate-should-not-happen',
+        url: 'https://example.com/duplicate',
+        status: 'published',
+        ai_label_applied: true,
+      };
+    },
+  }, input);
+  assert.equal(result.output.status, 'published');
+  assert.equal(result.output.post_id, 'legacy-existing');
+  assert.equal(result.output.url, 'https://www.tiktok.com/@storyframe/video/legacy-existing');
+  assert.equal(calls, 0);
+
+  const [claim] = await db
+    .select()
+    .from(schema.publishSubmissionClaims)
+    .where(eq(schema.publishSubmissionClaims.idempotencyKey, input.idempotency_key));
+  assert.equal(claim.status, 'published');
+});
+
+// Immediate publishing claims are acquired before any external adapter call.
+test('immediate publishing atomically claims a key so concurrent requests submit only once', async () => {
+  const project = await seedPublishableProject();
+  const input: PlatformAdapterPublishInput = {
+    user_uid: TEST_UID,
+    project_id: project.id,
+    video_url: VIDEO_URL,
+    thumbnail_url: THUMBNAIL_URL,
+    title: 'Concurrent claim test',
+    description: 'One external submission only.',
+    subtitles_srt: '',
+    ai_disclosure: true,
+    idempotency_key: 'immediate-concurrent-claim',
+    scheduled_delay_min: 0,
+  };
+  let calls = 0;
+  let signalStarted!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const adapter = {
+    platform: 'tiktok' as const,
+    async publish() {
+      calls++;
+      signalStarted();
+      await gate;
+      return {
+        post_id: 'tt-claim-once',
+        url: 'https://www.tiktok.com/@storyframe/video/claim-once',
+        status: 'published' as const,
+        ai_label_applied: true,
+      };
+    },
+  };
+
+  const firstPromise = autoPublisher.executeAdapterWithRetryAndIdempotency(adapter, input);
+  await started;
+  const second = await autoPublisher.executeAdapterWithRetryAndIdempotency(adapter, input);
+  assert.equal(second.output.status, 'failed');
+  assert.match(second.output.error || '', /already in progress|uncertain outcome/i);
+  assert.equal(calls, 1);
+  release();
+  const first = await firstPromise;
+  assert.equal(first.output.status, 'published');
+  assert.equal(calls, 1);
+
+  const replay = await autoPublisher.executeAdapterWithRetryAndIdempotency(adapter, input);
+  assert.equal(replay.output.status, 'published');
+  assert.equal(replay.output.post_id, 'tt-claim-once');
+  assert.equal(calls, 1);
+});
+
+test('immediate publishing records thrown provider errors as uncertain and suppresses replay', async () => {
+  const project = await seedPublishableProject();
+  const input: PlatformAdapterPublishInput = {
+    user_uid: TEST_UID,
+    project_id: project.id,
+    video_url: VIDEO_URL,
+    thumbnail_url: THUMBNAIL_URL,
+    title: 'Ambiguous timeout test',
+    description: 'Provider may have accepted the request before disconnect.',
+    subtitles_srt: '',
+    ai_disclosure: true,
+    idempotency_key: 'immediate-ambiguous-timeout',
+    scheduled_delay_min: 0,
+  };
+  let calls = 0;
+  const adapter = {
+    platform: 'tiktok' as const,
+    async publish() {
+      calls++;
+      throw new Error('socket closed after request was sent');
+    },
+  };
+  const first = await autoPublisher.executeAdapterWithRetryAndIdempotency(adapter, input);
+  assert.equal(first.output.status, 'failed');
+  assert.match(first.output.error || '', /outcome is uncertain/i);
+  assert.equal(first.attempts, 1);
+
+  const replay = await autoPublisher.executeAdapterWithRetryAndIdempotency({
+    platform: 'tiktok',
+    async publish() {
+      calls++;
+      return {
+        post_id: 'should-not-be-created',
+        url: 'https://example.com/duplicate',
+        status: 'published',
+        ai_label_applied: true,
+      };
+    },
+  }, input);
+  assert.equal(replay.output.status, 'failed');
+  assert.match(replay.output.error || '', /uncertain outcome/i);
+  assert.equal(calls, 1);
+
+  const [claim] = await db
+    .select()
+    .from(schema.publishSubmissionClaims)
+    .where(eq(schema.publishSubmissionClaims.idempotencyKey, input.idempotency_key));
+  assert.equal(claim.status, 'uncertain');
+});
+
+test('immediate idempotency keys use the full title digest rather than a short title prefix', () => {
+  const first = autoPublisher.createImmediatePublishIdempotencyKey(42, 'youtube', 'Launch story — first version');
+  const second = autoPublisher.createImmediatePublishIdempotencyKey(42, 'youtube', 'Launch story — second version');
+  assert.notEqual(first, second);
+  assert.match(first, /^sf_immediate_p42_youtube_t[0-9a-f]{64}$/);
 });

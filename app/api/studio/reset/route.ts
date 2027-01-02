@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readJsonRequestBodyWithLimit } from '@/src/lib/crypto-and-storage.ts';
 import { eq } from 'drizzle-orm';
 import { db } from '@/src/db/index.ts';
 import {
@@ -27,7 +28,11 @@ export async function POST(req: NextRequest) {
       label: 'workspace cleanup',
     });
 
-    const body = await req.json().catch(() => ({}));
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 65536);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     if (body.confirm !== true) {
       return NextResponse.json(
         { error: 'Confirmation flag is required to clean up workspace items.' },

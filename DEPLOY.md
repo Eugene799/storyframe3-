@@ -31,8 +31,8 @@ Set environment variables in the Render dashboard: service → **Environment**. 
 ## Startup behavior
 
 - `npm run build` runs `next build`, then copies `public`, `drizzle`, and `.next/static` into `.next/standalone`.
-- `npm start` starts `node .next/standalone/server.js`.
-- `instrumentation.ts` runs `scripts/apply-migrations.mjs` when the production Node.js server starts.
+- `npm start` runs `scripts/start-with-worker.mjs`. The wrapper starts `node .next/standalone/server.js` and, when `SQL_HOST` and `SQL_DB_NAME` are configured, starts the production worker after a short delay. It restarts the worker if it exits unexpectedly and shuts both child processes down on termination.
+- `instrumentation.ts` runs `scripts/apply-migrations.mjs` only in the production Node.js runtime when both `SQL_HOST` and `SQL_DB_NAME` are configured. Migration errors are logged as warnings and do not prevent the server from starting; verify the migration logs before treating the database as ready.
 - CI runs `npm run verify:standalone` after `npm run build`. It starts `.next/standalone/server.js` against a fresh test database, waits for `/api/health`, and checks that startup migrations are recorded and the `oauth_state_nonces` table exists. Locally, the script uses PGlite; in CI, it creates and removes `storyframe_standalone_test` in the PostgreSQL service.
 - The migrator applies pending `drizzle/*.sql` files, including `0002_oauth_state_nonces.sql`, and records them in `schema_migrations`.
 - The script grants table access to `SQL_USER`. See [Startup migration prerequisites](#startup-migration-prerequisites).
@@ -43,7 +43,7 @@ Set environment variables in the Render dashboard: service → **Environment**. 
 
 Check these in Render (environment variables) and in the PostgreSQL database before you deploy.
 
-### Cloud SQL roles and schema
+### PostgreSQL roles and schema
 
 - The app role (`SQL_USER`) must already exist in the database. A missing role fails with `role "..." does not exist`.
 - The admin role (`SQL_ADMIN_USER`) needs `CONNECT` on the database, and `USAGE` and `CREATE` on schema `public`.
@@ -60,8 +60,9 @@ Before you deploy, confirm the database is empty or has the expected baseline ta
 | `0000_release_schema.sql` | `profiles`, `user_settings`, `projects`, `publishing_jobs` |
 | `0001_studio_workflow.sql` | `studio_brand_kits`, `publishing_presets`, `review_items`, `observability_events` |
 | `0002_oauth_state_nonces.sql` | `oauth_state_nonces` |
+| `0003_provider_tasks.sql` | `provider_tasks` |
 
-If all marker tables exist, the migrator records the migration as applied and does not run its SQL. If only some marker tables exist, the migration can fail with duplicate table errors, or it can skip missing tables. Check `schema_migrations` and the table list in `public` before you deploy.
+If all marker tables exist, the migrator records that migration as applied and does not run its SQL. If only some marker tables exist, the migration may fail with duplicate-object errors or leave an incomplete schema; inspect `schema_migrations` and the table list in `public` before deploying. Migrations `0004_provider_task_asset_idempotency.sql` and `0005_publish_submission_claims.sql` have no legacy marker and must be applied by the migrator; `0004` also deduplicates matching provider-task assets before creating its unique index.
 
 ### Migration logs
 

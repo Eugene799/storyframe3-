@@ -1609,7 +1609,7 @@ test('E2E B. Narrative fiction stays AI-only with one locked style, safe portrai
   assert.ok(bible.protagonistName, 'Fiction requires a named lead.');
   assert.equal(bible.is_stylized_fiction, true);
   assert.match(bible.canonical_visual_style, /3D animated film still/);
-  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 768, height: 1024 });
+  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 576, height: 1024 });
   assert.ok(scenes.every((scene) => scene.visual_prompt.includes('3D animated film still')));
   assert.ok(scenes.every((scene) => !/full body visible/i.test(scene.visual_prompt)));
   assert.ok(scenes.every((scene) => !scene.textOverlay));
@@ -1637,8 +1637,10 @@ test('E2E B. Narrative fiction stays AI-only with one locked style, safe portrai
 
 
 test('AI image QA safety: portrait generation dimensions and vision verdicts fail closed', () => {
-  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 768, height: 1024 });
+  assert.deepEqual(getSafeAiImageDimensions('9:16'), { width: 576, height: 1024 });
   assert.equal(getSafeAiImageDimensions('9:16').height, 1024);
+  assert.deepEqual(getSafeAiImageDimensions('4:5'), { width: 768, height: 960 });
+  assert.deepEqual(getSafeAiImageDimensions('16:9'), { width: 1024, height: 576 });
   const sceneAndStyleMatch =
     '{"isCollageOrGrid":false,"hasFloatingLogoOrText":false,"hasDuplicateHero":false,"isSceneRelevant":true,"isStyleConsistent":true}';
   assert.equal(evaluateVisionQaDescription('not json').passed, false);
@@ -1674,6 +1676,7 @@ test('Cloudflare vision QA uses the supported Moondream query schema', () => {
   assert.equal(request.image, dataUri);
   assert.equal(request.reasoning, false);
   assert.equal(request.max_tokens, 512);
+  assert.equal(request.stream, false);
   assert.match(request.question, /A lighthouse keeper stands on a stormy cliff/);
   assert.match(request.question, /The keeper watches the storm/);
   assert.match(request.question, /duplicate the lighthouse keeper/);

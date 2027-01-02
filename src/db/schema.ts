@@ -200,6 +200,9 @@ export const assets = pgTable('assets', {
 }, (table) => [
   index('idx_assets_user_created').on(table.userUid, table.createdAt),
   index('idx_assets_project_id').on(table.projectId),
+  uniqueIndex('uq_assets_provider_task_output')
+    .on(table.userUid, table.providerName, table.objectKey)
+    .where(sql`${table.providerName} IN ('videogen', 'everypixel_video') AND ${table.objectKey} LIKE 'vault/%/videos/%'`),
 ]);
 
 // 9. generation_jobs
@@ -301,7 +304,25 @@ export const renderJobs = pgTable('render_jobs', {
   index('idx_render_jobs_project_id').on(table.projectId),
 ]);
 
-// 13. publishing_jobs
+// 13. provider_tasks (Owner-bound registry for asynchronous external provider jobs)
+export const providerTasks = pgTable('provider_tasks', {
+  id: serial('id').primaryKey(),
+  userUid: text('user_uid')
+    .references(() => profiles.uid, { onDelete: 'cascade' })
+    .notNull(),
+  providerName: text('provider_name').notNull(), // videogen | everypixel_video
+  externalTaskId: text('external_task_id').notNull(),
+  projectId: integer('project_id').references(() => projects.id, { onDelete: 'cascade' }),
+  sceneId: integer('scene_id').references(() => scenes.id, { onDelete: 'cascade' }),
+  status: text('status').default('pending').notNull(), // pending | completed | failed
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('uq_provider_tasks_provider_external_id').on(table.providerName, table.externalTaskId),
+  index('idx_provider_tasks_user_created').on(table.userUid, table.createdAt),
+]);
+
+// 14. publishing_jobs
 export const publishingJobs = pgTable('publishing_jobs', {
   id: serial('id').primaryKey(),
   userUid: text('user_uid')
@@ -328,6 +349,28 @@ export const publishingJobs = pgTable('publishing_jobs', {
   index('idx_publishing_jobs_user_created').on(table.userUid, table.createdAt),
   index('idx_publishing_jobs_user_idempotency').on(table.userUid, table.idempotencyKey),
   index('idx_publishing_jobs_status_scheduled').on(table.status, table.scheduledAt),
+]);
+
+// Durable claim ledger for immediate external publishing submissions.
+export const publishSubmissionClaims = pgTable('publish_submission_claims', {
+  id: serial('id').primaryKey(),
+  userUid: text('user_uid')
+    .references(() => profiles.uid, { onDelete: 'cascade' })
+    .notNull(),
+  projectId: integer('project_id')
+    .references(() => projects.id, { onDelete: 'cascade' })
+    .notNull(),
+  platform: text('platform').notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  status: text('status').default('submitting').notNull(), // submitting | published | scheduled | blocked_oauth | failed | uncertain
+  postId: text('post_id'),
+  publishedUrl: text('published_url'),
+  errorMessage: text('error_message'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('uq_publish_submission_claims_user_key').on(table.userUid, table.idempotencyKey),
+  index('idx_publish_submission_claims_status_created').on(table.status, table.createdAt),
 ]);
 
 // 14. stripe_webhook_events (Idempotency ledger so retried Stripe webhooks never double-credit)

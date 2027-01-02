@@ -56,6 +56,15 @@ test("preserves a bounded target duration through both worker and container vali
   }
 });
 
+test("accepts supported 4:5 portrait manifests in both validators", () => {
+  for (const validate of [validateMasterRenderManifest, validateContainerManifest]) {
+    const result = validate(fixture({
+      output: { ...fixture().output, aspectRatio: "4:5" }
+    }), env, now);
+    assert.equal(result.output.aspectRatio, "4:5");
+  }
+});
+
 test("keeps legacy one-clip manifests independently valid", () => {
   assert.equal(validateLegacySourceUrl(mediaUrl, env), mediaUrl);
 });

@@ -13,6 +13,9 @@ import { projects, scenes, renderJobs } from '@/src/db/schema.ts';
 import { desc, eq } from 'drizzle-orm';
 import {
   generateSignedMediaUrl,
+  fetchSafeExternalUrl,
+  readResponseBodyWithLimit,
+  readJsonRequestBodyWithLimit,
   validateSafeExternalUrl,
 } from '@/src/lib/crypto-and-storage.ts';
 import {
@@ -24,60 +27,70 @@ import {
 import { analyzeScriptRetention } from '@/src/lib/retention-and-publish-diagnostics.ts';
 
 const PUBLIC_ROOT = path.resolve(process.cwd(), 'public');
+const LOCAL_MEDIA_ROOT = path.resolve(process.cwd(), '.studio-local-r2');
+const MAX_EXPORT_MEDIA_BYTES = 120 * 1024 * 1024;
+const MAX_EXPORT_TOTAL_MEDIA_BYTES = 160 * 1024 * 1024;
 const FALLBACK_HERO = path.resolve(
   PUBLIC_ROOT,
   'assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'
 );
 
-async function fetchMediaBuffer(urlOrPath: string | null | undefined): Promise<Buffer | null> {
+async function readConfinedLocalMedia(root: string, relativePath: string, maxBytes = MAX_EXPORT_MEDIA_BYTES): Promise<Buffer | null> {
+  if (!relativePath || path.isAbsolute(relativePath) || relativePath.includes('\\') ||
+      relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..')) {
+    return null;
+  }
+
+  try {
+    const realRoot = await fs.realpath(root);
+    const candidate = path.resolve(realRoot, relativePath);
+    if (!candidate.startsWith(realRoot + path.sep)) return null;
+
+    const realPath = await fs.realpath(candidate);
+    if (!realPath.startsWith(realRoot + path.sep)) return null;
+
+    const stat = await fs.stat(realPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > Math.min(MAX_EXPORT_MEDIA_BYTES, maxBytes)) return null;
+    return await fs.readFile(realPath);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchMediaBuffer(urlOrPath: string | null | undefined, maxBytes = MAX_EXPORT_MEDIA_BYTES): Promise<Buffer | null> {
   if (!urlOrPath) return null;
 
   if (urlOrPath.startsWith('data:')) {
     const match = urlOrPath.match(/^data:[^;]+;base64,([A-Za-z0-9+/=\s]+)$/);
-    if (match) {
-      return Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+    if (match && match[1].length <= Math.ceil((maxBytes * 4) / 3)) {
+      const bytes = Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+      return bytes.byteLength > 0 && bytes.byteLength <= maxBytes ? bytes : null;
     }
     return null;
   }
 
   if (urlOrPath.startsWith('/assets/')) {
     const cleaned = urlOrPath.split('?')[0].replace(/^\/+/, '');
-    if (!cleaned.includes('..') && !cleaned.includes('\\')) {
-      const resolved = path.resolve(PUBLIC_ROOT, cleaned);
-      if (resolved.startsWith(PUBLIC_ROOT + path.sep)) {
-        try {
-          return await fs.readFile(resolved);
-        } catch {
-          return null;
-        }
-      }
-    }
+    return await readConfinedLocalMedia(PUBLIC_ROOT, cleaned, maxBytes);
   }
 
   if (urlOrPath.startsWith('/api/studio/media?')) {
     // Local fallback media proxy stored under .studio-local-r2
     const parsed = new URL(urlOrPath, 'http://127.0.0.1:3000');
     const key = parsed.searchParams.get('key');
-    if (key && !key.includes('..')) {
-      const localPath = path.resolve(process.cwd(), '.studio-local-r2', key);
-      try {
-        return await fs.readFile(localPath);
-      } catch {
-        return null;
-      }
-    }
+    return key ? await readConfinedLocalMedia(LOCAL_MEDIA_ROOT, key, maxBytes) : null;
   }
 
   if (urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://')) {
     const safe = validateSafeExternalUrl(urlOrPath);
     if (!safe.valid) return null;
     try {
-      const res = await fetch(urlOrPath, { signal: AbortSignal.timeout(15000) });
+      const res = await fetchSafeExternalUrl(urlOrPath, {
+        signal: AbortSignal.timeout(15000),
+        redirect: 'error',
+      });
       if (!res.ok) return null;
-      const arr = await res.arrayBuffer();
-      if (arr.byteLength > 0 && arr.byteLength <= 120 * 1024 * 1024) {
-        return Buffer.from(arr);
-      }
+      return await readResponseBodyWithLimit(res, maxBytes);
     } catch {
       return null;
     }
@@ -90,7 +103,11 @@ export async function POST(req: NextRequest) {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-zip-kit-'));
   try {
     const decoded = await verifyBearerToken(req.headers.get('authorization'));
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 262144);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const projectId = Number(body.projectId || 0);
     if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to export this project kit.');
@@ -146,7 +163,8 @@ export async function POST(req: NextRequest) {
     const thumbSourceUrl = String(
       body.thumbnailUrl || projectRow.thumbnailUrl || orderedScenes[0]?.imageUrl || ''
     );
-    const thumbBuf = await fetchMediaBuffer(thumbSourceUrl);
+    const remainingMediaBytes = Math.max(0, MAX_EXPORT_TOTAL_MEDIA_BYTES - (mp4Buffer?.byteLength || 0));
+    const thumbBuf = await fetchMediaBuffer(thumbSourceUrl, remainingMediaBytes);
     let coverJpgBuffer: Buffer;
     const titleHeadline = String(body.thumbnailText || body.titleA || projectRow.title || 'WATCH NOW').trim();
     if (body.burnCoverText !== false) {
@@ -231,6 +249,14 @@ export async function POST(req: NextRequest) {
     ].join('\n');
 
     entries.push({ name: 'publishing_metadata.txt', data: Buffer.from(metadataTxt, 'utf8') });
+
+    const totalEntryBytes = entries.reduce((total, entry) => total + entry.data.byteLength, 0);
+    if (totalEntryBytes > MAX_EXPORT_TOTAL_MEDIA_BYTES + 2 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'Export kit exceeds the 162 MiB aggregate size limit. Remove media or reduce its size and try again.' },
+        { status: 413 }
+      );
+    }
 
     const zipBuffer = buildZipArchive(entries);
     const slug = projectRow.title

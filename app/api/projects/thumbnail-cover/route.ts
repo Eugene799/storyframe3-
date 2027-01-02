@@ -13,6 +13,9 @@ import { projects, scenes } from '@/src/db/schema.ts';
 import { eq } from 'drizzle-orm';
 import {
   uploadMediaBufferToR2,
+  fetchSafeExternalUrl,
+  readResponseBodyWithLimit,
+  readJsonRequestBodyWithLimit,
   validateSafeExternalUrl,
 } from '@/src/lib/crypto-and-storage.ts';
 import { burnThumbnailCoverJpg } from '@/src/lib/zip-and-thumbnail-kit.ts';
@@ -32,11 +35,14 @@ async function resolveImageToTempPath(
 
   if (rawUrl.startsWith('data:image/')) {
     const match = rawUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\s]+)$/);
-    if (match) {
-      const ext = match[1].includes('png') ? 'png' : match[1].includes('webp') ? 'webp' : 'jpg';
-      const dest = path.join(tmpDir, `source.${ext}`);
-      await fs.writeFile(dest, Buffer.from(match[2].replace(/\s+/g, ''), 'base64'));
-      return dest;
+    if (match && match[2].length <= Math.ceil((20 * 1024 * 1024 * 4) / 3)) {
+      const bytes = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+      if (bytes.byteLength > 0 && bytes.byteLength <= 20 * 1024 * 1024) {
+        const ext = match[1].includes('png') ? 'png' : match[1].includes('webp') ? 'webp' : 'jpg';
+        const dest = path.join(tmpDir, `source.${ext}`);
+        await fs.writeFile(dest, bytes);
+        return dest;
+      }
     }
   }
 
@@ -59,10 +65,13 @@ async function resolveImageToTempPath(
     const safe = validateSafeExternalUrl(rawUrl);
     if (safe.valid) {
       try {
-        const res = await fetch(rawUrl, { signal: AbortSignal.timeout(8000) });
+        const res = await fetchSafeExternalUrl(rawUrl, {
+          signal: AbortSignal.timeout(8000),
+          redirect: 'error',
+        });
         if (res.ok) {
-          const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.byteLength > 256 && buf.byteLength < 20 * 1024 * 1024) {
+          const buf = await readResponseBodyWithLimit(res, 20 * 1024 * 1024);
+          if (buf && buf.byteLength > 256) {
             const dest = path.join(tmpDir, 'remote_hero.jpg');
             await fs.writeFile(dest, buf);
             return dest;
@@ -89,7 +98,11 @@ export async function POST(req: NextRequest) {
       label: 'thumbnail cover burn',
     });
 
-    const body = await req.json();
+    const parsedBody = await readJsonRequestBodyWithLimit(req, 29360128);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+    const body = parsedBody.body;
     const projectId = Number(body.projectId || 0);
     if (!projectId || !(await verifyProjectOwnership(projectId, decoded.uid))) {
       throw new ForbiddenError('You do not have permission to generate a thumbnail cover for this project.');

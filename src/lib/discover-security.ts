@@ -199,8 +199,7 @@ export function assertPublicCacheKeyIsPrivateFree(cacheKey: string): {
 }
 
 /**
- * Audits YouTube evidence records against the strict 30-day maximum retention policy
- * (StoryFrame enforces a 14-day ceiling).
+ * Audits YouTube evidence against StoryFrame's 14-day maximum retention policy.
  */
 export function auditYouTubeRetentionCompliance(
   records: Array<{ id: string; retrievedAt: Date | string; retentionPurgeAt: Date | string | null }>,
@@ -211,7 +210,7 @@ export function auditYouTubeRetentionCompliance(
   overCapIds: string[];
   maxRetentionDays: number;
 } {
-  const MAX_ALLOWED_MS = 30 * 24 * 60 * 60 * 1000;
+  const MAX_ALLOWED_MS = 14 * 24 * 60 * 60 * 1000;
   const expiredIds: string[] = [];
   const overCapIds: string[] = [];
 

@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { validateSafeExternalUrl } from './crypto-and-storage.ts';
+import { fetchSafeExternalUrl, readResponseBodyWithLimit, validateSafeExternalUrl } from './crypto-and-storage.ts';
 import {
   sanitizeNarrationForTts,
   splitTextIntoSubtitlePhrases,
@@ -114,13 +114,14 @@ export interface CompileRealMp4MasterParams {
 }
 
 const MAX_REMOTE_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB safety limit per remote clip
+const MAX_BUFFERED_MASTER_BYTES = 512 * 1024 * 1024; // Match the direct-publishing upload ceiling.
 const PUBLIC_ASSETS_ROOT = path.resolve(process.cwd(), 'public');
 const DEFAULT_FALLBACK_IMAGE = path.resolve(
   PUBLIC_ASSETS_ROOT,
   'assets/images/scene_cyberpunk_laboratory_1796698003884.jpg'
 );
 
-function resolveOutputDimensions(
+export function resolveOutputDimensions(
   aspectRatio: string,
   resolution: string,
   sceneCount: number
@@ -135,6 +136,9 @@ function resolveOutputDimensions(
   }
   if (aspectRatio === '1:1') {
     return useFullHd ? { width: 1080, height: 1080 } : { width: 720, height: 720 };
+  }
+  if (aspectRatio === '4:5') {
+    return useFullHd ? { width: 1080, height: 1350 } : { width: 720, height: 900 };
   }
   return useFullHd ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
 }
@@ -168,16 +172,15 @@ async function downloadSafeRemoteFile(
   const check = validateSafeExternalUrl(rawUrl);
   if (!check.valid) return false;
   try {
-    const res = await fetch(rawUrl, {
+    const res = await fetchSafeExternalUrl(rawUrl, {
       headers: { 'User-Agent': 'StoryFrame-MediaCompiler/2.0' },
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'error',
     });
     if (!res.ok) return false;
-    const contentLength = Number(res.headers.get('content-length') || 0);
-    if (contentLength > MAX_REMOTE_MEDIA_BYTES) return false;
-    const arrBuf = await res.arrayBuffer();
-    if (arrBuf.byteLength === 0 || arrBuf.byteLength > MAX_REMOTE_MEDIA_BYTES) return false;
-    await fs.writeFile(destPath, Buffer.from(arrBuf));
+    const body = await readResponseBodyWithLimit(res, MAX_REMOTE_MEDIA_BYTES);
+    if (!body || body.byteLength === 0) return false;
+    await fs.writeFile(destPath, body);
     return true;
   } catch {
     return false;
@@ -1556,6 +1559,11 @@ export async function compileRealMp4MasterFromScenes(
       };
     }
 
+    if (fileStat.size > MAX_BUFFERED_MASTER_BYTES) {
+      throw new Error(
+        `Compiled MP4 exceeds the ${MAX_BUFFERED_MASTER_BYTES}-byte in-memory output limit; use outputMode "file" for large renders.`
+      );
+    }
     const mp4Buffer = await fs.readFile(masterPath);
     return { ...metadata, mp4Buffer };
   } finally {

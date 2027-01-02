@@ -27,6 +27,7 @@ let viralPlannerRoute: typeof import('../../app/api/viral-planner/route.ts');
 let generateImageRoute: typeof import('../../app/api/generate/image/route.ts');
 let generateVoiceRoute: typeof import('../../app/api/generate/voice/route.ts');
 let generateVideoRoute: typeof import('../../app/api/generate/video/route.ts');
+let providerTaskStatus: typeof import('./provider-task-status.ts');
 let providersRoute: typeof import('../../app/api/providers/route.ts');
 let providersTestRoute: typeof import('../../app/api/providers/test/route.ts');
 let storageSignedRoute: typeof import('../../app/api/storage/signed/route.ts');
@@ -76,6 +77,7 @@ before(async () => {
   generateImageRoute = await import('../../app/api/generate/image/route.ts');
   generateVoiceRoute = await import('../../app/api/generate/voice/route.ts');
   generateVideoRoute = await import('../../app/api/generate/video/route.ts');
+  providerTaskStatus = await import('./provider-task-status.ts');
   providersRoute = await import('../../app/api/providers/route.ts');
   providersTestRoute = await import('../../app/api/providers/test/route.ts');
   storageSignedRoute = await import('../../app/api/storage/signed/route.ts');
@@ -716,6 +718,142 @@ test('viral planner API requires auth and returns a deterministic plan', async (
   assert.ok(body.viralPlan.beats.length >= 3);
 });
 
+test('provider task output asset uniqueness prevents duplicate concurrent persistence rows', async () => {
+  const objectKey = `vault/${userUid}/videos/videogen_task_12345.mp4`;
+  const values = {
+    userUid,
+    projectId,
+    sceneId: null,
+    title: 'VideoGen AI Video',
+    assetType: 'video',
+    storageProvider: 'cloudflare_r2',
+    objectKey,
+    mediaUrl: 'https://storage.example/signed-video',
+    mimeType: 'video/mp4',
+    aspectRatio: '16:9',
+    sizeBytes: 1024,
+    promptUsed: 'VideoGen workflow test',
+    providerName: 'videogen',
+  };
+  const attempts = await Promise.all(
+    Array.from({ length: 4 }, () =>
+      db.insert(schema.assets).values(values).onConflictDoNothing().returning({ id: schema.assets.id })
+    )
+  );
+  assert.equal(attempts.flat().length, 1);
+  const rows = await db.select({ id: schema.assets.id }).from(schema.assets).where(eq(schema.assets.objectKey, objectKey));
+  assert.equal(rows.length, 1);
+});
+
+
+test('successful provider task polls reuse the persisted asset and do not poll the provider again', async () => {
+  const [scene] = await db
+    .insert(schema.scenes)
+    .values({
+      projectId,
+      sceneNumber: 1,
+      title: 'Persisted provider output scene',
+      narrationText: 'Persisted output narration.',
+      visualDescription: 'A finished video scene.',
+      imagePrompt: 'A finished scene.',
+      videoPrompt: 'A finished video scene.',
+      durationSec: 6,
+    })
+    .returning();
+  const videoGenTaskId = 'vg_persisted_' + testCounter;
+  const everypixelTaskId = 'ep_persisted_' + testCounter;
+  const [videoGenTask, everypixelTask] = await db
+    .insert(schema.providerTasks)
+    .values([
+      {
+        userUid,
+        providerName: 'videogen',
+        externalTaskId: videoGenTaskId,
+        projectId,
+        sceneId: scene.id,
+        status: 'completed',
+      },
+      {
+        userUid,
+        providerName: 'everypixel_video',
+        externalTaskId: everypixelTaskId,
+        projectId,
+        sceneId: scene.id,
+        status: 'completed',
+      },
+    ])
+    .returning();
+  const videoGenKey = 'vault/' + userUid + '/videos/videogen_task_' + videoGenTask.id + '.mp4';
+  const everypixelKey = 'vault/' + userUid + '/videos/everypixel_task_' + everypixelTask.id + '.mp4';
+  await db.insert(schema.assets).values([
+    {
+      userUid,
+      projectId,
+      sceneId: scene.id,
+      title: 'VideoGen AI Video',
+      assetType: 'video',
+      storageProvider: 'local_signed',
+      objectKey: videoGenKey,
+      mediaUrl: 'https://expired.example/videogen.mp4',
+      mimeType: 'video/mp4',
+      providerName: 'videogen',
+    },
+    {
+      userUid,
+      projectId,
+      sceneId: scene.id,
+      title: 'Everypixel AI Video Clip',
+      assetType: 'video',
+      storageProvider: 'local_signed',
+      objectKey: everypixelKey,
+      mediaUrl: 'https://expired.example/everypixel.mp4',
+      mimeType: 'video/mp4',
+      providerName: 'everypixel_video',
+    },
+  ]);
+
+  const previousFetch = globalThis.fetch;
+  let providerFetchCalls = 0;
+  globalThis.fetch = async () => {
+    providerFetchCalls += 1;
+    throw new Error('Provider polling should be skipped when the output asset already exists.');
+  };
+  try {
+    const videoGenResponse = await generateVideoRoute.GET(
+      request('/api/generate/video?videoGenRunId=' + videoGenTaskId, { token })
+    );
+    assert.equal(videoGenResponse.status, 200);
+    const videoGenBody = await videoGenResponse.json() as { status?: string; downloadUrl?: string };
+    assert.equal(videoGenBody.status, 'succeeded');
+    assert.match(videoGenBody.downloadUrl || '', /^\/api\/storage\/signed\?/);
+
+    const everypixelResponse = await generateVideoRoute.GET(
+      request('/api/generate/video?taskId=' + everypixelTaskId, { token })
+    );
+    assert.equal(everypixelResponse.status, 200);
+    const everypixelBody = await everypixelResponse.json() as { status?: string; videoUrl?: string };
+    assert.equal(everypixelBody.status, 'succeeded');
+    assert.match(everypixelBody.videoUrl || '', /^\/api\/storage\/signed\?/);
+    assert.equal(providerFetchCalls, 0);
+    const [refreshedVideoGenAsset] = await db.select().from(schema.assets).where(eq(schema.assets.objectKey, videoGenKey)).limit(1);
+    const [refreshedEverypixelAsset] = await db.select().from(schema.assets).where(eq(schema.assets.objectKey, everypixelKey)).limit(1);
+    assert.equal(refreshedVideoGenAsset.mediaUrl, videoGenBody.downloadUrl);
+    assert.equal(refreshedEverypixelAsset.mediaUrl, everypixelBody.videoUrl);
+
+    const [updatedScene] = await db.select().from(schema.scenes).where(eq(schema.scenes.id, scene.id)).limit(1);
+    assert.equal(updatedScene.videoClipUrl, everypixelBody.videoUrl);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('queued provider tasks remain pending when a fallback video URL is returned', () => {
+  assert.equal(providerTaskStatus.getInitialProviderTaskStatus('videogen_queued', 'https://fallback.example/video.mp4'), 'pending');
+  assert.equal(providerTaskStatus.getInitialProviderTaskStatus('everypixel_queued', 'https://fallback.example/video.mp4'), 'pending');
+  assert.equal(providerTaskStatus.getInitialProviderTaskStatus('videogen', 'https://stored.example/video.mp4'), 'completed');
+  assert.equal(providerTaskStatus.getInitialProviderTaskStatus('videogen', null), 'pending');
+});
+
 test('generate image, voice, and video APIs enforce auth, ownership, and prompt validation', async () => {
   assert.equal(
     (await generateImageRoute.POST(request('/api/generate/image', { method: 'POST', body: { prompt: 'x' } })))
@@ -790,13 +928,34 @@ test('generate image, voice, and video APIs enforce auth, ownership, and prompt 
       durationSec: 6,
     })
     .returning();
+  await db.insert(schema.providerTasks).values({
+    userUid: otherUid,
+    providerName: 'everypixel_video',
+    externalTaskId: 'task_123',
+    projectId: otherProjectId,
+    sceneId: otherScene.id,
+  });
+  await db.insert(schema.providerTasks).values({
+    userUid: otherUid,
+    providerName: 'videogen',
+    externalTaskId: 'vg_foreign_123',
+    projectId: otherProjectId,
+  });
   assert.equal(
     (
       await generateVideoRoute.GET(
         request(`/api/generate/video?taskId=task_123&sceneId=${otherScene.id}`, { token })
       )
     ).status,
-    403
+    404
+  );
+  assert.equal(
+    (await generateVideoRoute.GET(request('/api/generate/video?videoGenRunId=vg_foreign_123', { token }))).status,
+    404
+  );
+  assert.equal(
+    (await generateVideoRoute.GET(request('/api/generate/video?taskId=unknown_task', { token }))).status,
+    404
   );
 
   assert.equal(
@@ -1248,6 +1407,104 @@ test('studio upgrades API exposes public metadata and enforces auth, ownership, 
   );
 });
 
+test('JSON request body reader rejects malformed, empty, and oversized payloads', async () => {
+  const valid = await cryptoStorage.readJsonRequestBodyWithLimit<{ action: string }>(
+    new Request('https://studio.example.com/api/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'create' }),
+    }),
+    128
+  );
+  assert.equal(valid.ok, true);
+  if (valid.ok) assert.equal(valid.body.action, 'create');
+
+  const malformed = await cryptoStorage.readJsonRequestBodyWithLimit(
+    new Request('https://studio.example.com/api/test', { method: 'POST', body: '{bad' }),
+    128
+  );
+  assert.equal(malformed.ok, false);
+  if (!malformed.ok) assert.equal(malformed.status, 400);
+
+  const empty = await cryptoStorage.readJsonRequestBodyWithLimit(
+    new Request('https://studio.example.com/api/test', { method: 'POST' }),
+    128
+  );
+  assert.equal(empty.ok, false);
+  if (!empty.ok) assert.equal(empty.status, 400);
+
+  const declaredOversized = await cryptoStorage.readJsonRequestBodyWithLimit(
+    new Request('https://studio.example.com/api/test', {
+      method: 'POST',
+      headers: { 'content-length': '129' },
+      body: '{}',
+    }),
+    128
+  );
+  assert.equal(declaredOversized.ok, false);
+  if (!declaredOversized.ok) assert.equal(declaredOversized.status, 413);
+
+  const streamedOversized = await cryptoStorage.readJsonRequestBodyWithLimit(
+    new Request('https://studio.example.com/api/test', {
+      method: 'POST',
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"payload":"'));
+          controller.enqueue(new Uint8Array(256).fill(120));
+          controller.enqueue(new TextEncoder().encode('"}'));
+          controller.close();
+        },
+      }),
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' }),
+    128
+  );
+  assert.equal(streamedOversized.ok, false);
+  if (!streamedOversized.ok) assert.equal(streamedOversized.status, 413);
+});
+
+
+test('bounded JSON response reader parses valid JSON and rejects malformed or empty bodies', async () => {
+  assert.deepEqual(
+    await cryptoStorage.readJsonResponseWithLimit(
+      new Response('{"success":true}', { headers: { 'content-type': 'application/json' } }),
+      128
+    ),
+    { success: true }
+  );
+  assert.equal(await cryptoStorage.readJsonResponseWithLimit(new Response('{bad'), 128), null);
+  assert.equal(await cryptoStorage.readJsonResponseWithLimit(new Response(null), 128), null);
+});
+
+test('bounded JSON response reader rejects declared and streamed oversized bodies', async () => {
+  const declaredOversized = new Response('{"ok":true}', {
+    headers: { 'content-length': '129' },
+  });
+  assert.equal(await cryptoStorage.readJsonResponseWithLimit(declaredOversized, 128), null);
+
+  const streamedOversized = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"payload":"'));
+      controller.enqueue(new Uint8Array(256).fill(120));
+      controller.enqueue(new TextEncoder().encode('"}'));
+      controller.close();
+    },
+  }));
+  assert.equal(await cryptoStorage.readJsonResponseWithLimit(streamedOversized, 128), null);
+});
+
+test('Stripe webhook rejects oversized request bodies before signature verification', async () => {
+  const oversizedPayload = 'x'.repeat(1024 * 1024 + 1);
+  const response = await renderRoute.POST(
+    request('/api/render', {
+      method: 'POST',
+      body: oversizedPayload,
+      headers: { 'stripe-signature': 't=1,v1=invalid' },
+    })
+  );
+  assert.equal(response.status, 413);
+});
+
 test('Stripe catalog API is public for reads and admin-only for sync', async () => {
   setEnv('STRIPE_SECRET_KEY', undefined);
   setEnv('STRIPE_PUBLISHABLE_KEY', undefined);
@@ -1255,6 +1512,8 @@ test('Stripe catalog API is public for reads and admin-only for sync', async () 
   assert.equal(catalog.status, 200);
   const catalogBody = await catalog.json();
   assert.ok(catalogBody.catalog.totalPlans >= 12);
+  assert.equal(catalogBody.catalog.mode, 'verified_catalog');
+  assert.equal(catalogBody.catalog.webhookEndpoint.status, 'configuration_not_checked');
 
   assert.equal(
     (await stripeCatalogRoute.POST(request('/api/stripe/catalog', { method: 'POST', body: {} })))

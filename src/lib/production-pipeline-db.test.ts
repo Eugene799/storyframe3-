@@ -221,6 +221,10 @@ test('background worker drains a queued pipeline to completion', async () => {
   const { summary, logs } = await runWorkerForQueuedStages(pipeline.PIPELINE_STAGE_ORDER.length);
   assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length, logs.join('\n'));
   assert.equal(
+    logs.filter((message) => message.startsWith('Public YouTube retention cleanup:')).length,
+    1
+  );
+  assert.equal(
     logs.filter((message) => message.endsWith('-> completed')).length,
     pipeline.PIPELINE_STAGE_ORDER.length
   );
@@ -247,6 +251,30 @@ test('background worker drains a queued pipeline to completion', async () => {
     state.stages.map((stage) => stage.stage),
     [...pipeline.PIPELINE_STAGE_ORDER]
   );
+  assert.ok(state.stages.every((stage) => stage.status === 'completed'));
+});
+
+test('Autopilot pipeline waits for the background worker instead of competing for stage claims', async () => {
+  const controller = new AbortController();
+  const workerPromise = worker.runProductionWorker({
+    pollIntervalMs: 25,
+    maxStages: pipeline.PIPELINE_STAGE_ORDER.length,
+    signal: controller.signal,
+  });
+
+  const result = await pipeline.executeMultiAgentProductionPipeline(
+    baseInput(),
+    { executionMode: 'background_worker' }
+  );
+  const summary = await workerPromise;
+
+  assert.equal(summary.processedStages, pipeline.PIPELINE_STAGE_ORDER.length);
+  assert.equal(result.project.status, 'completed');
+  const state = await pipeline.getProductionPipelineState({
+    projectId: result.project.id,
+    userUid: TEST_UID,
+  });
+  assert.equal(state.failedStage, null);
   assert.ok(state.stages.every((stage) => stage.status === 'completed'));
 });
 
@@ -776,6 +804,36 @@ test('worker recovers an expired lease and takes over the stale stage', async ()
   assert.ok(Object.values(finishedCheckpoint.scenes).every((scene) => scene.status === 'completed'));
 });
 
+test('stage lease guard prevents stale work after lease ownership is lost', () => {
+  const guard = pipeline.createStageLeaseGuard('asset_generation');
+  assert.doesNotThrow(() => guard.assertOwned());
+  guard.markLost();
+  assert.throws(() => guard.assertOwned(), /lost its worker lease; stopping stale work/);
+});
+
+test('lease heartbeat skips a tick while the previous renewal is still in flight', async () => {
+  let calls = 0;
+  let release: (() => void) | undefined;
+  const heartbeat = pipeline.createNonOverlappingLeaseHeartbeat(
+    () => new Promise<void>((resolve) => {
+      calls += 1;
+      release = resolve;
+    })
+  );
+
+  const first = heartbeat();
+  await Promise.resolve();
+  await heartbeat();
+  assert.equal(calls, 1);
+
+  release?.();
+  await first;
+  const second = heartbeat();
+  assert.equal(calls, 2);
+  release?.();
+  await second;
+});
+
 test('lease heartbeat renewal extends a running stage lease in PostgreSQL', async () => {
   const queued = await pipeline.queueProductionPipeline(baseInput());
   const scriptJob = await getStageJob(queued.project.id, 'script');
@@ -784,6 +842,9 @@ test('lease heartbeat renewal extends a running stage lease in PostgreSQL', asyn
   const initialCheckpoint = {
     ...(scriptJob.checkpointJson as Record<string, unknown>),
     attempt: 1,
+    progress: 42,
+    costUsd: 1.23,
+    sceneCheckpoints: [{ sceneIndex: 2, status: 'completed', assetId: 'preserve-me' }],
     lease: {
       workerId: 'heartbeat-worker',
       attempt: 1,
@@ -813,10 +874,18 @@ test('lease heartbeat renewal extends a running stage lease in PostgreSQL', asyn
   const refreshedJob = await getStageJob(queued.project.id, 'script');
   const refreshedCheckpoint = refreshedJob.checkpointJson as {
     attempt: number;
+    progress: number;
+    costUsd: number;
+    sceneCheckpoints: Array<{ sceneIndex: number; status: string; assetId: string }>;
     lease: { workerId: string; attempt: number; expiresAt: string };
   };
   assert.equal(refreshedJob.status, 'running');
   assert.equal(refreshedCheckpoint.attempt, 1);
+  assert.equal(refreshedCheckpoint.progress, 42);
+  assert.equal(refreshedCheckpoint.costUsd, 1.23);
+  assert.deepEqual(refreshedCheckpoint.sceneCheckpoints, [
+    { sceneIndex: 2, status: 'completed', assetId: 'preserve-me' },
+  ]);
   assert.equal(refreshedCheckpoint.lease.workerId, 'heartbeat-worker');
   assert.equal(refreshedCheckpoint.lease.attempt, 1);
   const renewedExpiresAt = Date.parse(refreshedCheckpoint.lease.expiresAt);

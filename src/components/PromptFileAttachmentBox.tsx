@@ -20,6 +20,7 @@ import {
   formatAttachmentBytes,
   hasApplicableFormOverrides,
   MAX_PROMPT_ATTACHMENTS,
+  MAX_PROMPT_ATTACHMENT_BYTES,
   parsePromptFileContent,
   PROMPT_FILE_ACCEPT_ATTR,
   PromptFileAttachment,
@@ -86,6 +87,11 @@ export default function PromptFileAttachmentBox({
     const nextAttachments = [...attachments];
 
     for (const file of incoming) {
+      if (file.size > MAX_PROMPT_ATTACHMENT_BYTES) {
+        errors.push(`${file.name} exceeds the ${formatAttachmentBytes(MAX_PROMPT_ATTACHMENT_BYTES)} per-file limit.`);
+        continue;
+      }
+
       if (nextAttachments.length >= MAX_PROMPT_ATTACHMENTS) {
         errors.push(`Maximum of ${MAX_PROMPT_ATTACHMENTS} attached files reached.`);
         break;

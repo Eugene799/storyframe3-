@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { getServerEnvConfig } from './env-config.ts';
-import { generateSceneImageAsset, unifiedProviderRegistry } from './provider-registry.ts';
+import { decodeVisualDataUri, MAX_VISUAL_ASSET_BYTES, readTtsAudioResponse, generateSceneImageAsset, unifiedProviderRegistry } from './provider-registry.ts';
 import { buildGlobalStyleBible } from './script-sanitizer-and-bible.ts';
 import {
   FailoverExhaustedError,
@@ -37,6 +37,37 @@ function buildConfiguredEnvMock() {
     deepgram: { ...base.deepgram, apiKey: 'test-dg-key', configured: true },
   };
 }
+
+test('visual QA data URI decoder rejects oversized payloads before decoding', () => {
+  const validBytes = Buffer.alloc(512, 7);
+  const valid = decodeVisualDataUri(`data:image/png;base64,${validBytes.toString('base64')}`);
+  assert.ok(valid);
+  assert.equal(valid.mime, 'image/png');
+  assert.equal(valid.bytes.byteLength, 512);
+
+  const oversizedEncoded = Buffer.alloc(MAX_VISUAL_ASSET_BYTES + 1, 1).toString('base64');
+  assert.equal(decodeVisualDataUri(`data:image/jpeg;base64,${oversizedEncoded}`), null);
+  assert.equal(decodeVisualDataUri('data:image/jpeg;base64,not-valid!'), null);
+  assert.equal(decodeVisualDataUri('data:video/mp4;base64,AAAA'), null);
+});
+
+test('TTS response reader enforces a byte limit and rejects non-audio bodies', async () => {
+  const valid = await readTtsAudioResponse(
+    new Response(Buffer.alloc(512, 3), { headers: { 'content-type': 'audio/mpeg' } })
+  );
+  assert.equal(valid?.byteLength, 512);
+
+  const oversized = await readTtsAudioResponse(
+    new Response(Buffer.alloc(257, 4), { headers: { 'content-type': 'audio/mpeg' } }),
+    256
+  );
+  assert.equal(oversized, null);
+
+  const nonAudio = await readTtsAudioResponse(
+    new Response(Buffer.alloc(512, 5), { headers: { 'content-type': 'application/octet-stream' } })
+  );
+  assert.equal(nonAudio, null);
+});
 
 test('UnifiedProviderRegistry resolves capability chains by quality tier, budget cap, and speed preference', () => {
   const registry = new UnifiedProviderRegistry(UNIFIED_PROVIDER_SPECS, {
@@ -362,7 +393,7 @@ test('Cloudflare image generation retries empty responses with fresh seeds', asy
       3,
       'Cloudflare models with seed support should continue to receive a fresh seed per retry'
     );
-    assert.ok(requestBodies.every((body) => body.width === 768 && body.height === 1024));
+    assert.ok(requestBodies.every((body) => body.width === 576 && body.height === 1024));
     assert.deepEqual(
       requestBodies.map((body) => Object.keys(body).sort()),
       Array.from({ length: 3 }, () => ['height', 'prompt', 'seed', 'steps', 'width'])

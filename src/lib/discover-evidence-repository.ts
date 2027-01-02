@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { db } from '@/src/db/index.ts';
 import {
   discoverEvidenceCacheRuns,
@@ -201,8 +201,9 @@ export interface PublicYouTubeRetentionPurgeResult {
 }
 
 /**
- * Purges any expired Non-Authorized public YouTube data whose 14-day retention ceiling has elapsed.
- * Enforces strict compliance with YouTube API Services Developer Policies (< 30 days)
+ * Physically purges public YouTube data after its 13-day TTL (normally on the daily worker cycle).
+ * Read paths exclude records after retentionPurgeAt even if physical cleanup is delayed by an outage.
+ * Enforces the configured retention target and remains below YouTube API Services' 30-day cap
  * and never touches private user rows.
  */
 export async function purgeExpiredPublicYouTubeEvidenceDetailed(
@@ -210,6 +211,7 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
   now = new Date()
 ): Promise<PublicYouTubeRetentionPurgeResult> {
   const safeActor = actorUid.trim() || 'system:retention_cleanup';
+  const hardRetentionCutoff = new Date(now.getTime() - YOUTUBE_RETENTION_MAX_MS);
   return withEvidenceSessionRls(safeActor, async (tx) => {
     const deletedRefs = await tx
       .delete(discoverEvidenceReferences)
@@ -217,7 +219,10 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
         and(
           eq(discoverEvidenceReferences.provider, 'youtube_data_api'),
           isNull(discoverEvidenceReferences.userUid),
-          lt(discoverEvidenceReferences.retentionPurgeAt, now)
+          or(
+            lte(discoverEvidenceReferences.retentionPurgeAt, now),
+            lte(discoverEvidenceReferences.retrievedAt, hardRetentionCutoff)
+          )
         )
       )
       .returning({ id: discoverEvidenceReferences.id });
@@ -227,7 +232,10 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
       .where(
         and(
           eq(discoverEvidenceCacheRuns.provider, 'youtube_data_api'),
-          lt(discoverEvidenceCacheRuns.retentionPurgeAt, now)
+          or(
+            lte(discoverEvidenceCacheRuns.retentionPurgeAt, now),
+            lte(discoverEvidenceCacheRuns.retrievedAt, hardRetentionCutoff)
+          )
         )
       )
       .returning({ id: discoverEvidenceCacheRuns.id });
@@ -237,7 +245,10 @@ export async function purgeExpiredPublicYouTubeEvidenceDetailed(
       .where(
         and(
           eq(discoverEvidenceObservations.provider, 'youtube_data_api'),
-          lt(discoverEvidenceObservations.retentionPurgeAt, now)
+          or(
+            lte(discoverEvidenceObservations.retentionPurgeAt, now),
+            lte(discoverEvidenceObservations.observedAt, hardRetentionCutoff)
+          )
         )
       )
       .returning({ id: discoverEvidenceObservations.id });
@@ -422,7 +433,7 @@ async function persistFreshPublicCacheTx(
         }))
       );
 
-      // Append comparable metric observations (strictly bounded by 14-day retention ceiling)
+      // Append comparable metric observations with the same 13-day expiry; physical deletion is best-effort.
       await tx.insert(discoverEvidenceObservations).values(
         enrichedItems.map((item) => ({
           id: createStableDiscoverId('dobs'),
